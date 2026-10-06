@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.edgecam.camera.AdvertisedProfile
 import com.edgecam.camera.CharacteristicsDumper
+import com.edgecam.camera.VendorTags
 import com.edgecam.core.ProfileStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -36,7 +37,7 @@ private class CameraView(val summary: List<Pair<String, String>>, val dump: List
 @Composable
 fun ProbeScreen() {
     val context = LocalContext.current
-    val dumper = remember { CharacteristicsDumper(context.getSystemService(CameraManager::class.java)) }
+    val dumper = remember { CharacteristicsDumper(context.getSystemService(CameraManager::class.java), VendorTags.catalog(context)) }
     val scope = rememberCoroutineScope()
 
     var ids by remember { mutableStateOf<List<String>?>(null) }

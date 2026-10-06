@@ -90,8 +90,7 @@ fun CaptureScreen() {
     }
     val capturer = remember {
         val filesDir = checkNotNull(context.getExternalFilesDir(null)) { "No external files directory" }
-        // File.usableSpace is 0 for a path that does not exist, and bursts/ is created by the first capture.
-        BurstCapturer(context, gyro, thermal, BurstStore(File(filesDir, "bursts")) { filesDir.usableSpace })
+        BurstCapturer(context, gyro, thermal, BurstStore(File(filesDir, "bursts")))
     }
     // The preview session and a burst never hold the camera at the same time.
     val cameraMutex = remember { Mutex() }
@@ -126,7 +125,7 @@ fun CaptureScreen() {
                     try {
                         controller.open()
                         controller.configure(null, previewSurface)
-                        controller.awaitConverged(Long.MAX_VALUE)
+                        controller.awaitConvergedOrLatest(Long.MAX_VALUE)
                         awaitCancellation()
                     } catch (e: CameraFailure) {
                         previewError = "Preview: ${cameraErrorText(e)}"

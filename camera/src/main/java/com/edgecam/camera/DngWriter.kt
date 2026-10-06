@@ -10,38 +10,36 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 object DngWriter {
-    /** Direct buffer reused across frames: DngCreator needs a ByteBuffer and a RawFrame only exposes its ShortBuffer view. */
-    private var scratch: ByteBuffer? = null
-
     /**
      * Writes [frame] as a DNG with the metadata of [characteristics] and [result]. No thumbnail is set.
-     * DngCreator.writeByteBuffer ignores the buffer's position (it reads from index 0 plus the offset) and reads
-     * 16-bit samples in the platform's native byte order, so the samples are copied into a native-order buffer from 0.
+     * A RawFrame only exposes a ShortBuffer view, so the samples are copied into a new native-order direct buffer;
+     * burst capture avoids that copy by handing its pooled buffer to [writePixels].
      */
-    @Synchronized
     fun write(out: File, characteristics: CameraCharacteristics, result: TotalCaptureResult, frame: RawFrame) {
         val pixels = frame.width * frame.height
         require(frame.samples.remaining() >= pixels) {
             "frame has ${frame.samples.remaining()} samples, needs $pixels"
         }
-        val buffer = scratch?.takeIf { it.capacity() >= pixels * 2 }
-            ?: ByteBuffer.allocateDirect(pixels * 2).also { scratch = it }
-        buffer.clear()
-        buffer.order(ByteOrder.nativeOrder())
+        val buffer = ByteBuffer.allocateDirect(pixels * 2).order(ByteOrder.nativeOrder())
         val source = frame.samples.duplicate()
         source.limit(source.position() + pixels)
         buffer.asShortBuffer().put(source)
-        DngCreator(characteristics, result).use { creator ->
-            out.outputStream().buffered(OUTPUT_BUFFER_BYTES).use { stream ->
-                creator.writeByteBuffer(stream, Size(frame.width, frame.height), buffer, 0)
-            }
-        }
+        writePixels(out, characteristics, result, Size(frame.width, frame.height), buffer)
     }
 
-    /** Drops the scratch buffer; the next [write] allocates a new one. */
-    @Synchronized
-    internal fun releaseScratch() {
-        scratch = null
+    /**
+     * Writes [pixels] (16-bit samples in native byte order, row-major without padding, starting at index 0) as a DNG.
+     * DngCreator.writeByteBuffer ignores the buffer's position and limit: it reads from index 0 plus the offset.
+     */
+    internal fun writePixels(out: File, characteristics: CameraCharacteristics, result: TotalCaptureResult, size: Size, pixels: ByteBuffer) {
+        require(pixels.capacity() >= size.width * size.height * 2) {
+            "buffer holds ${pixels.capacity()} bytes, needs ${size.width * size.height * 2}"
+        }
+        DngCreator(characteristics, result).use { creator ->
+            out.outputStream().buffered(OUTPUT_BUFFER_BYTES).use { stream ->
+                creator.writeByteBuffer(stream, size, pixels, 0)
+            }
+        }
     }
 
     private const val OUTPUT_BUFFER_BYTES = 1 shl 16

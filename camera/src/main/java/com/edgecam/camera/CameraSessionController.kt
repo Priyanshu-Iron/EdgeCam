@@ -29,6 +29,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +49,49 @@ data class BurstMetadata(val results: List<TotalCaptureResult>, val failedTimest
 
 /** What [CameraSessionController.captureBurstDetailed] knows beyond [BurstMetadata]: which frames were dropped. */
 internal data class BurstOutcome(val metadata: BurstMetadata, val droppedTimestampsNs: List<Long>)
+
+/** A preview result and whether 3A had settled in it ([isSettled]); if not, it is the latest result before the timeout. */
+data class ConvergenceResult(val result: TotalCaptureResult, val converged: Boolean)
+
+/**
+ * Whether 3A has settled: AE converged, flash-required or locked; AWB converged or locked; AF inactive or at the end
+ * of a scan (focused or not). A state the camera does not report (null) counts as settled.
+ */
+internal fun isSettled(ae: Int?, awb: Int?, af: Int?): Boolean {
+    val aeSettled = ae == null || ae == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+        ae == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED || ae == CaptureResult.CONTROL_AE_STATE_LOCKED
+    val awbSettled = awb == null || awb == CaptureResult.CONTROL_AWB_STATE_CONVERGED || awb == CaptureResult.CONTROL_AWB_STATE_LOCKED
+    val afSettled = af == null || af in SETTLED_AF_STATES
+    return aeSettled && awbSettled && afSettled
+}
+
+private val SETTLED_AF_STATES = setOf(
+    CaptureResult.CONTROL_AF_STATE_INACTIVE,
+    CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED,
+    CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED,
+    CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED,
+    CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED,
+)
+
+/**
+ * Why a RAW image cannot be copied as [spec] (wrong size, rows shorter than the packed row, or a buffer too small
+ * for the last row), or null if it can.
+ */
+internal fun planeLayoutError(imageWidth: Int, imageHeight: Int, rowStride: Int, bufferBytes: Int, spec: RawStreamSpec): String? {
+    val rowBytes = rawRowBytes(spec)
+    return when {
+        imageWidth != spec.width || imageHeight != spec.height ->
+            "image is ${imageWidth}x$imageHeight, stream is ${spec.width}x${spec.height}"
+        rowStride < rowBytes -> "row stride $rowStride is less than the $rowBytes bytes of one row"
+        bufferBytes.toLong() < rowStride.toLong() * (spec.height - 1) + rowBytes ->
+            "plane holds $bufferBytes bytes, needs ${rowStride.toLong() * (spec.height - 1) + rowBytes}"
+        else -> null
+    }
+}
+
+/** Bytes in one packed row of [spec]: 2 per pixel for RAW_SENSOR, 5 per 4 pixels for RAW10. */
+internal fun rawRowBytes(spec: RawStreamSpec): Int =
+    if (spec.format == ImageFormat.RAW10) spec.width / 4 * 5 else spec.width * 2
 
 /**
  * One opened camera with at most one capture session. Camera callbacks and RAW image copies run on the
@@ -197,10 +241,12 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
 
     /**
      * Starts a repeating preview-template request targeting the preview (or RAW if there is no preview) and
-     * returns the first result in which AE and AWB have converged and AF is focused or inactive. The repeating
-     * request keeps running afterwards. Throws [CameraFailure] on timeout or device error.
+     * waits up to [timeoutMs] for a result in which 3A has settled ([isSettled]). Returns that result with
+     * `converged = true`, or, if none settled in time, the latest preview result with `converged = false`.
+     * The repeating request keeps running afterwards. Throws [CameraFailure] on device error, or if no preview
+     * result arrived at all within [timeoutMs].
      */
-    suspend fun awaitConverged(timeoutMs: Long = 5_000): TotalCaptureResult {
+    suspend fun awaitConvergedOrLatest(timeoutMs: Long = 5_000): ConvergenceResult {
         val (camera, s, target) = synchronized(lock) {
             check(!closed) { "controller is closed" }
             val s = checkNotNull(session) { "session is not configured" }
@@ -208,20 +254,29 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
         }
         val targetsRaw = previewSurface == null
         val converged = CompletableDeferred<TotalCaptureResult>()
+        val latest = AtomicReference<TotalCaptureResult?>()
         val callback = object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
                 if (targetsRaw) repeatingRawTimestamps.add(timestamp)
             }
 
             override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                if (isConverged(result)) converged.complete(result)
+                latest.set(result)
+                val settled = isSettled(
+                    result.get(CaptureResult.CONTROL_AE_STATE),
+                    result.get(CaptureResult.CONTROL_AWB_STATE),
+                    result.get(CaptureResult.CONTROL_AF_STATE),
+                )
+                if (settled) converged.complete(result)
             }
         }
         camera2 {
             val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply { addTarget(target) }.build()
             s.setRepeatingRequest(request, callback, handler)
         }
-        return awaitCamera(converged, timeoutMs)
+        awaitCameraOrNull(converged, timeoutMs)?.let { return ConvergenceResult(it, converged = true) }
+        val fallback = latest.get() ?: throw CameraFailure(null, "timed out after $timeoutMs ms")
+        return ConvergenceResult(fallback, converged = false)
     }
 
     /**
@@ -233,17 +288,28 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
         frameCount: Int,
         timeoutMs: Long,
         onFrame: (timestampNs: Long, frame: RawFrame) -> Unit,
-    ): BurstMetadata = captureBurstDetailed(build, frameCount, timeoutMs) { ts, frame, _ -> onFrame(ts, frame) }.metadata
+    ): BurstMetadata = captureBurstDetailed(build, frameCount, timeoutMs) { delivered -> onFrame(delivered.timestampNs, delivered.frame) }.metadata
+
+    /** One frame handed to the consumer. [pixels] holds the same samples as [frame] as native-order bytes from index 0. */
+    internal class DeliveredFrame(
+        val timestampNs: Long,
+        val frame: RawFrame,
+        val result: TotalCaptureResult?,
+        val pixels: ByteBuffer,
+    )
 
     /**
      * Like [captureBurst], but each frame is delivered once its capture result has arrived (or is known to be
-     * missing), together with that result, and the outcome lists the dropped frames' timestamps.
+     * missing), together with that result and its pixel buffer, and the outcome lists the dropped frames' timestamps.
+     *
+     * [timeoutMs] bounds the camera side only: every capture accounted for. Frames still queued then get
+     * [DRAIN_MS_PER_FRAME] each for the consumer to finish them.
      */
     internal suspend fun captureBurstDetailed(
         build: (index: Int, CaptureRequest.Builder) -> Unit,
         frameCount: Int,
         timeoutMs: Long,
-        onFrame: (timestampNs: Long, frame: RawFrame, result: TotalCaptureResult?) -> Unit,
+        onFrame: (DeliveredFrame) -> Unit,
     ): BurstOutcome {
         require(frameCount >= 1) { "frameCount must be at least 1, was $frameCount" }
         val burst = synchronized(lock) {
@@ -265,16 +331,17 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
         if (previewSurface == null) camera2 { burst.session.stopRepeating() }
         synchronized(lock) { activeBurst = burst }
         try {
-            withTimeoutOrNull(timeoutMs) {
-                coroutineScope {
-                    val consumer = launch(Dispatchers.IO) { deliverFrames(burst, onFrame) }
-                    camera2 { burst.session.captureBurst(requests, burst.callback, handler) }
-                    select { burst.accounted.onAwait {}; fatal.onAwait { throw it } }
-                    burst.frames.close()
-                    consumer.join()
-                }
-                true
-            } ?: throw CameraFailure(null, "timed out after $timeoutMs ms")
+            coroutineScope {
+                val consumer = launch(Dispatchers.IO) { deliverFrames(burst, onFrame) }
+                camera2 { burst.session.captureBurst(requests, burst.callback, handler) }
+                withTimeoutOrNull(timeoutMs) {
+                    select<Unit> { burst.accounted.onAwait {}; fatal.onAwait { throw it } }
+                } ?: throw CameraFailure(null, "timed out after $timeoutMs ms")
+                burst.frames.close()
+                val drainMs = DRAIN_MS_PER_FRAME * (MAX_WAITING_FRAMES + 1)
+                withTimeoutOrNull(drainMs) { consumer.join() }
+                    ?: throw CameraFailure(null, "frame processing timed out after $drainMs ms")
+            }
         } finally {
             synchronized(lock) { activeBurst = null }
             burst.frames.close()
@@ -315,7 +382,7 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
 
     private suspend fun deliverFrames(
         burst: BurstState,
-        onFrame: (timestampNs: Long, frame: RawFrame, result: TotalCaptureResult?) -> Unit,
+        onFrame: (DeliveredFrame) -> Unit,
     ) {
         val spec = burst.spec
         var unpacked: ByteBuffer? = null
@@ -323,17 +390,18 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
             burst.waiting.decrementAndGet()
             try {
                 burst.awaitSettled(queued.timestampNs)
-                val samples = when (spec.format) {
+                val pixels = when (spec.format) {
                     ImageFormat.RAW10 -> {
                         val target = unpacked ?: ByteBuffer.allocateDirect(spec.width * spec.height * 2).also { unpacked = it }
                         target.clear()
-                        val shorts = target.order(ByteOrder.nativeOrder()).asShortBuffer()
-                        Raw10Unpacker.unpack(queued.buffer, spec.width, spec.height, spec.width / 4 * 5, shorts)
-                        shorts
+                        target.order(ByteOrder.nativeOrder())
+                        Raw10Unpacker.unpack(queued.buffer, spec.width, spec.height, rawRowBytes(spec), target.asShortBuffer())
+                        target
                     }
-                    else -> queued.buffer.order(ByteOrder.nativeOrder()).asShortBuffer()
+                    else -> queued.buffer.order(ByteOrder.nativeOrder())
                 }
-                onFrame(queued.timestampNs, RawFrame(spec.width, spec.height, samples), burst.resultAt(queued.timestampNs))
+                val frame = RawFrame(spec.width, spec.height, pixels.asShortBuffer())
+                onFrame(DeliveredFrame(queued.timestampNs, frame, burst.resultAt(queued.timestampNs), pixels))
             } finally {
                 burst.pool.release(queued.buffer)
             }
@@ -353,13 +421,17 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
         }
     }
 
-    private suspend fun <T> awaitCamera(deferred: Deferred<T>, timeoutMs: Long): T =
+    private suspend fun <T : Any> awaitCamera(deferred: Deferred<T>, timeoutMs: Long): T =
+        awaitCameraOrNull(deferred, timeoutMs) ?: throw CameraFailure(null, "timed out after $timeoutMs ms")
+
+    /** The deferred's value, or null on timeout; a device error or [close] throws. */
+    private suspend fun <T : Any> awaitCameraOrNull(deferred: Deferred<T>, timeoutMs: Long): T? =
         withTimeoutOrNull(timeoutMs) {
             select {
                 deferred.onAwait { it }
                 fatal.onAwait { throw it }
             }
-        } ?: throw CameraFailure(null, "timed out after $timeoutMs ms")
+        }
 
     /** Maps Camera2 exceptions to [CameraFailure]; a call on a device that already failed reports that failure. */
     private inline fun <T> camera2(block: () -> T): T = try {
@@ -486,7 +558,14 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
                 }
                 return
             }
-            copyPlane(image, spec, buffer)
+            try {
+                copyPlane(image, spec, buffer)
+            } catch (e: Exception) {
+                // Thrown on the camera thread, this would kill the process; fail the burst instead.
+                pool.release(buffer)
+                accounted.completeExceptionally(CameraFailure(null, "frame copy failed: ${e.javaClass.simpleName}: ${e.message}"))
+                return
+            }
             waiting.incrementAndGet()
             if (frames.trySend(QueuedFrame(ts, buffer)).isFailure) {
                 waiting.decrementAndGet()
@@ -532,17 +611,21 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
         /** At most this many copied frames wait for the consumer; a frame arriving with this many waiting is dropped. */
         const val MAX_WAITING_FRAMES = 8
 
-        fun packedBytes(spec: RawStreamSpec): Int = rowBytes(spec) * spec.height
+        /** Frames left in the queue when the camera side finishes get this long each to be processed. */
+        const val DRAIN_MS_PER_FRAME = 30_000L
 
-        fun rowBytes(spec: RawStreamSpec): Int =
-            if (spec.format == ImageFormat.RAW10) spec.width / 4 * 5 else spec.width * 2
+        fun packedBytes(spec: RawStreamSpec): Int = rawRowBytes(spec) * spec.height
 
-        /** Copies the image's single plane into [dst] without row padding, leaving [dst] flipped for reading. */
+        /**
+         * Copies the image's single plane into [dst] without row padding, leaving [dst] flipped for reading.
+         * Throws IllegalStateException if the plane does not have the layout [spec] needs.
+         */
         fun copyPlane(image: Image, spec: RawStreamSpec, dst: ByteBuffer) {
             val plane = image.planes[0]
             val src = plane.buffer
-            val rowBytes = rowBytes(spec)
+            val rowBytes = rawRowBytes(spec)
             val stride = plane.rowStride
+            planeLayoutError(image.width, image.height, stride, src.capacity(), spec)?.let { throw IllegalStateException(it) }
             dst.clear()
             if (stride == rowBytes) {
                 src.clear()
@@ -557,18 +640,6 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
                 }
             }
             dst.flip()
-        }
-
-        fun isConverged(result: CaptureResult): Boolean {
-            val ae = result.get(CaptureResult.CONTROL_AE_STATE)
-            val awb = result.get(CaptureResult.CONTROL_AWB_STATE)
-            val af = result.get(CaptureResult.CONTROL_AF_STATE)
-            val aeDone = ae == null || ae == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
-                ae == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED || ae == CaptureResult.CONTROL_AE_STATE_LOCKED
-            val awbDone = awb == null || awb == CaptureResult.CONTROL_AWB_STATE_CONVERGED || awb == CaptureResult.CONTROL_AWB_STATE_LOCKED
-            val afDone = af == null || af == CaptureResult.CONTROL_AF_STATE_INACTIVE ||
-                af == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED || af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
-            return aeDone && awbDone && afDone
         }
 
         fun deviceErrorName(error: Int): String = when (error) {

@@ -25,6 +25,12 @@ class BurstStoreTest {
     }
 
     @Test
+    fun requireSpace_defaultMeasuresNearestExistingAncestorOfMissingRoot() {
+        val root = tmp.newFolder().resolve("not").resolve("yet").resolve("bursts")
+        BurstStore(root).requireSpace(1, 1)
+    }
+
+    @Test
     fun newBurstFolder_isUniqueWithinOneSecond() {
         val store = BurstStore(tmp.newFolder())
         val now = LocalDateTime.of(2026, 10, 6, 21, 14, 3)

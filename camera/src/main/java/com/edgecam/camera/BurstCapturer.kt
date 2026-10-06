@@ -97,13 +97,15 @@ class BurstCapturer(
         val ownSurface = ownTexture?.let { Surface(it) }
         val preview = if (settings.withPreview) previewSurface ?: ownSurface else null
         var folder: File? = null
+        var converged = false
         try {
             val delivered = ConcurrentHashMap<Long, FrameRecord.Delivered>()
             val outcome = CameraSessionController(appContext, settings.cameraId).use { controller ->
                 controller.open()
                 controller.configure(RawStreamSpec(settings.format, size.width, size.height), preview, settings.sessionParameters)
-                val converged = controller.awaitConverged()
-                val locked = lockedValues(settings, converged)
+                val convergence = controller.awaitConvergedOrLatest(if (settings.manual) MANUAL_CONVERGE_MS else AUTO_CONVERGE_MS)
+                converged = convergence.converged
+                val locked = lockedValues(settings, convergence.result)
                 val timeoutMs = BURST_BASE_TIMEOUT_MS +
                     settings.frameCount * maxOf(locked.frameDurationNs ?: 0L, locked.exposureNs) * 2 / 1_000_000
                 val burstFolder = if (settings.persist) store.newBurstFolder(LocalDateTime.now()) else null
@@ -112,14 +114,15 @@ class BurstCapturer(
                     build = { _, builder -> applyBurstControls(builder, settings, locked) },
                     frameCount = settings.frameCount,
                     timeoutMs = timeoutMs,
-                ) { timestampNs, frame, result ->
+                ) { frame ->
                     val index = delivered.size
-                    onFrame?.invoke(index, frame, result)
+                    val result = frame.result
+                    onFrame?.invoke(index, frame.frame, result)
                     var file: String? = null
                     var shading: String? = null
                     if (burstFolder != null && result != null) {
                         val dng = store.frameFile(burstFolder, index)
-                        DngWriter.write(dng, characteristics, result, frame)
+                        DngWriter.writePixels(dng, characteristics, result, size, frame.pixels)
                         file = dng.name
                         shading = result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { map ->
                             val gains = FloatArray(map.gainFactorCount)
@@ -127,7 +130,7 @@ class BurstCapturer(
                             store.writeShading(burstFolder, index, gains)
                         }
                     }
-                    delivered[timestampNs] = FrameRecord.Delivered(file, shading)
+                    delivered[frame.timestampNs] = FrameRecord.Delivered(file, shading)
                 }
             }
             val frames = buildFrames(characteristics, delivered, outcome)
@@ -147,7 +150,7 @@ class BurstCapturer(
                     iso = settings.iso,
                     frameDurationNs = settings.frameDurationNs,
                     hotPixelMode = settings.hotPixelMode,
-                    extraTags = settings.extraTagsForManifest,
+                    extraTags = settings.extraTagsForManifest + (CONVERGED_TAG to converged.toString()),
                 ),
                 profileGeneratedAt = profileGeneratedAt(),
                 frames = frames,
@@ -166,7 +169,6 @@ class BurstCapturer(
         } finally {
             ownSurface?.release()
             ownTexture?.release()
-            DngWriter.releaseScratch()
         }
     }
 
@@ -175,7 +177,10 @@ class BurstCapturer(
         data object Dropped : FrameRecord
     }
 
-    /** The values every burst frame is captured with: entered (manual) or converged (auto) exposure and ISO, converged colour and focus. */
+    /**
+     * The values every burst frame is captured with: entered (manual) or preview (auto) exposure and ISO, preview colour
+     * and focus. The preview result is the converged one, or the latest one if 3A did not settle in time.
+     */
     private class LockedValues(
         val exposureNs: Long,
         val iso: Int,
@@ -185,16 +190,16 @@ class BurstCapturer(
         val focusDistance: Float?,
     )
 
-    private fun lockedValues(settings: CaptureSettings, converged: TotalCaptureResult): LockedValues =
+    private fun lockedValues(settings: CaptureSettings, preview: TotalCaptureResult): LockedValues =
         LockedValues(
             exposureNs = settings.exposureTimeNs.takeIf { settings.manual }
-                ?: checkNotNull(converged.get(CaptureResult.SENSOR_EXPOSURE_TIME)) { "converged result has no exposure time" },
+                ?: checkNotNull(preview.get(CaptureResult.SENSOR_EXPOSURE_TIME)) { "preview result has no exposure time" },
             iso = settings.iso.takeIf { settings.manual }
-                ?: checkNotNull(converged.get(CaptureResult.SENSOR_SENSITIVITY)) { "converged result has no sensitivity" },
-            frameDurationNs = settings.frameDurationNs ?: converged.get(CaptureResult.SENSOR_FRAME_DURATION),
-            gains = converged.get(CaptureResult.COLOR_CORRECTION_GAINS),
-            transform = converged.get(CaptureResult.COLOR_CORRECTION_TRANSFORM),
-            focusDistance = converged.get(CaptureResult.LENS_FOCUS_DISTANCE),
+                ?: checkNotNull(preview.get(CaptureResult.SENSOR_SENSITIVITY)) { "preview result has no sensitivity" },
+            frameDurationNs = settings.frameDurationNs ?: preview.get(CaptureResult.SENSOR_FRAME_DURATION),
+            gains = preview.get(CaptureResult.COLOR_CORRECTION_GAINS),
+            transform = preview.get(CaptureResult.COLOR_CORRECTION_TRANSFORM),
+            focusDistance = preview.get(CaptureResult.LENS_FOCUS_DISTANCE),
         )
 
     private fun applyBurstControls(builder: CaptureRequest.Builder, settings: CaptureSettings, locked: LockedValues) {
@@ -320,6 +325,13 @@ class BurstCapturer(
         const val OWN_PREVIEW_WIDTH = 1920
         const val OWN_PREVIEW_HEIGHT = 1080
         const val BURST_BASE_TIMEOUT_MS = 5_000L
+
+        /** Auto mode takes exposure and ISO from the preview, so it waits longer for 3A than manual mode, which takes only colour and focus. */
+        const val AUTO_CONVERGE_MS = 5_000L
+        const val MANUAL_CONVERGE_MS = 2_000L
+
+        /** RequestedSettings.extraTags key recording whether 3A settled before the burst ("true" or "false"). */
+        const val CONVERGED_TAG = "converged"
         const val SENSOR_MARGIN_NS = 500_000_000L
         const val GYRO_WAIT_MS = 1_000L
         const val GYRO_POLL_MS = 10L

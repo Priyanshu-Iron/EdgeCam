@@ -6,6 +6,7 @@ import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureResult
 import android.media.ExifInterface
 import android.os.Looper
 import android.os.SystemClock
@@ -19,17 +20,20 @@ import com.edgecam.core.BurstManifestJson
 import com.edgecam.core.BurstStore
 import com.edgecam.core.InsufficientSpaceException
 import java.io.File
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -182,14 +186,22 @@ class BurstCapturerTest {
     @Test
     fun insufficientSpace_refusesBeforeOpeningCamera() = runBlocking<Unit> {
         val store = BurstStore(root) { 0L }
-        assertFailsWith<InsufficientSpaceException> { capturer(store).capture(CaptureSettings(main, 3, ImageFormat.RAW_SENSOR)) }
+        AvailabilityWatcher(manager, main).use { watcher ->
+            assertFailsWith<InsufficientSpaceException> { capturer(store).capture(CaptureSettings(main, 3, ImageFormat.RAW_SENSOR)) }
+            Thread.sleep(QUIET_PERIOD_MS)
+            assertFalse("camera $main was opened", watcher.unavailableSeen())
+        }
         assertTrue(root.list()!!.isEmpty())
     }
 
     @Test
     fun captureFormatNotAdvertised_throwsBeforeOpeningCamera() = runBlocking<Unit> {
-        assertFailsWith<IllegalArgumentException> {
-            capturer().capture(CaptureSettings(main, 2, ImageFormat.RAW_SENSOR, size = Size(1, 1)))
+        AvailabilityWatcher(manager, main).use { watcher ->
+            assertFailsWith<IllegalArgumentException> {
+                capturer().capture(CaptureSettings(main, 2, ImageFormat.RAW_SENSOR, size = Size(1, 1)))
+            }
+            Thread.sleep(QUIET_PERIOD_MS)
+            assertFalse("camera $main was opened", watcher.unavailableSeen())
         }
         assertTrue(root.list()!!.isEmpty())
     }
@@ -197,27 +209,121 @@ class BurstCapturerTest {
     @Test
     fun burstTimeout_raisesCameraFailure_andControllerClosesCleanly() = runBlocking<Unit> {
         val size = largestSize(ImageFormat.RAW_SENSOR)!!
-        val controller = CameraSessionController(context, main)
-        try {
-            controller.open()
-            controller.configure(RawStreamSpec(ImageFormat.RAW_SENSOR, size.width, size.height), null)
-            val failure = assertFailsWith<CameraFailure> {
-                controller.captureBurst({ _, _ -> }, frameCount = 3, timeoutMs = 1) { _, _ -> }
+        AvailabilityWatcher(manager, main).use { watcher ->
+            val controller = CameraSessionController(context, main)
+            try {
+                controller.open()
+                controller.configure(RawStreamSpec(ImageFormat.RAW_SENSOR, size.width, size.height), null)
+                val failure = assertFailsWith<CameraFailure> {
+                    controller.captureBurst({ _, _ -> }, frameCount = 3, timeoutMs = 1) { _, _ -> }
+                }
+                assertEquals("timed out after 1 ms", failure.message)
+            } finally {
+                controller.close()
             }
-            assertEquals("timed out after 1 ms", failure.message)
-        } finally {
             controller.close()
+            assertTrue("camera $main never reported unavailable", watcher.unavailableSeen())
+            assertTrue("camera $main still unavailable 5 s after close", watcher.awaitAvailable(5_000))
         }
-        controller.close()
-        CameraSessionController(context, main).use { withTimeout(5_000) { it.open() } }
     }
 
     @Test
     fun cancellationDuringCapture_closesTheCamera() = runBlocking<Unit> {
-        val job = launch(Dispatchers.Default) { capturer().capture(CaptureSettings(main, 3, ImageFormat.RAW_SENSOR)) }
-        delay(500)
-        job.cancelAndJoin()
-        CameraSessionController(context, main).use { withTimeout(5_000) { it.open() } }
+        AvailabilityWatcher(manager, main).use { watcher ->
+            val job = launch(Dispatchers.Default) { capturer().capture(CaptureSettings(main, 3, ImageFormat.RAW_SENSOR)) }
+            assertTrue("camera $main never opened", watcher.awaitUnavailable(5_000))
+            job.cancelAndJoin()
+            assertTrue("camera $main still unavailable 5 s after cancellation", watcher.awaitAvailable(5_000))
+        }
+        assertTrue(root.list()!!.isEmpty())
+    }
+
+    @Test
+    fun cancellationFromOnFrame_closesTheCamera() = runBlocking<Unit> {
+        val cancelled = AtomicBoolean(false)
+        AvailabilityWatcher(manager, main).use { watcher ->
+            lateinit var job: Job
+            job = launch(Dispatchers.Default) {
+                capturer().capture(CaptureSettings(main, 3, ImageFormat.RAW_SENSOR)) { _, _, _ ->
+                    if (cancelled.compareAndSet(false, true)) job.cancel()
+                }
+            }
+            job.join()
+            assertTrue("onFrame never ran", cancelled.get())
+            assertTrue(job.isCancelled)
+            assertTrue("camera $main still unavailable 5 s after cancellation", watcher.awaitAvailable(5_000))
+        }
+        assertTrue(root.list()!!.isEmpty())
+    }
+
+    @Test
+    fun slowOnFrame_doesNotCountAgainstBurstTimeout() = runBlocking<Unit> {
+        val delivered = AtomicInteger()
+        // 9 frames can be delivered (8 queued plus 1 in hand); at 800 ms each that is longer than the
+        // 5.7 s burst timeout, which must bound only the camera side.
+        val burst = capturer().capture(CaptureSettings(main, 10, ImageFormat.RAW_SENSOR, persist = false)) { _, _, _ ->
+            delivered.incrementAndGet()
+            Thread.sleep(800)
+        }
+        val dropped = burst.manifest.frames.count { it.dropped }
+        Log.i(TAG, "slow onFrame: delivered ${delivered.get()}, dropped $dropped")
+        assertEquals(10, delivered.get() + dropped)
+    }
+
+    @Test
+    fun manualBurst_recordsConvergedFlag() = runBlocking<Unit> {
+        val minIso = mainCharacteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)!!.lower
+        val burst = capturer().capture(
+            CaptureSettings(
+                main, 2, ImageFormat.RAW_SENSOR, manual = true, exposureTimeNs = 10_000_000L, iso = minIso,
+                extraTagsForManifest = mapOf("converged" to "caller value", "other" to "kept"),
+            ),
+        )
+        val tags = burst.manifest.requested.extraTags
+        Log.i(TAG, "manual burst converged=${tags["converged"]}")
+        assertTrue("converged was ${tags["converged"]}", tags["converged"] in setOf("true", "false"))
+        assertEquals("kept", tags["other"])
+    }
+
+    @Test
+    fun isSettled_acceptsTerminalStatesAndNulls() {
+        val aeOk = listOf(null, CaptureResult.CONTROL_AE_STATE_CONVERGED, CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED, CaptureResult.CONTROL_AE_STATE_LOCKED)
+        val awbOk = listOf(null, CaptureResult.CONTROL_AWB_STATE_CONVERGED, CaptureResult.CONTROL_AWB_STATE_LOCKED)
+        val afOk = listOf(
+            null,
+            CaptureResult.CONTROL_AF_STATE_INACTIVE,
+            CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED,
+            CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED,
+            CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED,
+            CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED,
+        )
+        for (ae in aeOk) for (awb in awbOk) for (af in afOk) assertTrue("ae=$ae awb=$awb af=$af", isSettled(ae, awb, af))
+
+        val converged = CaptureResult.CONTROL_AE_STATE_CONVERGED
+        val awbConverged = CaptureResult.CONTROL_AWB_STATE_CONVERGED
+        val afFocused = CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED
+        for (ae in listOf(CaptureResult.CONTROL_AE_STATE_INACTIVE, CaptureResult.CONTROL_AE_STATE_SEARCHING, CaptureResult.CONTROL_AE_STATE_PRECAPTURE)) {
+            assertFalse("ae=$ae", isSettled(ae, awbConverged, afFocused))
+        }
+        for (awb in listOf(CaptureResult.CONTROL_AWB_STATE_INACTIVE, CaptureResult.CONTROL_AWB_STATE_SEARCHING)) {
+            assertFalse("awb=$awb", isSettled(converged, awb, afFocused))
+        }
+        for (af in listOf(CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN, CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN)) {
+            assertFalse("af=$af", isSettled(converged, awbConverged, af))
+        }
+    }
+
+    @Test
+    fun planeLayoutError_acceptsValidLayoutsAndExplainsInvalidOnes() {
+        val raw16 = RawStreamSpec(ImageFormat.RAW_SENSOR, 8, 4)
+        val raw10 = RawStreamSpec(ImageFormat.RAW10, 8, 4)
+        assertNull(planeLayoutError(8, 4, 16, 64, raw16))
+        assertNull(planeLayoutError(8, 4, 20, 76, raw16)) // padded rows; last row needs only 16 bytes
+        assertNull(planeLayoutError(8, 4, 10, 40, raw10))
+        assertEquals("image is 8x2, stream is 8x4", planeLayoutError(8, 2, 16, 64, raw16))
+        assertEquals("row stride 14 is less than the 16 bytes of one row", planeLayoutError(8, 4, 14, 64, raw16))
+        assertEquals("row stride 8 is less than the 10 bytes of one row", planeLayoutError(8, 4, 8, 40, raw10))
+        assertEquals("plane holds 75 bytes, needs 76", planeLayoutError(8, 4, 20, 75, raw16))
     }
 
     @Test
@@ -241,12 +347,17 @@ class BurstCapturerTest {
             assertNull(roles.ultrawide)
             return@runBlocking
         }
-        val outcome: Any = withTimeout(60_000) {
-            try {
-                capturer().capture(CaptureSettings(ultrawide, 1, ImageFormat.RAW_SENSOR))
-            } catch (e: CameraFailure) {
-                e
+        val outcome: Any = AvailabilityWatcher(manager, ultrawide).use { watcher ->
+            val result = withTimeout(60_000) {
+                try {
+                    capturer().capture(CaptureSettings(ultrawide, 1, ImageFormat.RAW_SENSOR))
+                } catch (e: CameraFailure) {
+                    e
+                }
             }
+            Log.i(TAG, "availability callbacks for hidden ID $ultrawide: unavailable seen=${watcher.unavailableSeen()}, " +
+                "any event=${watcher.anyEventSeen()}")
+            result
         }
         when (outcome) {
             is CapturedBurst -> {
@@ -259,8 +370,61 @@ class BurstCapturerTest {
         }
     }
 
+    /**
+     * Follows CameraManager availability for one camera ID. Unlike reopening the camera (which evicts an earlier open
+     * by the same app), "available" proves that every client, this process included, has closed the device.
+     */
+    private class AvailabilityWatcher(private val manager: CameraManager, private val cameraId: String) :
+        CameraManager.AvailabilityCallback(), AutoCloseable {
+        private val lock = Object()
+        private var available: Boolean? = null
+        private var unavailable = false
+        private var events = 0
+
+        init {
+            manager.registerAvailabilityCallback(Executor { it.run() }, this)
+        }
+
+        override fun onCameraAvailable(id: String) = record(id, true)
+
+        override fun onCameraUnavailable(id: String) = record(id, false)
+
+        private fun record(id: String, isAvailable: Boolean) {
+            if (id != cameraId) return
+            synchronized(lock) {
+                available = isAvailable
+                if (!isAvailable) unavailable = true
+                events++
+                lock.notifyAll()
+            }
+        }
+
+        fun unavailableSeen(): Boolean = synchronized(lock) { unavailable }
+
+        fun anyEventSeen(): Boolean = synchronized(lock) { events > 0 }
+
+        fun awaitUnavailable(timeoutMs: Long): Boolean = await(timeoutMs) { unavailable }
+
+        fun awaitAvailable(timeoutMs: Long): Boolean = await(timeoutMs) { available == true }
+
+        private fun await(timeoutMs: Long, condition: () -> Boolean): Boolean = synchronized(lock) {
+            val deadline = SystemClock.elapsedRealtime() + timeoutMs
+            while (!condition()) {
+                val left = deadline - SystemClock.elapsedRealtime()
+                if (left <= 0) return false
+                lock.wait(left)
+            }
+            true
+        }
+
+        override fun close() = manager.unregisterAvailabilityCallback(this)
+    }
+
     private companion object {
         const val TAG = "EdgeCam"
+
+        /** How long a test waits for a camera-open that should not happen to show up in availability callbacks. */
+        const val QUIET_PERIOD_MS = 500L
 
         /** Resolved once: probing the hidden IDs logs a line per candidate. */
         val roles: Roles by lazy {

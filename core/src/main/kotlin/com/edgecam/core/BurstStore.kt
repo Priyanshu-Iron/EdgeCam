@@ -13,7 +13,7 @@ import java.time.format.DateTimeFormatter
 class InsufficientSpaceException(val neededBytes: Long, val availableBytes: Long) :
     Exception("Need $neededBytes bytes, only $availableBytes available")
 
-class BurstStore(private val root: File, private val usableSpace: () -> Long = { root.usableSpace }) {
+class BurstStore(private val root: File, private val usableSpace: () -> Long = { nearestExisting(root).usableSpace }) {
 
     /** Throws [InsufficientSpaceException] unless there is room for the frames plus a 10% margin. */
     fun requireSpace(frameCount: Int, bytesPerFrame: Long) {
@@ -61,6 +61,10 @@ class BurstStore(private val root: File, private val usableSpace: () -> Long = {
         val FOLDER_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss")
     }
 }
+
+/** [file] or its nearest existing ancestor: File.usableSpace is 0 for a path that does not exist yet. */
+private fun nearestExisting(file: File): File =
+    generateSequence(file.absoluteFile) { it.parentFile }.firstOrNull { it.exists() } ?: file
 
 /** Writes [text] to a temp file beside [target], then moves it over the target (atomically where supported). */
 internal fun writeAtomically(target: File, text: String) {

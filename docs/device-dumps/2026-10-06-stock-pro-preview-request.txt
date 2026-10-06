@@ -1,0 +1,577 @@
+Active Camera Clients:
+[
+(Camera ID: 0, Cost: 33, PID: 23074, Score: -2147483648, State: 2User Id: 0, Client Package Name: com.motorola.camera5, Conflicting Client Devices: {})
+]
+Allowed user IDs: 0
+Active Client listener PIDs: 3064, 3959, 3943, 5131, 23074, 26275
+
+== Camera service events log (most recent at top): ==
+  10-06 15:59:03 : CONNECT device 0 client for package com.motorola.camera5 (PID 23074)
+  10-06 15:59:03 : DISCONNECT device 0 client for package com.motorola.camera5 (PID 23074)
+  10-06 15:59:01 : CONNECT device 0 client for package com.motorola.camera5 (PID 23074)
+  10-06 15:55:17 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:55:15 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:55:15 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:55:13 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:55:13 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:55:11 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:55:11 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:55:09 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:55:09 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:55:07 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:55:07 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:55:05 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:55:05 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:55:03 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:53 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:51 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:51 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:49 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:49 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:47 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:47 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:45 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:45 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:44 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:44 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:42 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:42 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:40 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:40 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:38 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:38 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:36 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:36 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:34 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:34 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:33 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:32 : DISCONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:54:31 : CONNECT device 0 client for package com.edgecam.app (PID 26275)
+  10-06 15:53:09 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:53:07 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:53:06 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:53:04 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:53:04 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:53:01 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:53:01 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:59 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:58 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:57 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:56 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:55 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:55 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:53 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:52 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:51 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:49 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:48 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:46 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:44 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:44 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:43 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:42 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:41 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:41 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:38 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:38 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:36 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:36 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:33 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:33 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:31 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:31 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:28 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:28 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:27 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:26 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:25 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:25 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:22 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:22 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:20 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:20 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:18 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:18 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:16 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:16 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:14 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:14 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:13 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:12 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:10 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:10 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:08 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:08 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:06 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:06 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:04 : CONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  10-06 15:52:04 : DISCONNECT device 0 client for package com.edgecam.camera.test (PID 21391)
+  ...
+
+== Camera device 0 dynamic info: ==
+  Camera1 API shim is using parameters:
+        CameraParameters::dump: mMap.size = 59
+	antibanding: auto
+	antibanding-values: off,50hz,60hz,auto
+	auto-exposure-lock: false
+	auto-exposure-lock-supported: true
+	auto-whitebalance-lock: false
+	auto-whitebalance-lock-supported: true
+	effect: none
+	effect-values: none
+	exposure-compensation: 0
+	exposure-compensation-step: 0.166667
+	flash-mode: off
+	flash-mode-values: off,auto,on,torch
+	focal-length: 5.56
+	focus-areas: (0,0,0,0,0)
+	focus-distances: Infinity,Infinity,Infinity
+	focus-mode: auto
+	focus-mode-values: infinity,auto,macro,continuous-video,continuous-picture,edof
+	horizontal-view-angle: 72.7575
+	jpeg-quality: 90
+	jpeg-thumbnail-height: 240
+	jpeg-thumbnail-quality: 90
+	jpeg-thumbnail-size-values: 0x0,240x108,240x134,240x160,240x180,320x144,240x196,240x240,320x180,320x212,320x240
+	jpeg-thumbnail-width: 320
+	max-exposure-compensation: 36
+	max-num-detected-faces-hw: 10
+	max-num-detected-faces-sw: 0
+	max-num-focus-areas: 1
+	max-num-metering-areas: 1
+	max-zoom: 99
+	metering-areas: (0,0,0,0,0)
+	min-exposure-compensation: -36
+	picture-format: jpeg
+	picture-format-values: jpeg
+	picture-size: 4096x3072
+	picture-size-values: 4096x3072,4000x3000,4096x2304,3072x3072,4000x2250,3840x2160,3264x2448,4096x1842,4000x1800,3840x1728,3264x1836,3264x1468,2160x2160,1920x1440,1920x1080,1920x864,1440x1080,1280x960,1080x1080,1600x720,1280x720,1024x768,1280x576,960x720,	preferred-preview-size-for-video: 1920x1080
+	preview-format: yuv420sp
+	preview-format-values: yuv420p,yuv420sp,
+	preview-fps-range: 10000,30000
+	preview-fps-range-values: (10000,10000),(10000,15000),(15000,15000),(10000,24000),(24000,24000),(10000,30000),(15000,30000),(30000,30000),(15000,60000),(60000,60000)
+	preview-frame-rate: 30
+	preview-frame-rate-values: 10,15,24,30,60
+	preview-size: 1920x1080
+	preview-size-values: 1920x1080,1920x864,1440x1080,1280x960,1080x1080,1600x720,1280x720,1024x768,1280x576,960x720,1024x576,768x768,960x540,800x600,1024x460,960x432,800x450,720x480,640x480,800x360,720x324,640x360,640x288,352x288,320x240,176x144
+	recording-hint: false
+	rotation: 0
+	smooth-zoom-supported: false
+	vertical-view-angle: 57.8429
+	video-frame-format: android-opaque
+	video-size: 1920x1080
+	video-size-values: 3840x2160,3264x2448,4096x1842,4000x1800,3840x1728,3264x1836,3264x1468,2160x2160,1920x1440,1920x1080,1920x864,1440x1080,1280x960,1080x1080,1600x720,1280x720,1024x768,1280x576,960x720,1024x576,768x768,960x540,800x600,1024x460,960x432,80	video-snapshot-supported: true
+	video-stabilization: false
+	video-stabilization-supported: true
+	whitebalance: auto
+	whitebalance-values: auto,incandescent,fluorescent,warm-fluorescent,daylight,cloudy-daylight,twilight,shade,
+	zoom: 0
+	zoom-ratios: 100,109,118,127,136,145,155,164,173,182,191,200,209,218,227,236,245,255,264,273,282,291,300,309,318,327,336,345,355,364,373,382,391,400,409,418,427,436,445,455,464,473,482,491,500,509,518,527,536,545,555,564,573,582,591,600,609,618,627,636,	zoom-supported: true
+  10-06 15:59:08 : Device 0 is open. Client instance dump:
+    Client priority score: -2147483648 state: 2
+    Client PID: 23074
+    Client package: com.motorola.camera5
+  CameraDeviceClient[0] (0xb40000776ab66c20) dump:
+    Current client UID 10219
+    State:
+      Request ID counter: 9
+      No input stream configured.
+      Current output stream/surface IDs:
+        Stream 0 Surface 0
+        Stream 1 Surface 0
+    Latest received frame:
+      Dumping camera metadata array: 17 / 17 entries, 16 / 16 bytes of extra data.
+        Version: 1, Flags: 00000000
+        android.control.afMode (10007): byte[1]
+          [CONTINUOUS_PICTURE ]
+        android.control.afTrigger (10009): byte[1]
+          [IDLE ]
+        android.control.afState (10020): byte[1]
+          [PASSIVE_SCAN ]
+        android.control.awbLock (1000a): byte[1]
+          [OFF ]
+        android.control.aeTargetFpsRange (10005): int32[2]
+          [10 30 ]
+        android.control.awbState (10022): byte[1]
+          [CONVERGED ]
+        android.control.awbMode (1000b): byte[1]
+          [AUTO ]
+        android.control.aeAntibandingMode (10000): byte[1]
+          [AUTO ]
+        android.control.aeCompensationStep (10016): rational[1]
+          [(1 / 6) ]
+        android.control.mode (1000f): byte[1]
+          [AUTO ]
+        android.control.aeMode (10003): byte[1]
+          [OFF ]
+        android.control.aeLock (10002): byte[1]
+          [OFF ]
+        android.control.aePrecaptureTrigger (10006): byte[1]
+          [IDLE ]
+        android.control.aeState (1001f): byte[1]
+          [INACTIVE ]
+        android.control.aeExposureCompensation (10001): int32[1]
+          [0 ]
+        android.request.frameCount (c0000): int32[1]
+          [71 ]
+        android.request.id (c0001): int32[1]
+          [7 ]
+  Device dump:
+    Device status: ACTIVE
+    Stream configuration:
+    Operation mode: NORMAL (0) 
+      No input stream.
+    Stream[0]: Output
+      Consumer name: ImageReader-1440x1080f23m3-23074-4
+    Stream[0]: Surface Id: 0
+      State: 4
+      Dims: 1440 x 1080, format 0x23, dataspace 0x8c20000
+      Max size: 0
+      Combined usage: 0x20200, max HAL buffers: 8
+      Dynamic Range Profile: 0x1
+      Color Space: -1
+      Stream use case: 0
+      Timestamp base: 0
+      Frames produced: 68, last timestamp: 442805359084036 ns
+      Total buffers: 11, currently dequeued: 5, currently cached: 0
+      Latency histogram for wait on max_buffers (68) samples
+        5     10     15     20     25     30     35     40     45    inf (max ms)
+     0.00   0.00   0.00   0.00   0.00   0.00   2.94   0.00   0.00   97.06 (%)
+      DequeueBuffer latency histogram: (73) samples
+        5     10     15     20     25     30     35     40     45    inf (max ms)
+     100.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00 (%)
+      QueueBuffer latency histogram: (68) samples
+        5     10     15     20     25     30     35     40     45    inf (max ms)
+     98.53   1.47   0.00   0.00   0.00   0.00   0.00   0.00   0.00   0.00 (%)
+    Stream[1]: Output
+      Consumer name: ImageReader-4096x3072f21m4-23074-5
+    Stream[1]: Surface Id: 0
+      State: 4
+      Dims: 4096 x 3072, format 0x21, dataspace 0x8c20000
+      Max size: 19042336
+      Combined usage: 0x20003, max HAL buffers: 8
+      Dynamic Range Profile: 0x1
+      Color Space: -1
+      Stream use case: 0
+      Timestamp base: 0
+      Frames produced: 0, last timestamp: 0 ns
+      Total buffers: 12, currently dequeued: 0, currently cached: 0
+    Camera3 Buffer Manager:
+      Total stream sets: 0
+    In-flight requests:
+      Frame 68 |  Timestamp: 442805459261536, metadata arrived: false, buffers left: 1
+      Frame 69 |  Timestamp: 0, metadata arrived: false, buffers left: 1
+      Frame 70 |  Timestamp: 0, metadata arrived: false, buffers left: 1
+      Frame 71 |  Timestamp: 0, metadata arrived: false, buffers left: 1
+      Frame 72 |  Timestamp: 0, metadata arrived: false, buffers left: 1
+      Frame 73 |  Timestamp: 0, metadata arrived: false, buffers left: 1
+    ProcessCaptureRequest latency histogram: (73) samples
+       40     80    120    160    200    240    280    320    360    inf (max ms)
+     8.22   86.30   2.74   1.37   0.00   0.00   0.00   1.37   0.00   0.00 (%)
+    Last request sent:
+      Output Stream Ids:
+         0
+    Logical request settings:
+      Dumping camera metadata array: 111 / 111 entries, 1472 / 1472 bytes of extra data.
+        Version: 1, Flags: 00000001
+        android.colorCorrection.mode (00000): byte[1]
+          [FAST ]
+        android.colorCorrection.transform (00001): rational[9]
+          [(1 / 1) (0 / 1) ]
+          [(0 / 1) (0 / 1) ]
+          [(1 / 1) (0 / 1) ]
+          [(0 / 1) (0 / 1) ]
+          [(1 / 1) ]
+        android.colorCorrection.gains (00002): float[4]
+          [1.00000000 1.00000000 1.00000000 1.00000000 ]
+        android.colorCorrection.aberrationMode (00003): byte[1]
+          [FAST ]
+        android.control.aeAntibandingMode (10000): byte[1]
+          [AUTO ]
+        android.control.aeExposureCompensation (10001): int32[1]
+          [0 ]
+        android.control.aeLock (10002): byte[1]
+          [OFF ]
+        android.control.aeMode (10003): byte[1]
+          [ON ]
+        android.control.aeRegions (10004): int32[5]
+          [0 0 0 0 ]
+          [0 ]
+        android.control.aeTargetFpsRange (10005): int32[2]
+          [10 30 ]
+        android.control.aePrecaptureTrigger (10006): byte[1]
+          [IDLE ]
+        android.control.afMode (10007): byte[1]
+          [CONTINUOUS_PICTURE ]
+        android.control.afRegions (10008): int32[5]
+          [0 0 0 0 ]
+          [0 ]
+        android.control.afTrigger (10009): byte[1]
+          [IDLE ]
+        android.control.awbLock (1000a): byte[1]
+          [OFF ]
+        android.control.awbMode (1000b): byte[1]
+          [AUTO ]
+        android.control.captureIntent (1000d): byte[1]
+          [PREVIEW ]
+        android.control.effectMode (1000e): byte[1]
+          [OFF ]
+        android.control.mode (1000f): byte[1]
+          [AUTO ]
+        android.control.sceneMode (10010): byte[1]
+          [FACE_PRIORITY ]
+        android.control.videoStabilizationMode (10011): byte[1]
+          [OFF ]
+        android.control.postRawSensitivityBoost (10028): int32[1]
+          [100 ]
+        android.control.enableZsl (10029): byte[1]
+          [FALSE ]
+        android.control.extendedSceneMode (1002d): byte[1]
+          [DISABLED ]
+        android.control.zoomRatio (1002f): float[1]
+          [1.00000000 ]
+        android.control.settingsOverride (10034): int32[1]
+          [OFF ]
+        android.control.autoframing (10037): byte[1]
+          [OFF ]
+        android.edge.mode (30000): byte[1]
+          [HIGH_QUALITY ]
+        android.flash.mode (40002): byte[1]
+          [OFF ]
+        android.flash.strengthLevel (40006): int32[1]
+          [5 ]
+        android.hotPixel.mode (60000): byte[1]
+          [FAST ]
+        android.jpeg.quality (70004): byte[1]
+          [100 ]
+        android.jpeg.thumbnailQuality (70005): byte[1]
+          [85 ]
+        android.jpeg.thumbnailSize (70006): int32[2]
+          [0 0 ]
+        android.lens.aperture (80000): float[1]
+          [1.79999995 ]
+        android.lens.filterDensity (80001): float[1]
+          [0.00000000 ]
+        android.lens.focalLength (80002): float[1]
+          [5.55999994 ]
+        android.lens.focusDistance (80003): float[1]
+          [10.00000000 ]
+        android.lens.opticalStabilizationMode (80004): byte[1]
+          [ON ]
+        android.lens.poseRotation (80006): float[4]
+          [0.00000000 0.00000000 0.00000000 1.00000000 ]
+        android.lens.poseTranslation (80007): float[3]
+          [0.00000000 0.00000000 0.00000000 ]
+        android.lens.intrinsicCalibration (8000a): float[5]
+          [2780.00000000 2779.99975586 2056.00000000 1544.00000000 0.00000000 ]
+        android.lens.distortion (8000d): float[5]
+          [0.00000000 0.00000000 0.00000000 0.00000000 0.00000000 ]
+        android.lens.distortionMaximumResolution (8000e): float[5]
+          [0.00000000 0.00000000 0.00000000 0.00000000 0.00000000 ]
+        android.lens.intrinsicCalibrationMaximumResolution (8000f): float[5]
+          [5560.00000000 5559.99951172 4112.00000000 3088.00000000 0.00000000 ]
+        android.noiseReduction.mode (a0000): byte[1]
+          [HIGH_QUALITY ]
+        android.request.id (c0001): int32[1]
+          [8 ]
+        android.scaler.cropRegion (d0000): int32[4]
+          [0 0 4096 3072 ]
+        android.sensor.exposureTime (e0000): int64[1]
+          [16666667 ]
+        android.sensor.frameDuration (e0001): int64[1]
+          [0 ]
+        android.sensor.sensitivity (e0002): int32[1]
+          [250 ]
+        android.sensor.testPatternData (e0017): int32[4]
+          [0 0 0 0 ]
+        android.sensor.testPatternMode (e0018): int32[1]
+          [OFF ]
+        android.shading.mode (100000): byte[1]
+          [FAST ]
+        android.statistics.faceDetectMode (110000): byte[1]
+          [FULL ]
+        android.statistics.hotPixelMapMode (110003): byte[1]
+          [OFF ]
+        android.statistics.lensShadingMapMode (110010): byte[1]
+          [OFF ]
+        android.tonemap.mode (130003): byte[1]
+          [FAST ]
+        android.blackLevel.lock (160000): byte[1]
+          [OFF ]
+        org.quic.camera2.jpegquantizationtables.OEMJPEGLumaQuantizationTable (80050000): byte[128]
+          [16 0 11 0 10 0 16 0 24 0 40 0 51 0 61 0 ]
+          [12 0 12 0 14 0 19 0 26 0 58 0 60 0 55 0 ]
+          [14 0 13 0 16 0 24 0 40 0 57 0 69 0 56 0 ]
+          [14 0 17 0 22 0 29 0 51 0 87 0 80 0 62 0 ]
+          [18 0 22 0 37 0 56 0 68 0 109 0 103 0 77 0 ]
+          [24 0 35 0 55 0 64 0 81 0 104 0 113 0 92 0 ]
+          [49 0 64 0 78 0 87 0 103 0 121 0 120 0 101 0 ]
+          [72 0 92 0 95 0 98 0 112 0 100 0 103 0 99 0 ]
+        org.quic.camera2.jpegquantizationtables.OEMJPEGChromaQuantizationTable (80050001): byte[128]
+          [17 0 18 0 24 0 47 0 99 0 99 0 99 0 99 0 ]
+          [18 0 21 0 26 0 66 0 99 0 99 0 99 0 99 0 ]
+          [24 0 26 0 56 0 99 0 99 0 99 0 99 0 99 0 ]
+          [47 0 66 0 99 0 99 0 99 0 99 0 99 0 99 0 ]
+          [99 0 99 0 99 0 99 0 99 0 99 0 99 0 99 0 ]
+          [99 0 99 0 99 0 99 0 99 0 99 0 99 0 99 0 ]
+          [99 0 99 0 99 0 99 0 99 0 99 0 99 0 99 0 ]
+          [99 0 99 0 99 0 99 0 99 0 99 0 99 0 99 0 ]
+        org.quic.camera.flashInfo.TorchStrengthLevel (801f0000): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.availableStreamMap (80260000): byte[832]
+          [0 0 0 0 0 0 0 0 35 0 0 0 0 0 0 0 ]
+          [1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 35 0 0 0 0 0 0 0 ]
+          [2 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 35 0 0 0 1 0 0 0 ]
+          [2 0 0 0 1 0 0 0 1 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 35 0 0 0 2 0 0 0 ]
+          [2 0 0 0 2 0 0 0 1 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [128 2 0 0 224 1 0 0 35 0 0 0 0 0 0 0 ]
+          [2 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [128 2 0 0 224 1 0 0 35 0 0 0 1 0 0 0 ]
+          [2 0 0 0 1 0 0 0 0 0 0 0 1 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [128 2 0 0 224 1 0 0 35 0 0 0 2 0 0 0 ]
+          [2 0 0 0 2 0 0 0 0 0 0 0 1 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 37 0 0 0 0 0 0 0 ]
+          [2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 37 0 0 0 1 0 0 0 ]
+          [2 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 37 0 0 0 2 0 0 0 ]
+          [2 0 0 0 2 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 32 0 0 0 0 0 0 0 ]
+          [2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 32 0 0 0 1 0 0 0 ]
+          [2 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 32 0 0 0 2 0 0 0 ]
+          [2 0 0 0 2 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+        org.codeaurora.qcamera3.sessionParameters.overrideResourceCostValidation (80260001): byte[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.enableMFNR (80260002): int32[1]
+          [1 ]
+        org.codeaurora.qcamera3.sessionParameters.EnableSHDR (80260003): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.EnableMFHDR (80260004): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.HDRMode (80260005): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.SnapshotHDRMode (80260006): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.ExtendedMaxZoom (8026000e): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.enableStatsVisualizer (80260015): byte[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.EnableQHDR (8026001a): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.EnableAutoHDR (8026001b): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.numHDRexposure (8026001d): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.EnableHDRDCGMode (8026001e): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.HDRModePreference (8026001f): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.EnableAFBracketing (80260020): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.EnableXCFAOptimization (8026003d): byte[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.ExtraPreviewMaxBuffers (8026003e): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sessionParameters.EnableCinematicMode (80260041): int32[1]
+          [0 ]
+        org.quic.camera2.statsNNControl.Enable (80340000): byte[1]
+          [0 ]
+        org.quic.camera2.tuning.feature.Feature1Mode (807b0000): byte[1]
+          [0 ]
+        org.quic.camera2.tuning.feature.Feature2Mode (807b0001): byte[1]
+          [0 ]
+        org.quic.camera2.ref.cropsize.RefCropSize (80800000): byte[8]
+          [0 32 0 0 0 24 0 0 ]
+        org.codeaurora.qcamera3.manualWB.color_temperature (80810000): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.manualWB.partial_mwb_mode (80810004): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.sharpness.strength (80940000): int32[1]
+          [2 ]
+        org.quic.camera.manualExposure.disableFPSLimits (80960000): byte[1]
+          [0 ]
+        org.quic.camera.manualExposure.overrideSensorFrameDuration (80960001): int64[1]
+          [0 ]
+        org.quic.camera.EarlyPCRenable.EarlyPCRenable (80980000): byte[1]
+          [0 ]
+        org.quic.camera.strobeControl.strobeControl (80ae0000): byte[24]
+          [1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]
+          [0 0 0 0 0 0 0 0 ]
+        com.qti.stats_control.ExposureCount (80ba0002): int32[1]
+          [0 ]
+        com.qti.stats_control.DCGMode (80ba0005): int32[1]
+          [0 ]
+        org.codeaurora.qcamera3.ae_bracket.mode (80c20000): byte[1]
+          [0 ]
+        org.codeaurora.qcamera3.saturation.use_saturation (80e20000): int32[1]
+          [5 ]
+        org.codeaurora.qcamera3.facial_attr.blink_enable (81130001): byte[1]
+          [1 ]
+        com.lenovo.moto.clientapp.is_motcamera2 (811f0000): byte[1]
+          [1 ]
+        com.lenovo.moto.clientapp.current_mode (811f0001): int32[1]
+          [4 ]
+        com.lenovo.moto.clientapp.is_pro_mode (811f0002): byte[1]
+          [1 ]
+        com.lenovo.moto.clientapp.is_macro_mode (811f0003): byte[1]
+          [0 ]
+        com.lenovo.moto.clientapp.is_face_beauty_capture (811f0006): byte[1]
+          [0 ]
+        com.lenovo.moto.control.scene_mode (81220003): byte[1]
+          [0 ]
+        com.lenovo.moto.control.preview_scene_mode (81220004): byte[1]
+          [255 ]
+        com.lenovo.moto.control.exp_pri (81220014): int64[1]
+          [125000000 ]
+        com.lenovo.moto.control.iso_pri (81220015): int64[1]
+          [1600 ]
+        com.lenovo.moto.control.motion_capture (81220019): byte[1]
+          [0 ]
+        com.lenovo.moto.control.motion_level (8122001e): int32[1]
+          [-1 ]
+        com.lenovo.moto.adrc.enable (81270000): byte[1]
+          [1 ]
+        com.lenovo.moto.postproc.ev_frame_number (812b0002): byte[1]
+          [0 ]
+        com.lenovo.moto.postproc.use_custom_zsl (812b0003): byte[1]
+          [0 ]
+        com.lenovo.moto.postproc.frame_index (812b0006): int32[1]
+          [0 ]
+     Tag monitoring disabled (enable with -m <name1,..,nameN>)
+     HAL device dump:
+== Camera device 1 dynamic info: ==
+  Device 1 is closed, no client instance
+== Camera device 2 dynamic info: ==
+  Device 2 is closed, no client instance
+== Camera Provider HAL android.hardware.camera.provider.ICameraProvider/vendor_qti/0-0 (v2.0, remote) static info: 3 devices: ==

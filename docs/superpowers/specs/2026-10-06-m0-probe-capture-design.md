@@ -83,6 +83,14 @@ Profile fields: per configuration, the per-step results and `maxWorkingExposureN
 
 `current_mode`, `night_request` and `process_in_app` are logged but not set, because their meanings are unknown. If A to D all stop at 0.25 s, I report that and ask before trying them.
 
+**Amendment, 2026-10-06 (after the first on-phone run).** A to D all failed at the first 0.5 s step: the phone reported the requested exposure but frames arrived 197 ms or 393 ms apart and the signal rose only about 1.57x, so the real exposure was near 0.39 s. The user then chose to observe what the stock camera sends. With the stock camera shooting 16 s and 32 s in Pro mode, `dumpsys media.camera` showed its capture request (saved under `docs/device-dumps/2026-10-06-stock-pro-*.txt`): auto-exposure mode stays ON, the standard exposure key is left at a preview value, and the manual values travel in Motorola tags. A fifth configuration is therefore tested:
+
+| Configuration | Request settings |
+|---|---|
+| E | `CONTROL_AE_MODE_ON`, capture intent STILL_CAPTURE, `com.lenovo.moto.clientapp.is_motcamera2 = 1`, `com.lenovo.moto.clientapp.current_mode = 4`, `com.lenovo.moto.clientapp.is_pro_mode = 1`, `com.lenovo.moto.control.exp_pri = <exposure ns>`, `com.lenovo.moto.control.iso_pri = <ISO>` |
+
+Only these tags, with these observed values, are added to the permitted set. `night_request`, `process_in_app` and every other vendor tag stay unset. The same three checks decide whether a step works; because the standard exposure key is not used in E, check 1 compares the request with the reported exposure only when the result reports one consistent with the request, and otherwise relies on checks 2 and 3, recording what the metadata said.
+
 ### 4.2 Full-resolution RAW
 
 Attempts, in order:

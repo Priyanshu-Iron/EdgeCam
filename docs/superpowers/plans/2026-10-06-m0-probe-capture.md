@@ -20,7 +20,7 @@
 - Toolchain lives in `C:\EdgeCamTools`; pulled data in `C:\EdgeCamData`. Nothing is added to the system PATH or system environment; `tools/env.ps1` sets the session.
 - App data lives under `context.getExternalFilesDir(null)`: `bursts/`, `device_profile.json`, `profile_overrides.json`.
 - Permissions: `CAMERA`, `HIGH_SAMPLING_RATE_SENSORS` only.
-- Vendor tags `current_mode`, `night_request` and `process_in_app` are logged, never set.
+- Vendor tags `night_request` and `process_in_app` are logged, never set. Amended 2026-10-06 with the user's approval: `com.lenovo.moto.clientapp.current_mode` may be set to the value 4 only, together with `com.lenovo.moto.clientapp.is_pro_mode = 1`, `com.lenovo.moto.control.exp_pri` and `com.lenovo.moto.control.iso_pri`, exactly as observed in the stock camera's Pro-mode request (see `docs/device-dumps/2026-10-06-stock-pro-*.txt`). No other vendor tag is set beyond those the plan already names.
 - Every task is test-first. Every commit message ends with `Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>`.
 - Run `. .\tools\env.ps1` at the start of every PowerShell session before any `gradlew`, `adb` or `python` command.
 

@@ -79,6 +79,19 @@ object VendorTags {
     }
 
     /**
+     * Sets the named key whether or not this camera lists it (this phone's key lists omit keys the HAL may still
+     * accept). Returns false, leaving the builder unchanged, if the framework rejects the name or the value's type.
+     */
+    fun <T> trySet(builder: CaptureRequest.Builder, name: String, type: Class<T>, value: T): Boolean =
+        try {
+            builder.set(CaptureRequest.Key(name, type), value)
+            true
+        } catch (e: Exception) {
+            Log.i(TAG, "Setting $name as ${type.simpleName} rejected: ${e.javaClass.simpleName}: ${e.message}")
+            false
+        }
+
+    /**
      * Reads [catalog] entries whose names start with one of [prefixes] from [result] by name (this phone omits
      * vendor keys from `CaptureResult.getKeys()`). Returns the tags that held a value, as JSON text; a value with
      * more than [MAX_RESULT_ELEMENTS] elements is recorded as `"<N values>"`. Pass the returned names back as the

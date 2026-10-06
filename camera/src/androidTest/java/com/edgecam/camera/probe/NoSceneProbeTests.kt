@@ -142,12 +142,16 @@ class NoSceneProbeTests {
         val r = roles
         val main = ProbeTests.forCamera(env, r.main, r).map { it.name }
         assertEquals(
-            listOf(ProbeTestNames.CLOCK_CHECK, ProbeTestNames.TEMPERATURE_ACCESS, ProbeTestNames.BURST_RATE), main,
+            listOf(
+                ProbeTestNames.CLOCK_CHECK, ProbeTestNames.TEMPERATURE_ACCESS, ProbeTestNames.BURST_RATE,
+                ProbeTestNames.LONG_EXPOSURE, ProbeTestNames.IN_SENSOR_HDR,
+            ),
+            main,
         )
         val ultrawide = r.ultrawide
         assertNotNull(ultrawide)
         assertEquals(
-            listOf(ProbeTestNames.CLOCK_CHECK, ProbeTestNames.BURST_RATE),
+            listOf(ProbeTestNames.CLOCK_CHECK, ProbeTestNames.BURST_RATE, ProbeTestNames.LONG_EXPOSURE),
             ProbeTests.forCamera(env, ultrawide!!, r).map { it.name },
         )
         val other = "no-such-camera"

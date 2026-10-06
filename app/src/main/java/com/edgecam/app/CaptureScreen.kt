@@ -43,6 +43,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.edgecam.camera.BurstCapturer
 import com.edgecam.camera.CameraFailure
 import com.edgecam.camera.CameraRoles
@@ -59,7 +60,6 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
@@ -74,9 +74,12 @@ private class ManualRanges(val iso: IntRange, val exposureNs: LongRange)
 fun CaptureScreen() {
     val context = LocalContext.current
     val activity = LocalActivity.current
+    val probe: ProbeViewModel = viewModel()
+    val probeRunning by probe.running.collectAsStateWithLifecycle()
     DisposableEffect(activity) {
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        // A probe run keeps the screen on by itself; MainActivity clears the flag when it ends.
+        onDispose { if (!probe.running.value) activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
     val manager = remember { context.getSystemService(CameraManager::class.java) }
@@ -93,7 +96,7 @@ fun CaptureScreen() {
         BurstCapturer(context, gyro, thermal, BurstStore(File(filesDir, "bursts")))
     }
     // The preview session and a burst never hold the camera at the same time.
-    val cameraMutex = remember { Mutex() }
+    val cameraMutex = probe.cameraMutex
     val scope = rememberCoroutineScope()
 
     val roles by produceState<Roles?>(null) {
@@ -116,8 +119,8 @@ fun CaptureScreen() {
     val visible = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     val previewCamera = cameraId
     val previewSurface = surface
-    LaunchedEffect(previewCamera, previewSurface, capturing, visible) {
-        if (previewCamera == null || previewSurface == null || capturing || !visible) return@LaunchedEffect
+    LaunchedEffect(previewCamera, previewSurface, capturing, visible, probeRunning) {
+        if (previewCamera == null || previewSurface == null || capturing || !visible || probeRunning) return@LaunchedEffect
         previewError = null
         cameraMutex.withLock {
             withContext(Dispatchers.Default) {
@@ -145,7 +148,9 @@ fun CaptureScreen() {
         modifier = Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        AndroidView(
+        if (probeRunning) {
+            Text("A probe run is in progress.", modifier = Modifier.align(Alignment.CenterHorizontally))
+        } else AndroidView(
             modifier = Modifier.fillMaxWidth(0.6f).aspectRatio(PREVIEW_HEIGHT.toFloat() / PREVIEW_WIDTH).align(Alignment.CenterHorizontally),
             factory = { viewContext ->
                 SurfaceView(viewContext).apply {
@@ -209,7 +214,7 @@ fun CaptureScreen() {
             singleLine = true,
         )
         Button(
-            enabled = !capturing && settingsValid && cameraId != null,
+            enabled = !capturing && !probeRunning && settingsValid && cameraId != null,
             onClick = {
                 val settings = CaptureSettings(
                     cameraId = cameraId!!,

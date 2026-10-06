@@ -1,7 +1,5 @@
 package com.edgecam.app
 
-import android.view.WindowManager
-import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,7 +14,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,9 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.edgecam.camera.AdvertisedProfile
@@ -134,21 +128,6 @@ private fun LabeledValue(label: String, text: String) {
 
 @Composable
 private fun ActiveTests(probe: ProbeViewModel) {
-    val activity = LocalActivity.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(activity) {
-        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        onDispose { activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-    }
-    // A backgrounded app loses the camera, which would be recorded as a hardware verdict; a rotation keeps the run.
-    DisposableEffect(lifecycleOwner, activity) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && activity?.isChangingConfigurations != true) probe.cancelRun()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
     val roles by probe.roles.collectAsStateWithLifecycle()
     val state by probe.state.collectAsStateWithLifecycle()
     val error by probe.error.collectAsStateWithLifecycle()
@@ -162,7 +141,8 @@ private fun ActiveTests(probe: ProbeViewModel) {
         saved = tests
         needsReprobe = stale
     }
-    val busy = state is ProbeState.Running || state is ProbeState.AwaitingSetup || state == ProbeState.PausedThermal
+    val running by probe.running.collectAsStateWithLifecycle()
+    val busy = running || state is ProbeState.Running || state is ProbeState.AwaitingSetup || state == ProbeState.PausedThermal
 
     Text("Active tests", style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

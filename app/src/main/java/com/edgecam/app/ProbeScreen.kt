@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -73,47 +72,50 @@ fun ProbeScreen() {
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Camera capabilities", style = MaterialTheme.typography.titleLarge)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ids.orEmpty().forEach { id ->
-                FilterChip(selected = id == selected, onClick = { selected = id }, label = { Text("Camera $id") })
+    // One scrolling list, so every control (including a setup instruction's "Ready") is reachable on any screen size.
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { Text("Camera capabilities", style = MaterialTheme.typography.titleLarge) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ids.orEmpty().forEach { id ->
+                    FilterChip(selected = id == selected, onClick = { selected = id }, label = { Text("Camera $id") })
+                }
             }
         }
-        Button(
-            enabled = !saving && ids != null,
-            onClick = {
-                saving = true
-                saveStatus = null
-                scope.launch {
-                    saveStatus = try {
-                        withContext(Dispatchers.IO) {
-                            val store = probe.store
-                            val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
-                            store.save(AdvertisedProfile.build(dumper, version, store.load(), probe.thermal.probeSources()))
+        item {
+            Button(
+                enabled = !saving && ids != null,
+                onClick = {
+                    saving = true
+                    saveStatus = null
+                    scope.launch {
+                        saveStatus = try {
+                            withContext(Dispatchers.IO) {
+                                val store = probe.store
+                                val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
+                                store.save(AdvertisedProfile.build(dumper, version, store.load(), probe.thermal.probeSources()))
+                            }
+                            "Saved advertised values"
+                        } catch (e: Exception) {
+                            "Save failed: ${e.message ?: e.javaClass.simpleName}"
                         }
-                        "Saved advertised values"
-                    } catch (e: Exception) {
-                        "Save failed: ${e.message ?: e.javaClass.simpleName}"
+                        saving = false
                     }
-                    saving = false
-                }
-            },
-        ) { Text("Save advertised values") }
-        saveStatus?.let { Text(it) }
-        ActiveTests(probe)
-        loadError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                },
+            ) { Text("Save advertised values") }
+        }
+        saveStatus?.let { status -> item { Text(status) } }
+        item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { ActiveTests(probe) } }
+        loadError?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
 
         val current = view
         if (current == null && loadError == null) {
-            CircularProgressIndicator()
+            item { CircularProgressIndicator() }
         } else if (current != null) {
-            LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                item { Text("Summary", style = MaterialTheme.typography.titleMedium) }
-                items(current.summary) { (label, text) -> LabeledValue(label, text) }
-                item { Text("Full dump", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp)) }
-                items(current.dump) { (name, text) -> LabeledValue(name, text) }
-            }
+            item { Text("Summary", style = MaterialTheme.typography.titleMedium) }
+            items(current.summary) { (label, text) -> LabeledValue(label, text) }
+            item { Text("Full dump", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp)) }
+            items(current.dump) { (name, text) -> LabeledValue(name, text) }
         }
     }
 }

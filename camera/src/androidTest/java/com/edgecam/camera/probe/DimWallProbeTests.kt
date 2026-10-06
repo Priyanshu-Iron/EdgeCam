@@ -110,6 +110,7 @@ class DimWallProbeTests {
             stepsOfA!!.any { step -> STEP_FIELDS.all { it in step } },
         )
         configurationSteps(result).forEach { (name, steps) ->
+            steps.forEach { step -> BRACKET_FIELDS.forEach { assertTrue("$name step lacks $it: $step", it in step) } }
             steps.filter { it["reportedNs"]?.jsonPrimitive?.longOrNull != null }.forEach { step ->
                 MEASURED_STEP_FIELDS.forEach { assertTrue("$name step lacks $it: $step", it in step) }
             }
@@ -118,6 +119,24 @@ class DimWallProbeTests {
         if ("skipped" !in e) {
             assertTrue("E has no anchor: $e", ("anchorSignalA" in e && "anchorSignalE" in e && "anchorRatio" in e) || "anchorError" in e)
             assertTrue("E has no tag evidence: $e", "tagsAccepted" in e && "tagsEchoed" in e)
+        }
+    }
+
+    @Test(timeout = LONG_TIMEOUT_MS)
+    fun longExposure_continuationIsEvidenceOnly() {
+        val result = longExposure()
+        val base = dumper.characteristics(roles.main).get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)!!.upper
+        configurationSteps(result).forEach { (name, steps) ->
+            val configuration = result.evidence[name]!!.jsonObject
+            val working = steps.filter { it["verdict"]?.jsonPrimitive?.contentOrNull == "works" }
+                .maxOfOrNull { it["requestedNs"]!!.jsonPrimitive.longOrNull!! } ?: base
+            assertEquals("$name maxWorkingExposureNs counts only ladder steps", working, configuration["maxWorkingExposureNs"]!!.jsonPrimitive.longOrNull)
+            configuration["beyondFirstFailure"]?.jsonArray?.forEach { entry ->
+                val e = entry.jsonObject
+                if ("skipped" in e) return@forEach
+                STEP_FIELDS.forEach { assertTrue("$name beyondFirstFailure entry lacks $it: $e", it in e) }
+                assertTrue("$name beyondFirstFailure entry has no verdict: $e", e["verdict"]?.jsonPrimitive?.contentOrNull != null)
+            }
         }
     }
 
@@ -259,6 +278,7 @@ class DimWallProbeTests {
         const val FRAMES_PER_EXPOSURE = 4
         val CONFIGURATIONS = listOf("A", "B", "C", "D", "E")
         val STEP_FIELDS = listOf("requestedNs", "reportedNs", "frameGapNs", "signal", "referenceSignal", "iso", "verdict", "reason")
+        val BRACKET_FIELDS = listOf("referenceSignalBefore", "referenceSignalAfter", "signalRatio")
         val MEASURED_STEP_FIELDS = listOf("effectiveExposureNs", "timestampsNs", "referenceReportedIso", "referenceFrameDurationNs")
 
         var longExposureResult: TestResult? = null

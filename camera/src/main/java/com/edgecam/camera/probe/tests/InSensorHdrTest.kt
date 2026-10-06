@@ -26,8 +26,8 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Whether the Qualcomm in-sensor HDR and dual-gain keys change the RAW output (spec 4.3, procedure as re-specified in
- * fix round 1). Sessions of 8 frames at one manual exposure and ISO, the first frame discarded: a baseline, one
- * session per key setting (keys as session parameters and on every request), and a second baseline. "mean" is the
+ * fix rounds 1 and 2). Sessions of 8 frames at one manual exposure and ISO, the first frame discarded: one session per
+ * key setting (keys as session parameters and on every request), with a baseline session before and after each. "mean" is the
  * patch signal (mean minus black level) averaged over the frames; "variance" is the per-frame-offset-detrended
  * temporal variance averaged over the four CFA planes. The exposure is a multiple of 50 ms where the scene allows,
  * so 50 Hz and 60 Hz flicker cancels within each frame.
@@ -84,7 +84,7 @@ class InSensorHdrTest(private val env: ProbeEnvironment) : ProbeTest {
                 "meteringSignal" to JsonPrimitive(exposure.meteringSignal),
             ),
         )
-        Log.i(TAG, "inSensorHdr baseline before: $exposureEvidence ${JsonObject(before.evidence())}")
+        Log.i(TAG, "inSensorHdr baseline 1: $exposureEvidence ${JsonObject(before.evidence())}")
 
         val settings = listOf(
             Setting("enableShdr", listOf(TagSetting(VendorTags.QTI_ENABLE_SHDR, Int::class.javaObjectType, 1))),
@@ -106,28 +106,32 @@ class InSensorHdrTest(private val env: ProbeEnvironment) : ProbeTest {
                 evidence = JsonObject(
                     mapOf(
                         "exposure" to exposureEvidence,
-                        "baselineBefore" to JsonObject(before.evidence()),
-                        "baselineAfter" to JsonNull,
+                        "baselines" to JsonArray(listOf(JsonObject(before.evidence()))),
                         "settings" to JsonObject(settings.associate { it.name to skipped }),
                     ),
                 ),
             )
         }
 
-        val sessions = settings.map { setting -> setting to runSetting(meter, setting, exposure, hdrCatalog) }
-        val after = measure(meter, meter.read(exposure.exposureNs, exposure.iso, FRAMES), hdrCatalog)
-        Log.i(TAG, "inSensorHdr baseline after: ${JsonObject(after.evidence())}")
-        val outcomes = sessions.associate { (setting, session) ->
-            setting.name to judge(session, before, after, catalog)
+        // A baseline before and after every setting that runs: baseline, setting, baseline, setting, ..., baseline.
+        // A setting whose keys were rejected is skipped and needs no baseline after it.
+        val baselines = mutableListOf(before)
+        val sessions = settings.map { setting ->
+            val session = runSetting(meter, setting, exposure, hdrCatalog)
+            if (session.recorder.rejected.isEmpty()) {
+                baselines += measure(meter, meter.read(exposure.exposureNs, exposure.iso, FRAMES), hdrCatalog)
+                Log.i(TAG, "inSensorHdr baseline ${baselines.size}: ${JsonObject(baselines.last().evidence())}")
+            }
+            setting to session
         }
+        val outcomes = sessions.associate { (setting, session) -> setting.name to judge(session, baselines, catalog) }
         outcomes.forEach { (name, outcome) -> Log.i(TAG, "inSensorHdr $name: ${outcome.first}") }
         val verdicts = outcomes.values.mapNotNull { it.second }
         val working = outcomes.filterValues { it.second == Verdict.WORKS }.keys
         val evidence = JsonObject(
             mapOf(
                 "exposure" to exposureEvidence,
-                "baselineBefore" to JsonObject(before.evidence()),
-                "baselineAfter" to JsonObject(after.evidence()),
+                "baselines" to JsonArray(baselines.map { JsonObject(it.evidence()) }),
                 "settings" to JsonObject(outcomes.mapValues { it.value.first }),
             ),
         )
@@ -178,8 +182,11 @@ class InSensorHdrTest(private val env: ProbeEnvironment) : ProbeTest {
         }
     }
 
-    /** A setting's evidence and verdict (null when skipped), judged against both baselines. */
-    private fun judge(session: Session, before: Measurement, after: Measurement, catalog: List<VendorTagInfo>): Pair<JsonObject, Verdict?> {
+    /**
+     * A setting's evidence and verdict (null when skipped). The rule gets the minimum and maximum over all [baselineSessions]
+     * as its baseline pairs, so both its repeatability check and its 3x-spread bar use the full baseline spread.
+     */
+    private fun judge(session: Session, baselineSessions: List<Measurement>, catalog: List<VendorTagInfo>): Pair<JsonObject, Verdict?> {
         val recorder = session.recorder
         if (recorder.rejected.isNotEmpty()) {
             return JsonObject(
@@ -189,9 +196,13 @@ class InSensorHdrTest(private val env: ProbeEnvironment) : ProbeTest {
                 ),
             ) to null
         }
+        val means = baselineSessions.map { it.mean }
+        val variances = baselineSessions.map { it.variance }
+        val meanRange = means.min() to means.max()
+        val varianceRange = variances.min() to variances.max()
         val baselines = mapOf(
-            "baselineMeans" to JsonArray(listOf(JsonPrimitive(before.mean), JsonPrimitive(after.mean))),
-            "baselineVariances" to JsonArray(listOf(JsonPrimitive(before.variance), JsonPrimitive(after.variance))),
+            "baselineMeans" to JsonArray(listOf(JsonPrimitive(meanRange.first), JsonPrimitive(meanRange.second))),
+            "baselineVariances" to JsonArray(listOf(JsonPrimitive(varianceRange.first), JsonPrimitive(varianceRange.second))),
         )
         val measured = session.measurement
         if (measured == null) {
@@ -216,15 +227,15 @@ class InSensorHdrTest(private val env: ProbeEnvironment) : ProbeTest {
                 ) + baselines + recorder.evidence(null, catalog),
             ) to verdict
         }
-        val whiteLevelChanged = measured.whiteLevels != before.whiteLevels && measured.whiteLevels != after.whiteLevels
-        val changedHdrTags = changedTags(before.hdrTags + after.hdrTags, measured.hdrTags)
+        val whiteLevelChanged = baselineSessions.none { it.whiteLevels == measured.whiteLevels }
+        val changedHdrTags = changedTags(baselineSessions.flatMap { it.hdrTags }, measured.hdrTags)
         // The result echoes the keys this session set; an echo of the request is not the HAL reporting an HDR mode.
         val vendorHdrReported = changedHdrTags.keys.any { it !in recorder.accepted }
         val (verdict, reason) = InSensorHdrVerdict.evaluateWithRepeatability(
             errorCode = null,
-            baselineMeans = before.mean to after.mean,
+            baselineMeans = meanRange,
             mean = measured.mean,
-            baselineVariances = before.variance to after.variance,
+            baselineVariances = varianceRange,
             variance = measured.variance,
             whiteLevelChanged = whiteLevelChanged,
             vendorHdrReported = vendorHdrReported,

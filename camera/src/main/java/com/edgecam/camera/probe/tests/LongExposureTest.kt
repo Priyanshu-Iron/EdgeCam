@@ -55,7 +55,7 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
     private class StepRecord(val outcome: StepOutcome, val evidence: JsonObject)
 
     /** [keysRejected]: a tag was rejected, so the configuration was not run and [evidence] says it was skipped. */
-    private class Ladder(val evidence: JsonObject, val firstStep: StepOutcome?, val maxWorkingExposureNs: Long, val keysRejected: Boolean)
+    private class Ladder(val evidence: JsonObject, val lastStep: StepOutcome?, val maxWorkingExposureNs: Long, val keysRejected: Boolean)
 
     override suspend fun run(cameraId: String, awaitSetup: suspend (String) -> Unit): TestResult {
         awaitSetup(INSTRUCTION)
@@ -113,20 +113,14 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
         }
 
         // Configuration A has no vendor tags, so it always runs and ran is never empty.
-        val maxWorking = ran.values.maxOf { it.maxWorkingExposureNs }
-        val best = ran.entries.first { it.value.maxWorkingExposureNs == maxWorking }.key
-        evidence["maxWorkingExposureNs"] = JsonPrimitive(maxWorking)
-        evidence["bestConfiguration"] = JsonPrimitive(best)
-        val firstSteps = ran.values.map { it.firstStep }
-        val (verdict, reason) = when {
-            maxWorking > base -> Verdict.WORKS to "longest working exposure $maxWorking ns with configuration $best"
-            ladder.isEmpty() -> Verdict.INCONCLUSIVE to "no ladder step between the advertised maximum and $top ns"
-            firstSteps.all { it?.verdict == Verdict.INCONCLUSIVE } ->
-                Verdict.INCONCLUSIVE to firstSteps.first()?.reason
-            else -> Verdict.DOES_NOT_WORK to "no configuration exposed longer than the advertised $base ns"
-        }
-        Log.i(TAG, "longExposure verdict $verdict ($reason)")
-        return TestResult(verdict, reason = reason, evidence = JsonObject(evidence))
+        val overall = overallLongExposure(
+            base, ladder, ran.map { (name, result) -> LadderSummary(name, result.maxWorkingExposureNs, result.lastStep) },
+        )
+        evidence["maxWorkingExposureNs"] = JsonPrimitive(overall.maxWorkingExposureNs)
+        evidence["bestConfiguration"] = JsonPrimitive(overall.bestConfiguration)
+        evidence["limitedByScene"] = JsonPrimitive(overall.limitedByScene)
+        Log.i(TAG, "longExposure verdict ${overall.verdict} (${overall.reason}), limited by scene ${overall.limitedByScene}")
+        return TestResult(overall.verdict, reason = overall.reason, evidence = JsonObject(evidence))
     }
 
     /** Capture settings that apply [configuration] for a capture at [exposureNs] and [iso], recording tag acceptance. */
@@ -204,7 +198,7 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
                 "maxWorkingExposureNs" to JsonPrimitive(maxWorking),
             ) + recorder.evidence(firstResult, catalog),
         )
-        return Ladder(evidence, records.firstOrNull()?.outcome, maxWorking, keysRejected = false)
+        return Ladder(evidence, records.lastOrNull()?.outcome, maxWorking, keysRejected = false)
     }
 
     /** Anchor evidence: signals at [base] through [anchor] and through [configuration] at one ISO, or the failure. */

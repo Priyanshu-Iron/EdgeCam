@@ -96,7 +96,7 @@ class DimWallProbeTests {
     @Test(timeout = LONG_TIMEOUT_MS)
     fun longExposure_evidenceHasEveryConfiguration() {
         val result = longExposure()
-        val keys = CONFIGURATIONS + listOf("maxWorkingExposureNs", "bestConfiguration")
+        val keys = CONFIGURATIONS + listOf("maxWorkingExposureNs", "bestConfiguration", "limitedByScene")
         keys.forEach { assertTrue("missing $it in ${result.evidence}", it in result.evidence) }
         val base = dumper.characteristics(roles.main).get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)!!.upper
         val max = result.evidence["maxWorkingExposureNs"]!!.jsonPrimitive.longOrNull
@@ -161,10 +161,14 @@ class DimWallProbeTests {
     fun inSensorHdr_evidenceHasBothBaselinesAndFourSettings() = runBlocking<Unit> {
         val result = InSensorHdrTest(env).run(roles.main) {}
         Log.i(TAG, "inSensorHdr: ${result.verdict} ${result.reason} ${result.evidence}")
-        assertTrue("baselineBefore" in result.evidence && "baselineAfter" in result.evidence)
         val settings = result.evidence["settings"]?.jsonObject
         assertNotNull("no settings in ${result.evidence}", settings)
         assertEquals(4, settings!!.size)
+        val settingsRun = settings.values.count { "skipped" !in it.jsonObject }
+        val baselines = result.evidence["baselines"]?.jsonArray
+        assertNotNull("no baselines in ${result.evidence}", baselines)
+        assertEquals("baselines: $baselines", settingsRun + 1, baselines!!.size)
+        baselines.forEach { assertTrue("baseline lacks mean or variance: $it", "mean" in it.jsonObject && "variance" in it.jsonObject) }
         settings.forEach { (name, value) ->
             val entry = value.jsonObject
             if ("skipped" in entry) return@forEach

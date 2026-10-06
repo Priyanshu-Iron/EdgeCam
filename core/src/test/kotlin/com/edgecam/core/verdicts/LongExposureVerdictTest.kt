@@ -162,6 +162,49 @@ class LongExposureVerdictTest {
         assertInvalidMeasurement(-0.1)
     }
 
+    private fun withoutReported(step: ExposureStep): StepOutcome =
+        LongExposureVerdict.evaluate(base, listOf(step), requireReportedExposure = false).steps.single()
+
+    @Test
+    fun reportedNotRequired_farReportedButGoodGapAndSignal_works() {
+        val t = s(1)
+        val r = withoutReported(step(t, reported = 16_666_667L))
+        assertEquals(Verdict.WORKS, r.verdict)
+        assertNull(r.reason)
+    }
+
+    @Test
+    fun reportedNotRequired_shortGapStillFails() {
+        val t = s(1)
+        val r = withoutReported(step(t, reported = 16_666_667L, gap = (t * 0.94).toLong()))
+        assertEquals(Verdict.DOES_NOT_WORK, r.verdict)
+        assertEquals("frame spacing shorter than exposure", r.reason)
+    }
+
+    @Test
+    fun reportedNotRequired_unscaledSignalStillFails() {
+        val r = withoutReported(step(s(1), reported = 16_666_667L, ratio = 1.0))
+        assertEquals(Verdict.DOES_NOT_WORK, r.verdict)
+        assertEquals("signal did not scale with exposure", r.reason)
+    }
+
+    @Test
+    fun reportedNotRequired_saturationAndDarknessStillComeFirst() {
+        assertEquals("scene too bright", withoutReported(step(s(1), reported = 1L, frac = 0.85)).reason)
+        assertEquals("scene too dark", withoutReported(step(s(1), reported = 1L, ref = 10.0)).reason)
+    }
+
+    @Test
+    fun reportedRequiredByDefault() {
+        val t = s(1)
+        val far = step(t, reported = 16_666_667L)
+        assertEquals("reported exposure differs from request", single(far).reason)
+        assertEquals(
+            "reported exposure differs from request",
+            LongExposureVerdict.evaluate(base, listOf(far), requireReportedExposure = true).steps.single().reason,
+        )
+    }
+
     @Test
     fun zeroFraction_stillWorks() {
         assertEquals(Verdict.WORKS, single(step(s(1), frac = 0.0)).verdict)

@@ -19,6 +19,10 @@ object VendorTags {
 
     const val MOTO_EXPOSURE_RANGE = "com.lenovo.moto.sensor.info.exposureTimeRange" // long[2]
     const val MOTO_IS_MOTCAMERA2 = "com.lenovo.moto.clientapp.is_motcamera2" // byte
+    const val MOTO_CURRENT_MODE = "com.lenovo.moto.clientapp.current_mode" // int32; only 4 (stock Pro mode) may be set
+    const val MOTO_IS_PRO_MODE = "com.lenovo.moto.clientapp.is_pro_mode" // byte
+    const val MOTO_EXP_PRI = "com.lenovo.moto.control.exp_pri" // int64; exposure time in ns (stock Pro mode)
+    const val MOTO_ISO_PRI = "com.lenovo.moto.control.iso_pri" // int64; ISO (stock Pro mode)
     const val QTI_SELECT_PRIORITY = "org.codeaurora.qcamera3.iso_exp_priority.select_priority" // int; 1 = exposure-time priority
     const val QTI_USE_ISO_EXP_PRIORITY = "org.codeaurora.qcamera3.iso_exp_priority.use_iso_exp_priority" // long; exposure time in ns under that priority
     const val QTI_ENABLE_SHDR = "org.codeaurora.qcamera3.sessionParameters.EnableSHDR" // int

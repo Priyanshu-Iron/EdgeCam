@@ -109,6 +109,29 @@ class DimWallProbeTests {
             "no step of A has all eight fields: $stepsOfA",
             stepsOfA!!.any { step -> STEP_FIELDS.all { it in step } },
         )
+        configurationSteps(result).forEach { (name, steps) ->
+            steps.filter { it["reportedNs"]?.jsonPrimitive?.longOrNull != null }.forEach { step ->
+                MEASURED_STEP_FIELDS.forEach { assertTrue("$name step lacks $it: $step", it in step) }
+            }
+        }
+        val e = result.evidence["E"]!!.jsonObject
+        if ("skipped" !in e) {
+            assertTrue("E has no anchor: $e", ("anchorSignalA" in e && "anchorSignalE" in e && "anchorRatio" in e) || "anchorError" in e)
+            assertTrue("E has no tag evidence: $e", "tagsAccepted" in e && "tagsEchoed" in e)
+        }
+    }
+
+    @Test(timeout = LONG_TIMEOUT_MS)
+    fun longExposure_effectiveExposureMatchesSignalRatio() {
+        val result = longExposure()
+        configurationSteps(result).forEach { (name, steps) ->
+            steps.forEach { step ->
+                val effective = step["effectiveExposureNs"]?.jsonPrimitive?.doubleOrNull ?: return@forEach
+                val ratio = step["signal"]!!.jsonPrimitive.doubleOrNull!! / step["referenceSignal"]!!.jsonPrimitive.doubleOrNull!!
+                val reference = step["referenceNs"]!!.jsonPrimitive.longOrNull!!
+                assertEquals("$name step $step", reference * ratio, effective, reference * 1e-6)
+            }
+        }
     }
 
     @Test(timeout = LONG_TIMEOUT_MS)
@@ -135,9 +158,10 @@ class DimWallProbeTests {
     }
 
     @Test(timeout = HDR_TIMEOUT_MS)
-    fun inSensorHdr_evidenceHasFourSettings() = runBlocking<Unit> {
+    fun inSensorHdr_evidenceHasBothBaselinesAndFourSettings() = runBlocking<Unit> {
         val result = InSensorHdrTest(env).run(roles.main) {}
         Log.i(TAG, "inSensorHdr: ${result.verdict} ${result.reason} ${result.evidence}")
+        assertTrue("baselineBefore" in result.evidence && "baselineAfter" in result.evidence)
         val settings = result.evidence["settings"]?.jsonObject
         assertNotNull("no settings in ${result.evidence}", settings)
         assertEquals(4, settings!!.size)
@@ -145,7 +169,10 @@ class DimWallProbeTests {
             val entry = value.jsonObject
             if ("skipped" in entry) return@forEach
             assertTrue("$name has no verdict: $entry", entry["verdict"]?.jsonPrimitive?.contentOrNull != null)
-            assertTrue("$name lacks a mean: $entry", "mean" in entry && "baselineMean" in entry)
+            assertTrue("$name lacks a mean: $entry", "mean" in entry)
+            listOf("baselineMeans", "baselineVariances").forEach { key ->
+                assertEquals("$name $key: $entry", 2, entry[key]?.jsonArray?.size)
+            }
         }
     }
 
@@ -156,17 +183,25 @@ class DimWallProbeTests {
         // Choose an ISO that puts the 20 ms frame near 200 DN, so the comparison is meaningful in a dim room.
         val probe = meter.signal(meter.read(LONG_NS, isoRange.lower, 1).single())
         val iso = if (probe > 0) (isoRange.lower * 200.0 / probe).toInt().coerceIn(isoRange.lower, isoRange.upper) else isoRange.upper
-        val short = meter.read(SHORT_NS, iso, 1).single()
-        val long = meter.read(LONG_NS, iso, 1).single()
-        listOf(short, long).forEach { reading ->
+        // Several frames per exposure, the first discarded, so lighting flicker (large at 5 ms) averages out.
+        val shortFrames = meter.read(SHORT_NS, iso, FRAMES_PER_EXPOSURE)
+        val longFrames = meter.read(LONG_NS, iso, FRAMES_PER_EXPOSURE)
+        (shortFrames + longFrames).forEach { reading ->
             assertEquals(4, reading.planeMeans.size)
             assertTrue("plane means ${reading.planeMeans}", reading.planeMeans.all { it.isFinite() })
             assertEquals(4, reading.blackLevels.size)
         }
-        val shortSignal = meter.signal(short)
-        val longSignal = meter.signal(long)
-        val saturated = long.planeMeans.max() / long.whiteLevel > LongExposureVerdict.MAX_PATCH_FRACTION
-        Log.i(TAG, "patchMeter at ISO $iso: 5 ms signal $shortSignal, 20 ms signal $longSignal, 20 ms saturated $saturated")
+        fun describe(frames: List<PatchMeter.Reading>) = frames.map {
+            "%.1f DN @ %d ns ISO %s".format(meter.signal(it), it.reportedExposureNs, it.result.get(android.hardware.camera2.CaptureResult.SENSOR_SENSITIVITY))
+        }
+        val shortSignal = shortFrames.drop(1).map { meter.signal(it) }.average()
+        val longSignal = longFrames.drop(1).map { meter.signal(it) }.average()
+        val saturated = longFrames.drop(1).any { it.planeMeans.max() / it.whiteLevel > LongExposureVerdict.MAX_PATCH_FRACTION }
+        Log.i(
+            TAG,
+            "patchMeter at ISO $iso: 5 ms signal $shortSignal ${describe(shortFrames)}, 20 ms signal $longSignal ${describe(longFrames)}, " +
+                "20 ms saturated $saturated",
+        )
         if (shortSignal >= 4.0 && !saturated) {
             assertTrue("20 ms signal $longSignal is not above 5 ms signal $shortSignal", longSignal > shortSignal)
         } else {
@@ -217,8 +252,10 @@ class DimWallProbeTests {
         const val HDR_TIMEOUT_MS = 300_000L
         const val SHORT_NS = 5_000_000L
         const val LONG_NS = 20_000_000L
-        val CONFIGURATIONS = listOf("A", "B", "C", "D")
+        const val FRAMES_PER_EXPOSURE = 4
+        val CONFIGURATIONS = listOf("A", "B", "C", "D", "E")
         val STEP_FIELDS = listOf("requestedNs", "reportedNs", "frameGapNs", "signal", "referenceSignal", "iso", "verdict", "reason")
+        val MEASURED_STEP_FIELDS = listOf("effectiveExposureNs", "timestampsNs", "referenceReportedIso", "referenceFrameDurationNs")
 
         var longExposureResult: TestResult? = null
 

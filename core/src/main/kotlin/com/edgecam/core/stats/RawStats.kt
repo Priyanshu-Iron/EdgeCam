@@ -56,6 +56,34 @@ object RawStats {
         return total / count
     }
 
+    /**
+     * [temporalVariance] after removing each frame's mean offset: every pixel of frame k is shifted by
+     * (mean of frame k - mean of all frame means), so frame-wide brightness changes (flicker) do not count.
+     * Needs at least 2 planes.
+     */
+    fun temporalVarianceDetrended(planes: List<Plane>): Double {
+        require(planes.size >= 2) { "temporalVarianceDetrended needs at least 2 planes" }
+        val n = planes.size
+        val means = planes.map { mean(it) }
+        val average = means.average()
+        val shifts = DoubleArray(n) { means[it] - average }
+        val arrays = Array(n) { planes[it].values }
+        val count = planes[0].values.size
+        var total = 0.0
+        for (i in 0 until count) {
+            var sum = 0.0
+            for (k in 0 until n) sum += arrays[k][i] - shifts[k]
+            val pixelMean = sum / n
+            var squares = 0.0
+            for (k in 0 until n) {
+                val d = arrays[k][i] - shifts[k] - pixelMean
+                squares += d * d
+            }
+            total += squares / (n - 1)
+        }
+        return total / count
+    }
+
     /** Pearson correlation of d = a - b with d shifted by (dx, dy). NaN if d has zero variance. */
     fun neighbourCorrelation(a: Plane, b: Plane, dx: Int, dy: Int): Double {
         val w = a.width

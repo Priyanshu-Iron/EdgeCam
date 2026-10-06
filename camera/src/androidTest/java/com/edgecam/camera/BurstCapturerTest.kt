@@ -143,6 +143,23 @@ class BurstCapturerTest {
     }
 
     @Test
+    fun withoutStandardExposureControls_requestKeepsTemplateAeAndFrameDuration() = runBlocking<Unit> {
+        val minIso = mainCharacteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)!!.lower
+        val requests = java.util.concurrent.ConcurrentLinkedQueue<android.hardware.camera2.CaptureRequest>()
+        capturer().capture(
+            CaptureSettings(
+                main, 1, ImageFormat.RAW_SENSOR, manual = true, exposureTimeNs = 10_000_000L, iso = minIso,
+                frameDurationNs = 10_000_000L, persist = false, withPreview = false,
+                standardExposureControls = false, expectedFrameTimeNs = 1_000_000_000L,
+            ),
+        ) { _, _, result -> result?.let { requests += it.request } }
+        val request = requests.single()
+        assertEquals(CameraMetadata.CONTROL_AE_MODE_ON, request.get(android.hardware.camera2.CaptureRequest.CONTROL_AE_MODE))
+        assertNotEquals(10_000_000L, request.get(android.hardware.camera2.CaptureRequest.SENSOR_FRAME_DURATION))
+        assertNotEquals(10_000_000L, request.get(android.hardware.camera2.CaptureRequest.SENSOR_EXPOSURE_TIME))
+    }
+
+    @Test
     fun onFrame_deliversEveryFrameAtFullSize() = runBlocking<Unit> {
         val calls = AtomicInteger()
         val fullSize = AtomicInteger()

@@ -29,6 +29,28 @@ class RawStatsTest {
         assertEquals(2.0, RawStats.temporalVariance(planes), 1e-9)
     }
 
+    @Test fun temporalVarianceDetrended_ignoresPerFrameOffsets() {
+        val noise = listOf(intArrayOf(3, 7, 1, 9), intArrayOf(5, 2, 8, 4), intArrayOf(6, 6, 0, 3))
+        val original = noise.map { Plane(2, 2, it.map { v -> 100 + v }.toIntArray()) }
+        val offsets = listOf(0, 25, -12)
+        val shifted = noise.mapIndexed { k, n -> Plane(2, 2, n.map { v -> 100 + v + offsets[k] }.toIntArray()) }
+        val expected = RawStats.temporalVarianceDetrended(original)
+        assertTrue(expected > 0.0)
+        assertEquals(expected, RawStats.temporalVarianceDetrended(shifted), 1e-9)
+        assertTrue(RawStats.temporalVariance(shifted) > expected + 50)
+    }
+
+    @Test fun temporalVarianceDetrended_offsetOnlyFramesHaveZeroVariance() {
+        val planes = listOf(0, 10, 20).map { o -> Plane(2, 1, intArrayOf(50 + o, 70 + o)) }
+        assertEquals(0.0, RawStats.temporalVarianceDetrended(planes), 1e-9)
+    }
+
+    @Test fun temporalVarianceDetrended_needsTwoPlanes() {
+        kotlin.test.assertFailsWith<IllegalArgumentException> {
+            RawStats.temporalVarianceDetrended(listOf(Plane(1, 1, intArrayOf(1))))
+        }
+    }
+
     @Test fun neighbourCorrelation_detectsSignAndDegenerateInput() {
         val zero = plane(8, 8) { 0 }
         assertEquals(-1.0, RawStats.neighbourCorrelation(plane(8, 8) { if (it % 2 == 0) 1 else -1 }, zero, 1, 0), 1e-9)

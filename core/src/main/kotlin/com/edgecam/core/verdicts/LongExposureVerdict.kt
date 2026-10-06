@@ -33,8 +33,12 @@ object LongExposureVerdict {
     private const val REASON_SHORTER = "shorter step did not work"
     private const val REASON_INVALID = "measurement invalid"
 
-    /** baseNs is the longest advertised exposure, which is taken as working. Steps are evaluated in ascending order; a step can only work if every shorter step worked. */
-    fun evaluate(baseNs: Long, steps: List<ExposureStep>): LongExposureOutcome {
+    /**
+     * baseNs is the longest advertised exposure, which is taken as working. Steps are evaluated in ascending order; a
+     * step can only work if every shorter step worked. requireReportedExposure = false skips the reported-exposure
+     * check (for routes that do not drive the standard exposure key); every other check still applies in order.
+     */
+    fun evaluate(baseNs: Long, steps: List<ExposureStep>, requireReportedExposure: Boolean = true): LongExposureOutcome {
         var failed = false
         var inconclusive = false
         var maxWorking = baseNs
@@ -42,7 +46,7 @@ object LongExposureVerdict {
             val outcome = when {
                 failed -> StepOutcome(step.requestedNs, Verdict.DOES_NOT_WORK, REASON_SHORTER)
                 inconclusive -> StepOutcome(step.requestedNs, Verdict.INCONCLUSIVE, REASON_SHORTER)
-                else -> evaluateStep(step)
+                else -> evaluateStep(step, requireReportedExposure)
             }
             when (outcome.verdict) {
                 Verdict.DOES_NOT_WORK -> failed = true
@@ -54,7 +58,7 @@ object LongExposureVerdict {
         return LongExposureOutcome(outcomes, maxWorking)
     }
 
-    private fun evaluateStep(step: ExposureStep): StepOutcome {
+    private fun evaluateStep(step: ExposureStep, requireReportedExposure: Boolean): StepOutcome {
         val t = step.requestedNs
         fun result(verdict: Verdict, reason: String?) = StepOutcome(t, verdict, reason)
 
@@ -68,7 +72,7 @@ object LongExposureVerdict {
             step.referenceSignal.isFinite() &&
             step.referenceSignal >= MIN_REFERENCE_SIGNAL_DN
         if (!referenceUsable) return result(Verdict.INCONCLUSIVE, REASON_DARK)
-        if (abs(step.reportedNs - t) > REPORT_TOLERANCE * t) {
+        if (requireReportedExposure && abs(step.reportedNs - t) > REPORT_TOLERANCE * t) {
             return result(Verdict.DOES_NOT_WORK, REASON_REPORTED)
         }
         if (step.frameGapNs < GAP_MIN_FRACTION * t) {

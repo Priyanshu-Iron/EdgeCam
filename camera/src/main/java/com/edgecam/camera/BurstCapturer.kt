@@ -48,6 +48,10 @@ data class CaptureSettings(
     val sessionParameters: (CaptureRequest.Builder) -> Unit = {},
     val requestExtras: (CaptureRequest.Builder) -> Unit = {},
     val extraTagsForManifest: Map<String, String> = emptyMap(),
+    /** False leaves AE mode, exposure time, sensitivity and frame duration as the still-capture template has them. */
+    val standardExposureControls: Boolean = true,
+    /** The real time per frame when exposureTimeNs/frameDurationNs do not carry it (vendor exposure keys); widens the burst timeout. */
+    val expectedFrameTimeNs: Long? = null,
 )
 
 data class CapturedBurst(val folder: File?, val manifest: BurstManifest)
@@ -109,7 +113,7 @@ class BurstCapturer(
                 converged = convergence.converged
                 val locked = lockedValues(settings, convergence.result)
                 val timeoutMs = BURST_BASE_TIMEOUT_MS +
-                    settings.frameCount * maxOf(locked.frameDurationNs ?: 0L, locked.exposureNs) * 2 / 1_000_000
+                    settings.frameCount * maxOf(locked.frameDurationNs ?: 0L, locked.exposureNs, settings.expectedFrameTimeNs ?: 0L) * 2 / 1_000_000
                 val burstFolder = if (settings.persist) store.newBurstFolder(LocalDateTime.now()) else null
                 folder = burstFolder
                 controller.captureBurstDetailed(
@@ -212,10 +216,12 @@ class BurstCapturer(
         builder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
         builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
 
-        builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
-        builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, locked.exposureNs)
-        builder.set(CaptureRequest.SENSOR_SENSITIVITY, locked.iso)
-        locked.frameDurationNs?.let { builder.set(CaptureRequest.SENSOR_FRAME_DURATION, it) }
+        if (settings.standardExposureControls) {
+            builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+            builder.set(CaptureRequest.SENSOR_EXPOSURE_TIME, locked.exposureNs)
+            builder.set(CaptureRequest.SENSOR_SENSITIVITY, locked.iso)
+            locked.frameDurationNs?.let { builder.set(CaptureRequest.SENSOR_FRAME_DURATION, it) }
+        }
 
         if (locked.gains != null && locked.transform != null) {
             builder.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_OFF)

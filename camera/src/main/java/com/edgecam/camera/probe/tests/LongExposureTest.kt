@@ -1,11 +1,13 @@
 package com.edgecam.camera.probe.tests
 
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.util.Log
 import android.util.Range
+import com.edgecam.camera.CameraFailure
 import com.edgecam.camera.CaptureSettings
 import com.edgecam.camera.VendorTagInfo
 import com.edgecam.camera.VendorTags
@@ -30,15 +32,25 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Whether exposures longer than the advertised maximum really reach the sensor, judged from RAW signal (spec 4.1).
- * A ladder of doubling exposures runs under configurations A to D; each step is compared with a half-length
+ * A ladder of doubling exposures runs under configurations A to E; each step is compared with a half-length
  * reference at the same ISO, and a configuration's ladder stops at its first step that does not work.
+ *
+ * A to D use the standard manual keys (AE off, exposure, frame duration). E reproduces the stock camera's Pro-mode
+ * request: AE on and locked, the template's exposure and frame duration, and the exposure and ISO in Motorola tags.
  */
 class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
     override val name = ProbeTestNames.LONG_EXPOSURE
-    override val timeoutMs = 1_200_000L
+    override val timeoutMs = 1_800_000L
 
-    /** [tags] gives the vendor tags for a capture at the given exposure. */
-    private class Configuration(val name: String, val tags: (exposureNs: Long) -> List<TagSetting<*>>)
+    /**
+     * [tags] gives the vendor tags for a capture at the given exposure and ISO. [stockProMode]: the standard exposure
+     * controls are left to the template and the reported exposure is not checked.
+     */
+    private class Configuration(
+        val name: String,
+        val stockProMode: Boolean = false,
+        val tags: (exposureNs: Long, iso: Int) -> List<TagSetting<*>>,
+    )
 
     private class StepRecord(val outcome: StepOutcome, val evidence: JsonObject)
 
@@ -64,11 +76,21 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
             )
         }
         val configurations = listOf(
-            Configuration("A") { emptyList() },
-            Configuration("B") { listOf(motCamera2) },
-            Configuration("C") { priority(it) },
-            Configuration("D") { listOf(motCamera2) + priority(it) },
+            Configuration("A") { _, _ -> emptyList() },
+            Configuration("B") { _, _ -> listOf(motCamera2) },
+            Configuration("C") { t, _ -> priority(t) },
+            Configuration("D") { t, _ -> listOf(motCamera2) + priority(t) },
+            Configuration("E", stockProMode = true) { t, iso ->
+                listOf(
+                    TagSetting(VendorTags.MOTO_EXP_PRI, Long::class.javaObjectType, t),
+                    TagSetting(VendorTags.MOTO_ISO_PRI, Long::class.javaObjectType, iso.toLong()),
+                    motCamera2,
+                    TagSetting(VendorTags.MOTO_CURRENT_MODE, Int::class.javaObjectType, STOCK_PRO_MODE),
+                    TagSetting(VendorTags.MOTO_IS_PRO_MODE, Byte::class.javaObjectType, 1.toByte()),
+                )
+            },
         )
+        val meter = PatchMeter(env, cameraId)
 
         val evidence = linkedMapOf<String, JsonElement>()
         val ran = linkedMapOf<String, Ladder>()
@@ -84,7 +106,8 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
                 evidence[configuration.name] = JsonObject(mapOf("skipped" to JsonPrimitive(skipped)))
                 continue
             }
-            val result = runLadder(PatchMeter(env, cameraId), configuration, base, ladder, isoRange, catalog)
+            val anchor = if (configuration.stockProMode) configurations.first() else null
+            val result = runLadder(meter, configuration, anchor, base, ladder, isoRange, catalog)
             evidence[configuration.name] = result.evidence
             if (result.keysRejected) keysMissing += configuration.name else ran[configuration.name] = result
         }
@@ -106,10 +129,39 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
         return TestResult(verdict, reason = reason, evidence = JsonObject(evidence))
     }
 
-    /** Runs [ladder] in ascending order under [configuration], stopping after its first step that does not work. */
+    /** Capture settings that apply [configuration] for a capture at [exposureNs] and [iso], recording tag acceptance. */
+    private fun settingsFor(
+        configuration: Configuration,
+        recorder: TagRecorder,
+        exposureNs: Long,
+        iso: Int,
+    ): CaptureSettings.() -> CaptureSettings = {
+        val tags = configuration.tags(exposureNs, iso)
+        if (configuration.stockProMode) {
+            copy(
+                standardExposureControls = false,
+                expectedFrameTimeNs = exposureNs,
+                requestExtras = { builder ->
+                    builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+                    builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
+                    builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
+                    recorder.apply(builder, tags)
+                },
+            )
+        } else {
+            copy(requestExtras = { builder -> recorder.apply(builder, tags) })
+        }
+    }
+
+    /**
+     * Runs [ladder] in ascending order under [configuration], stopping after its first step that does not work.
+     * With an [anchor] configuration, first shoots one frame at [base] through the anchor and one through
+     * [configuration] at the same ISO number, as evidence of whether both mean the same exposure and ISO.
+     */
     private suspend fun runLadder(
         meter: PatchMeter,
         configuration: Configuration,
+        anchor: Configuration?,
         base: Long,
         ladder: List<Long>,
         isoRange: Range<Int>,
@@ -119,31 +171,35 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
         val steps = mutableListOf<ExposureStep>()
         val records = mutableListOf<StepRecord>()
         var firstResult: TotalCaptureResult? = null
+        val onResult = { result: TotalCaptureResult -> if (firstResult == null) firstResult = result }
+        val skipped = {
+            Log.i(TAG, "longExposure ${configuration.name}: tags rejected ${recorder.rejected}")
+            val evidence = JsonObject(
+                mapOf(
+                    "skipped" to JsonPrimitive(KEY_NOT_AVAILABLE),
+                    "tagsRejected" to JsonArray(recorder.rejected.map { JsonPrimitive(it) }),
+                ),
+            )
+            Ladder(evidence, null, base, keysRejected = true)
+        }
+        val anchorEvidence = anchor?.let { measureAnchor(meter, it, configuration, recorder, base, isoRange, onResult) }.orEmpty()
+        if (recorder.rejected.isNotEmpty()) return skipped()
         for (t in ladder) {
             val record = try {
-                measureStep(meter, configuration, recorder, t, isoRange, base, steps) { result ->
-                    if (firstResult == null) firstResult = result
-                }
+                measureStep(meter, configuration, recorder, t, isoRange, base, steps, onResult)
+            } catch (e: CameraFailure) {
+                failedStep(t, Verdict.DOES_NOT_WORK, REASON_CAPTURE_FAILED, e)
             } catch (e: ProbeFailure) {
-                failedStep(t, e)
+                failedStep(t, Verdict.INCONCLUSIVE, e.message ?: REASON_MEASUREMENT_FAILED, e)
             }
-            if (record == null || recorder.rejected.isNotEmpty()) {
-                Log.i(TAG, "longExposure ${configuration.name}: tags rejected ${recorder.rejected}")
-                val skipped = JsonObject(
-                    mapOf(
-                        "skipped" to JsonPrimitive(KEY_NOT_AVAILABLE),
-                        "tagsRejected" to JsonArray(recorder.rejected.map { JsonPrimitive(it) }),
-                    ),
-                )
-                return Ladder(skipped, null, base, keysRejected = true)
-            }
+            if (record == null || recorder.rejected.isNotEmpty()) return skipped()
             records += record
             Log.i(TAG, "longExposure ${configuration.name} step $t ns: ${record.evidence}")
             if (record.outcome.verdict != Verdict.WORKS) break
         }
         val maxWorking = records.filter { it.outcome.verdict == Verdict.WORKS }.maxOfOrNull { it.outcome.requestedNs } ?: base
         val evidence = JsonObject(
-            mapOf(
+            anchorEvidence + mapOf(
                 "steps" to JsonArray(records.map { it.evidence }),
                 "maxWorkingExposureNs" to JsonPrimitive(maxWorking),
             ) + recorder.evidence(firstResult, catalog),
@@ -151,10 +207,49 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
         return Ladder(evidence, records.firstOrNull()?.outcome, maxWorking, keysRejected = false)
     }
 
+    /** Anchor evidence: signals at [base] through [anchor] and through [configuration] at one ISO, or the failure. */
+    private suspend fun measureAnchor(
+        meter: PatchMeter,
+        anchor: Configuration,
+        configuration: Configuration,
+        recorder: TagRecorder,
+        base: Long,
+        isoRange: Range<Int>,
+        onResult: (TotalCaptureResult) -> Unit,
+    ): Map<String, JsonElement> = try {
+        val anchorRecorder = TagRecorder()
+        val metering = meter.signal(meter.read(base, isoRange.lower, 1, settingsFor(anchor, anchorRecorder, base, isoRange.lower)).single())
+        val iso = chooseIso(metering, isoRange)
+        val viaAnchor = meter.read(base, iso, 1, settingsFor(anchor, anchorRecorder, base, iso)).single()
+        val viaConfiguration = meter.read(base, iso, 1, settingsFor(configuration, recorder, base, iso)).single()
+        onResult(viaConfiguration.result)
+        val signalA = meter.signal(viaAnchor)
+        val signalE = meter.signal(viaConfiguration)
+        val result = mapOf(
+            "anchorExposureNs" to JsonPrimitive(base),
+            "anchorIso" to JsonPrimitive(iso),
+            "anchorSignalA" to JsonPrimitive(signalA),
+            "anchorSignalE" to JsonPrimitive(signalE),
+            "anchorRatio" to JsonPrimitive(signalE / signalA),
+            "anchorReportedExposureNsE" to JsonPrimitive(viaConfiguration.reportedExposureNs),
+            "anchorReportedIsoE" to JsonPrimitive(viaConfiguration.result.get(CaptureResult.SENSOR_SENSITIVITY)),
+        )
+        Log.i(TAG, "longExposure ${configuration.name} anchor: $result")
+        result
+    } catch (e: ProbeFailure) {
+        Log.i(TAG, "longExposure ${configuration.name} anchor failed: ${e.message}")
+        mapOf(
+            "anchorError" to JsonObject(
+                mapOf("errorCode" to (e.code?.let { JsonPrimitive(it) } ?: JsonNull), "error" to JsonPrimitive(e.message)),
+            ),
+        )
+    }
+
     /**
      * Meters one frame at t / 2 and minimum ISO, chooses the ISO that puts that frame near [TARGET_SIGNAL_DN], then
-     * captures a reference frame at t / 2 and two frames at t at that ISO. [steps] holds the earlier working steps;
-     * the new step is appended to it. Returns null, without capturing further, if a vendor tag was rejected.
+     * captures a reference frame at t / 2 and two frames at t at that ISO, all through [configuration]. [steps] holds
+     * the earlier working steps; the new step is appended to it. Returns null, without capturing further, if a vendor
+     * tag was rejected.
      */
     private suspend fun measureStep(
         meter: PatchMeter,
@@ -164,19 +259,16 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
         isoRange: Range<Int>,
         base: Long,
         steps: MutableList<ExposureStep>,
-        onFirstResult: (TotalCaptureResult) -> Unit,
+        onResult: (TotalCaptureResult) -> Unit,
     ): StepRecord? {
         val half = t / 2
-        fun withTags(exposureNs: Long): CaptureSettings.() -> CaptureSettings = {
-            copy(requestExtras = { builder -> recorder.apply(builder, configuration.tags(exposureNs)) })
-        }
-        val metering = meter.read(half, isoRange.lower, 1, withTags(half)).single()
-        onFirstResult(metering.result)
+        val metering = meter.read(half, isoRange.lower, 1, settingsFor(configuration, recorder, half, isoRange.lower)).single()
+        onResult(metering.result)
         if (recorder.rejected.isNotEmpty()) return null
         val meteringSignal = meter.signal(metering)
         val iso = chooseIso(meteringSignal, isoRange)
-        val reference = meter.read(half, iso, 1, withTags(half)).single()
-        val frames = meter.read(t, iso, 2, withTags(t))
+        val reference = meter.read(half, iso, 1, settingsFor(configuration, recorder, half, iso)).single()
+        val frames = meter.read(t, iso, 2, settingsFor(configuration, recorder, t, iso))
         val reportedNs = frames.maxBy { abs(it.reportedExposureNs - t) }.reportedExposureNs
         val step = ExposureStep(
             requestedNs = t,
@@ -188,12 +280,18 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
             patchMeanFractionOfWhite = frames.maxOf { it.planeMeans.max() / it.whiteLevel },
         )
         steps += step
-        val outcome = LongExposureVerdict.evaluate(base, steps).steps.last()
+        val outcome = LongExposureVerdict.evaluate(base, steps, requireReportedExposure = !configuration.stockProMode).steps.last()
+        val referenceUsable = step.referenceSignal.isFinite() && step.referenceSignal >= LongExposureVerdict.MIN_REFERENCE_SIGNAL_DN
+        val effective = if (referenceUsable && step.signal.isFinite()) half * step.signal / step.referenceSignal else null
         val evidence = stepEvidence(
             step, iso, outcome,
+            "effectiveExposureNs" to (effective?.let { JsonPrimitive(it) } ?: JsonNull),
             "meteringSignal" to JsonPrimitive(meteringSignal),
             "referenceNs" to JsonPrimitive(half),
             "referenceReportedNs" to JsonPrimitive(reference.reportedExposureNs),
+            "referenceReportedIso" to JsonPrimitive(reference.result.get(CaptureResult.SENSOR_SENSITIVITY)),
+            "referenceFrameDurationNs" to JsonPrimitive(reference.result.get(CaptureResult.SENSOR_FRAME_DURATION)),
+            "timestampsNs" to JsonArray(frames.map { JsonPrimitive(it.timestampNs) }),
             "reportedNsPerFrame" to JsonArray(frames.map { JsonPrimitive(it.reportedExposureNs) }),
             "reportedIso" to JsonArray(frames.map { JsonPrimitive(it.result.get(CaptureResult.SENSOR_SENSITIVITY)) }),
             "reportedFrameDurationNs" to JsonArray(frames.map { JsonPrimitive(it.result.get(CaptureResult.SENSOR_FRAME_DURATION)) }),
@@ -206,9 +304,12 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
         return StepRecord(outcome, evidence)
     }
 
-    /** A step whose capture failed: does_not_work, with the error code and message in its evidence. */
-    private fun failedStep(t: Long, e: ProbeFailure): StepRecord {
-        val outcome = StepOutcome(t, Verdict.DOES_NOT_WORK, REASON_CAPTURE_FAILED)
+    /**
+     * A step that could not be measured: a camera failure is does_not_work ("capture failed"); a measurement failure
+     * such as missing frame metadata is inconclusive with its own message. The error code and message are recorded.
+     */
+    private fun failedStep(t: Long, verdict: Verdict, reason: String, e: ProbeFailure): StepRecord {
+        val outcome = StepOutcome(t, verdict, reason)
         val fields = mapOf(
             "requestedNs" to JsonPrimitive(t),
             "reportedNs" to JsonNull,
@@ -217,7 +318,7 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
             "referenceSignal" to JsonNull,
             "iso" to JsonNull,
             "verdict" to JsonPrimitive(verdictName(outcome.verdict)),
-            "reason" to JsonPrimitive(REASON_CAPTURE_FAILED),
+            "reason" to JsonPrimitive(reason),
             "errorCode" to (e.code?.let { JsonPrimitive(it) } ?: JsonNull),
             "error" to JsonPrimitive(e.message),
         )
@@ -245,8 +346,12 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
         const val DEFAULT_TOP_NS = 32_000_000_000L
         const val TARGET_SIGNAL_DN = 100.0
         const val EXPOSURE_PRIORITY = 1
+
+        /** The only `current_mode` value that may be set: the one the stock camera sends in Pro mode. */
+        const val STOCK_PRO_MODE = 4
         const val KEY_NOT_AVAILABLE = "key not available"
         const val REASON_CAPTURE_FAILED = "capture failed"
+        const val REASON_MEASUREMENT_FAILED = "measurement failed"
 
         /** clamp(round(minIso x 100 / signal), minIso, maxIso); a signal at or below zero gets the maximum ISO. */
         fun chooseIso(signal: Double, isoRange: Range<Int>): Int {

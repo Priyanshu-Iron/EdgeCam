@@ -40,7 +40,7 @@ object RawStats {
         require(planes.size >= 2) { "temporalVariance needs at least 2 planes" }
         val n = planes.size
         val count = planes[0].values.size
-        val arrays = planes.map { it.values }
+        val arrays = Array(planes.size) { planes[it].values }
         var total = 0.0
         for (i in 0 until count) {
             var sum = 0L
@@ -133,7 +133,7 @@ object RawStats {
     /** Pixels whose temporal median exceeds the median of all temporal medians by more than sigmas * max(robustSigma, 0.5). */
     fun hotPixelCount(planes: List<Plane>, sigmas: Double = 8.0): Int {
         val count = planes[0].values.size
-        val arrays = planes.map { it.values }
+        val arrays = Array(planes.size) { planes[it].values }
         val scratch = IntArray(arrays.size)
         val medians = IntArray(count)
         for (i in 0 until count) {

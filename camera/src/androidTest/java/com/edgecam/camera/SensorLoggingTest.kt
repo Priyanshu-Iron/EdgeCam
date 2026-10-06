@@ -133,6 +133,43 @@ class SensorLoggingTest {
     }
 
     @Test
+    fun thermal_headroomIsCalledAtMostOncePerSecond() {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val monitor = ThermalMonitor(context, headroomReader = { calls.incrementAndGet(); 0.5f })
+        monitor.probeSources()
+        monitor.probeSources()
+        assertEquals("two back-to-back probes", 1, calls.get())
+        monitor.start()
+        try {
+            Thread.sleep(2500)
+        } finally {
+            monitor.stop()
+        }
+        Log.i("EdgeCam", "headroom reader calls: ${calls.get()}")
+        assertTrue("reader called ${calls.get()} times", calls.get() in 2..4)
+    }
+
+    @Test
+    fun thermal_sysfsZoneNamesTheZoneWhenSysfsWorks() {
+        val monitor = ThermalMonitor(context)
+        val works = monitor.probeSources()["sysfsThermal"] == true
+        val zone = monitor.sysfsZone()
+        Log.i("EdgeCam", "sysfs zone: $zone")
+        if (works) {
+            assertTrue("zone was $zone", zone != null && zone.startsWith("thermal_zone"))
+        } else {
+            assertEquals(null, zone)
+        }
+    }
+
+    @Test
+    fun thermal_zoneIndexOrdersNumerically() {
+        assertTrue(zoneIndex("thermal_zone2") < zoneIndex("thermal_zone10"))
+        val sorted = listOf("thermal_zone10", "thermal_zone2", "thermal_zone0").sortedBy { zoneIndex(it) }
+        assertEquals(listOf("thermal_zone0", "thermal_zone2", "thermal_zone10"), sorted)
+    }
+
+    @Test
     fun thermal_severeReflectsCurrentStatus() {
         val monitor = ThermalMonitor(context)
         monitor.start()

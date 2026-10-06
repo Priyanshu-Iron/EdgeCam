@@ -13,7 +13,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import kotlin.math.abs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,14 +22,19 @@ import kotlinx.coroutines.flow.asStateFlow
  * once a second (a source that throws or returns NaN is skipped for that tick) into a ring buffer
  * holding the last hour, and keeps [severe] in step with the system thermal status.
  */
-class ThermalMonitor(private val context: Context) {
+class ThermalMonitor(
+    private val context: Context,
+    private val headroomReader: () -> Float = {
+        context.getSystemService(PowerManager::class.java).getThermalHeadroom(0)
+    },
+) {
     /** A source that has nothing to report, with the reason to show in the M0 report. */
     private class Unavailable(reason: String) : Exception(reason)
 
     private val powerManager = context.getSystemService(PowerManager::class.java)
     private val sources: Map<String, () -> Float> = linkedMapOf(
         "thermalStatus" to { powerManager.currentThermalStatus.toFloat() },
-        "thermalHeadroom" to { powerManager.getThermalHeadroom(0) },
+        "thermalHeadroom" to ::readHeadroomThrottled,
         "battery" to ::readBattery,
         "hardwareProperties" to ::readHardwareProperties,
         "sysfsThermal" to ::readSysfs,
@@ -119,6 +123,22 @@ class ThermalMonitor(private val context: Context) {
         }
     }
 
+    // The system returns NaN when getThermalHeadroom is called more than about once a second, so
+    // a request less than a second after the last real call gets that call's outcome instead.
+    private val headroomLock = Any()
+    private var headroomAtNs = 0L
+    private var headroomOutcome: Result<Float>? = null
+
+    private fun readHeadroomThrottled(): Float = synchronized(headroomLock) {
+        val now = SystemClock.elapsedRealtimeNanos()
+        val cached = headroomOutcome
+        if (cached != null && now - headroomAtNs < HEADROOM_MIN_INTERVAL_NS) return cached.getOrThrow()
+        val outcome = runCatching { headroomReader() }
+        headroomAtNs = now
+        headroomOutcome = outcome
+        outcome.getOrThrow()
+    }
+
     private fun readBattery(): Float {
         val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             ?: throw Unavailable("no sticky battery broadcast")
@@ -135,26 +155,46 @@ class ThermalMonitor(private val context: Context) {
             HardwarePropertiesManager.TEMPERATURE_CURRENT,
         )
         if (values.isEmpty()) throw Unavailable("no skin temperature values")
+        if (values[0] == HardwarePropertiesManager.UNDEFINED_TEMPERATURE) throw Unavailable("undefined temperature")
         return values[0]
     }
 
-    private fun readSysfs(): Float {
+    /** The zone the sysfsThermal value comes from, e.g. "thermal_zone0 (battery)"; null if none is readable. */
+    fun sysfsZone(): String? {
+        val (zone, _) = firstReadableZone() ?: return null
+        val type = try {
+            File(zone, "type").readText().trim().ifEmpty { null }
+        } catch (e: Exception) {
+            null
+        }
+        return if (type != null) "${zone.name} ($type)" else zone.name
+    }
+
+    private fun readSysfs(): Float =
+        firstReadableZone()?.second?.div(1000f) ?: throw Unavailable("no readable files")
+
+    /** The lowest-numbered thermal zone whose temp file parses, with its raw (millidegree) value. */
+    private fun firstReadableZone(): Pair<File, Float>? {
         val zones = File("/sys/class/thermal").listFiles { f -> f.name.startsWith("thermal_zone") }
-            ?.sortedBy { it.name }.orEmpty()
+            ?.sortedBy { zoneIndex(it.name) }.orEmpty()
         for (zone in zones) {
             val raw = try {
                 File(zone, "temp").readText().trim().toFloatOrNull()
             } catch (e: Exception) {
                 null
             } ?: continue
-            return if (abs(raw) >= 1000f) raw / 1000f else raw
+            return zone to raw
         }
-        throw Unavailable("no readable files")
+        return null
     }
 
     private fun isSevere(status: Int) = status >= PowerManager.THERMAL_STATUS_SEVERE
 
     private companion object {
         const val RETENTION_NS = 3_600_000_000_000L
+        const val HEADROOM_MIN_INTERVAL_NS = 1_000_000_000L
     }
 }
+
+/** Numeric suffix of "thermal_zoneN"; names without one sort last. */
+internal fun zoneIndex(name: String): Int = name.removePrefix("thermal_zone").toIntOrNull() ?: Int.MAX_VALUE

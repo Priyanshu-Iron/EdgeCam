@@ -68,6 +68,8 @@ class BurstCapturer(
      * Runs the spec section 5 sequence. onFrame receives each frame with its capture result (null if the result is
      * missing); the frame is recycled when the callback returns. Throws CameraFailure or InsufficientSpaceException;
      * settings the camera does not advertise throw IllegalArgumentException before the camera is opened.
+     * With persist = false and no onFrame the images are closed without being copied or unpacked; the frame entries
+     * still carry timestamps and metadata.
      */
     suspend fun capture(
         settings: CaptureSettings,
@@ -114,15 +116,16 @@ class BurstCapturer(
                     build = { _, builder -> applyBurstControls(builder, settings, locked) },
                     frameCount = settings.frameCount,
                     timeoutMs = timeoutMs,
+                    deliverPixels = settings.persist || onFrame != null,
                 ) { frame ->
                     val index = delivered.size
                     val result = frame.result
-                    onFrame?.invoke(index, frame.frame, result)
+                    if (onFrame != null) onFrame(index, checkNotNull(frame.frame), result)
                     var file: String? = null
                     var shading: String? = null
                     if (burstFolder != null && result != null) {
                         val dng = store.frameFile(burstFolder, index)
-                        DngWriter.writePixels(dng, characteristics, result, size, frame.pixels)
+                        DngWriter.writePixels(dng, characteristics, result, size, checkNotNull(frame.pixels))
                         file = dng.name
                         shading = result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { map ->
                             val gains = FloatArray(map.gainFactorCount)

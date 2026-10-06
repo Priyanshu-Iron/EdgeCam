@@ -288,14 +288,17 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
         frameCount: Int,
         timeoutMs: Long,
         onFrame: (timestampNs: Long, frame: RawFrame) -> Unit,
-    ): BurstMetadata = captureBurstDetailed(build, frameCount, timeoutMs) { delivered -> onFrame(delivered.timestampNs, delivered.frame) }.metadata
+    ): BurstMetadata = captureBurstDetailed(build, frameCount, timeoutMs) { delivered -> onFrame(delivered.timestampNs, checkNotNull(delivered.frame)) }.metadata
 
-    /** One frame handed to the consumer. [pixels] holds the same samples as [frame] as native-order bytes from index 0. */
+    /**
+     * One frame handed to the consumer. [pixels] holds the same samples as [frame] as native-order bytes from index 0.
+     * Both are null when the burst was captured without pixels.
+     */
     internal class DeliveredFrame(
         val timestampNs: Long,
-        val frame: RawFrame,
+        val frame: RawFrame?,
         val result: TotalCaptureResult?,
-        val pixels: ByteBuffer,
+        val pixels: ByteBuffer?,
     )
 
     /**
@@ -304,11 +307,15 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
      *
      * [timeoutMs] bounds the camera side only: every capture accounted for. Frames still queued then get
      * [DRAIN_MS_PER_FRAME] each for the consumer to finish them.
+     *
+     * With [deliverPixels] false each image is closed without being copied or unpacked, and frames carry only their
+     * timestamp and result: this measures what the camera delivers, not what the app can process.
      */
     internal suspend fun captureBurstDetailed(
         build: (index: Int, CaptureRequest.Builder) -> Unit,
         frameCount: Int,
         timeoutMs: Long,
+        deliverPixels: Boolean = true,
         onFrame: (DeliveredFrame) -> Unit,
     ): BurstOutcome {
         require(frameCount >= 1) { "frameCount must be at least 1, was $frameCount" }
@@ -318,7 +325,7 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
             val camera = checkNotNull(device) { "camera is not open" }
             val s = checkNotNull(session) { "session is not configured" }
             val rawReader = checkNotNull(reader) { "session has no RAW stream" }
-            BurstState(frameCount, camera, s, rawReader, rawSpec!!, pool!!)
+            BurstState(frameCount, camera, s, rawReader, rawSpec!!, pool!!, deliverPixels)
         }
         val requests = camera2 {
             (0 until frameCount).map { index ->
@@ -347,7 +354,7 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
             burst.frames.close()
             while (true) {
                 val left = burst.frames.tryReceive().getOrNull() ?: break
-                burst.pool.release(left.buffer)
+                left.buffer?.let { burst.pool.release(it) }
             }
             repeatingRawTimestamps.clear()
         }
@@ -390,20 +397,25 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
             burst.waiting.decrementAndGet()
             try {
                 burst.awaitSettled(queued.timestampNs)
+                val buffer = queued.buffer
+                if (buffer == null) {
+                    onFrame(DeliveredFrame(queued.timestampNs, null, burst.resultAt(queued.timestampNs), null))
+                    continue
+                }
                 val pixels = when (spec.format) {
                     ImageFormat.RAW10 -> {
                         val target = unpacked ?: ByteBuffer.allocateDirect(spec.width * spec.height * 2).also { unpacked = it }
                         target.clear()
                         target.order(ByteOrder.nativeOrder())
-                        Raw10Unpacker.unpack(queued.buffer, spec.width, spec.height, rawRowBytes(spec), target.asShortBuffer())
+                        Raw10Unpacker.unpack(buffer, spec.width, spec.height, rawRowBytes(spec), target.asShortBuffer())
                         target
                     }
-                    else -> queued.buffer.order(ByteOrder.nativeOrder())
+                    else -> buffer.order(ByteOrder.nativeOrder())
                 }
                 val frame = RawFrame(spec.width, spec.height, pixels.asShortBuffer())
                 onFrame(DeliveredFrame(queued.timestampNs, frame, burst.resultAt(queued.timestampNs), pixels))
             } finally {
-                burst.pool.release(queued.buffer)
+                queued.buffer?.let { burst.pool.release(it) }
             }
         }
     }
@@ -462,7 +474,8 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
         if (posted) done.await(CLOSE_WAIT_MS, TimeUnit.MILLISECONDS) else block()
     }
 
-    private class QueuedFrame(val timestampNs: Long, val buffer: ByteBuffer)
+    /** [buffer] is null for a burst captured without pixels. */
+    private class QueuedFrame(val timestampNs: Long, val buffer: ByteBuffer?)
 
     /** Reuses direct buffers of one size; at most [max] exist at a time. */
     private class BufferPool(private val bytes: Int, private val max: Int) {
@@ -499,6 +512,7 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
         val reader: ImageReader,
         val spec: RawStreamSpec,
         val pool: BufferPool,
+        val copyPixels: Boolean,
     ) {
         val frames = Channel<QueuedFrame>(Channel.UNLIMITED)
         val waiting = AtomicInteger()
@@ -550,6 +564,12 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
         /** Copies the image into a pooled buffer and queues it, or records it as dropped. The caller closes the image. */
         fun accept(image: Image) {
             val ts = image.timestamp
+            if (!copyPixels) {
+                waiting.incrementAndGet()
+                if (frames.trySend(QueuedFrame(ts, null)).isFailure) waiting.decrementAndGet()
+                update { imagesSeen++ }
+                return
+            }
             val buffer = if (waiting.get() >= MAX_WAITING_FRAMES) null else pool.acquire()
             if (buffer == null) {
                 update {

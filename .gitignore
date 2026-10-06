@@ -1,0 +1,12 @@
+.gradle/
+build/
+*.apk
+*.aab
+local.properties
+.idea/
+*.iml
+.kotlin/
+__pycache__/
+*.pyc
+.pytest_cache/
+Thumbs.db

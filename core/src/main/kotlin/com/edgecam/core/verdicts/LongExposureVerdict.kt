@@ -31,6 +31,7 @@ object LongExposureVerdict {
     private const val REASON_BRIGHT = "scene too bright"
     private const val REASON_DARK = "scene too dark"
     private const val REASON_SHORTER = "shorter step did not work"
+    private const val REASON_INVALID = "measurement invalid"
 
     /** baseNs is the longest advertised exposure, which is taken as working. Steps are evaluated in ascending order; a step can only work if every shorter step worked. */
     fun evaluate(baseNs: Long, steps: List<ExposureStep>): LongExposureOutcome {
@@ -57,6 +58,9 @@ object LongExposureVerdict {
         val t = step.requestedNs
         fun result(verdict: Verdict, reason: String?) = StepOutcome(t, verdict, reason)
 
+        if (!step.patchMeanFractionOfWhite.isFinite() || step.patchMeanFractionOfWhite < 0.0) {
+            return result(Verdict.INCONCLUSIVE, REASON_INVALID)
+        }
         if (step.patchMeanFractionOfWhite > MAX_PATCH_FRACTION) {
             return result(Verdict.INCONCLUSIVE, REASON_BRIGHT)
         }

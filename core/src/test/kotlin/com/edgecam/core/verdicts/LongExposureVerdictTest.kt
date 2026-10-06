@@ -139,4 +139,31 @@ class LongExposureVerdictTest {
         assertEquals("shorter step did not work", out.steps[2].reason)
         assertEquals(base, out.maxWorkingExposureNs)
     }
+
+    private fun assertInvalidMeasurement(frac: Double) {
+        val out = LongExposureVerdict.evaluate(base, listOf(step(s(1), frac = frac)))
+        assertEquals(Verdict.INCONCLUSIVE, out.steps[0].verdict)
+        assertEquals("measurement invalid", out.steps[0].reason)
+        assertEquals(base, out.maxWorkingExposureNs)
+    }
+
+    @Test
+    fun nanFraction_isInvalidMeasurement() {
+        assertInvalidMeasurement(Double.NaN)
+    }
+
+    @Test
+    fun negativeInfinityFraction_isInvalidMeasurement() {
+        assertInvalidMeasurement(Double.NEGATIVE_INFINITY)
+    }
+
+    @Test
+    fun negativeFraction_isInvalidMeasurement() {
+        assertInvalidMeasurement(-0.1)
+    }
+
+    @Test
+    fun zeroFraction_stillWorks() {
+        assertEquals(Verdict.WORKS, single(step(s(1), frac = 0.0)).verdict)
+    }
 }

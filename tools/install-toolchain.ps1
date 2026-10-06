@@ -29,18 +29,33 @@ New-Item -ItemType Directory -Force -Path $Root, $downloads | Out-Null
 # Runs a native command block and returns its output lines. sdkmanager writes a deprecation
 # warning to stderr, so stderr must not abort the script. The native exit code is captured
 # here and a non-zero code throws unless -AllowFailure is given.
-function Invoke-Native([scriptblock]$Block, [switch]$AllowFailure) {
+# Output streams to the console line by line as it is produced. With -Capture the lines are
+# returned to the caller instead of being shown.
+function Invoke-Native([scriptblock]$Block, [switch]$Capture, [switch]$AllowFailure) {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = 0
+    $lines = New-Object System.Collections.Generic.List[string]
     try {
-        $out = @(& $Block 2>&1 | ForEach-Object { "$_" })
+        & $Block 2>&1 | ForEach-Object {
+            $line = "$_"
+            $lines.Add($line)
+            if (-not $Capture) { Write-Host $line }
+        }
         $code = $global:LASTEXITCODE
     } finally { $ErrorActionPreference = $prev }
     if ($code -ne 0 -and -not $AllowFailure) {
-        throw "Native command failed with exit code $code. Last output: $(($out | Select-Object -Last 5) -join ' | ')"
+        throw "Native command failed with exit code $code. Last output: $((@($lines) | Select-Object -Last 5) -join ' | ')"
     }
-    return $out
+    if ($Capture) { return @($lines) }
+}
+
+# Runs a program attached to the console (no capture, no pipe) so the user can read prompts
+# and type answers. Throws on non-zero exit.
+function Invoke-Interactive([string]$File, [string[]]$Arguments) {
+    $p = Start-Process -FilePath $env:ComSpec -ArgumentList (@('/c', "`"$File`"") + $Arguments) `
+        -NoNewWindow -Wait -PassThru
+    if ($p.ExitCode -ne 0) { throw "Command failed with exit code $($p.ExitCode): $File" }
 }
 
 # Finds a real Python 3 interpreter without assuming a user name or version.
@@ -120,7 +135,7 @@ if (Test-Path $sdkmanager) {
     Move-Item (Join-Path $tmp 'cmdline-tools') (Join-Path $sdkDir 'cmdline-tools\latest')
     Remove-Item $tmp -Recurse -Force
 }
-Invoke-Native { & $sdkmanager "--sdk_root=$sdkDir" --version } | Where-Object { $_ } | Select-Object -Last 1
+Invoke-Native -Capture { & $sdkmanager "--sdk_root=$sdkDir" --version } | Where-Object { $_ } | Select-Object -Last 1
 
 # Licences: only run when not already accepted.
 if (-not (Test-Path (Join-Path $sdkDir 'licenses\android-sdk-license'))) {
@@ -130,21 +145,21 @@ if (-not (Test-Path (Join-Path $sdkDir 'licenses\android-sdk-license'))) {
         $answers = Join-Path $downloads 'licence-answers.txt'
         [IO.File]::WriteAllText($answers, ("y`r`n" * 30))
         try {
-            Invoke-Native { cmd /c "`"$sdkmanager`" --sdk_root=$sdkDir --licenses < `"$answers`"" } | Out-Null
+            Invoke-Native -Capture { cmd /c "`"$sdkmanager`" --sdk_root=$sdkDir --licenses < `"$answers`"" } | Out-Null
         } finally { Remove-Item $answers -Force -ErrorAction SilentlyContinue }
     } else {
         Write-Host 'Android SDK licences must be accepted. sdkmanager will prompt now.'
-        Invoke-Native { & $sdkmanager "--sdk_root=$sdkDir" --licenses }
+        Invoke-Interactive $sdkmanager @("--sdk_root=$sdkDir", "--licenses")
     }
     # Confirm sdkmanager now reports every licence accepted (a partial acceptance fails here).
-    $check = Invoke-Native { cmd /c "`"$sdkmanager`" --sdk_root=$sdkDir --licenses < NUL" }
+    $check = Invoke-Native -Capture { cmd /c "`"$sdkmanager`" --sdk_root=$sdkDir --licenses < NUL" }
     if (-not ($check -match 'All SDK package licenses accepted')) {
         throw 'Not all Android SDK licences were accepted. Re-run, accepting every licence.'
     }
 }
 
 # Latest stable build-tools 36.x, read from sdkmanager itself.
-$listing = Invoke-Native { & $sdkmanager "--sdk_root=$sdkDir" --list }
+$listing = Invoke-Native -Capture { & $sdkmanager "--sdk_root=$sdkDir" --list }
 $bt = $listing | ForEach-Object { if ($_ -match 'build-tools;(36\.\d+\.\d+)\s*\|') { $Matches[1] } } |
     Sort-Object { [version]$_ } | Select-Object -Last 1
 if (-not $bt) { throw 'No stable build-tools;36.x found in sdkmanager --list' }
@@ -152,7 +167,7 @@ Write-Host "Using build-tools $bt"
 $wanted = @('platform-tools', 'platforms;android-36', "build-tools;$bt")
 $missing = $wanted | Where-Object { -not (Test-Path (Join-Path $sdkDir ($_ -replace ';', '\'))) }
 if ($missing) {
-    Invoke-Native { & $sdkmanager "--sdk_root=$sdkDir" @missing } | Where-Object { $_ -notmatch '^\[' }
+    Invoke-Native { & $sdkmanager "--sdk_root=$sdkDir" @missing }
     $stillMissing = $wanted | Where-Object { -not (Test-Path (Join-Path $sdkDir ($_ -replace ';', '\'))) }
     if ($stillMissing) { throw "SDK packages missing after install: $($stillMissing -join ', ')" }
 } else {
@@ -183,9 +198,8 @@ if (Test-Path $venvPython) {
 } else {
     if (-not $PythonExe) { $PythonExe = Find-Python }
     Write-Host "Using Python: $PythonExe"
-    Invoke-Native { & $PythonExe -m venv $venvDir } | Out-Null
-    Invoke-Native { & $venvPython -m pip install --disable-pip-version-check numpy tifffile pillow matplotlib pytest } |
-        Select-Object -Last 3
+    Invoke-Native { & $PythonExe -m venv $venvDir }
+    Invoke-Native { & $venvPython -m pip install --disable-pip-version-check numpy tifffile pillow matplotlib pytest }
 }
 
 Write-Host 'Toolchain ready. Next: . .\tools\env.ps1'

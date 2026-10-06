@@ -26,11 +26,41 @@ $gradleDir = Join-Path $Root 'gradle-bootstrap'
 $venvDir   = Join-Path $Root 'venv'
 New-Item -ItemType Directory -Force -Path $Root, $downloads | Out-Null
 
-# sdkmanager writes a deprecation warning to stderr; do not let that abort the script.
-function Invoke-Native([scriptblock]$Block) {
+# Runs a native command block and returns its output lines. sdkmanager writes a deprecation
+# warning to stderr, so stderr must not abort the script. The native exit code is captured
+# here and a non-zero code throws unless -AllowFailure is given.
+function Invoke-Native([scriptblock]$Block, [switch]$AllowFailure) {
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { & $Block 2>&1 | ForEach-Object { "$_" } } finally { $ErrorActionPreference = $prev }
+    $global:LASTEXITCODE = 0
+    try {
+        $out = @(& $Block 2>&1 | ForEach-Object { "$_" })
+        $code = $global:LASTEXITCODE
+    } finally { $ErrorActionPreference = $prev }
+    if ($code -ne 0 -and -not $AllowFailure) {
+        throw "Native command failed with exit code $code. Last output: $(($out | Select-Object -Last 5) -join ' | ')"
+    }
+    return $out
+}
+
+# Finds a real Python 3 interpreter without assuming a user name or version.
+function Find-Python {
+    $py = Get-Command py -ErrorAction SilentlyContinue
+    if ($py) {
+        $exe = & $py.Source -3 -c 'import sys; print(sys.executable)' 2>$null
+        if ($LASTEXITCODE -eq 0 -and $exe -and (Test-Path "$exe")) { return "$exe" }
+    }
+    $cmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -notmatch 'WindowsApps') { return $cmd.Source }
+    $dirs = @("$env:LOCALAPPDATA\Programs\Python", $env:ProgramFiles, ${env:ProgramFiles(x86)}) |
+        Where-Object { $_ -and (Test-Path $_) }
+    foreach ($d in $dirs) {
+        $hit = Get-ChildItem $d -Directory -Filter 'Python3*' -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'python.exe' } |
+            Where-Object { Test-Path $_ } | Select-Object -First 1
+        if ($hit) { return $hit }
+    }
+    throw 'No Python 3 interpreter found. Install Python 3 or pass -PythonExe <path>.'
 }
 
 function Get-Download([string]$Url, [string]$OutFile) {
@@ -90,8 +120,7 @@ if (Test-Path $sdkmanager) {
     Move-Item (Join-Path $tmp 'cmdline-tools') (Join-Path $sdkDir 'cmdline-tools\latest')
     Remove-Item $tmp -Recurse -Force
 }
-Invoke-Native { & $sdkmanager "--sdk_root=$sdkDir" --version } | Select-Object -Last 1
-if ($LASTEXITCODE -ne 0) { throw 'sdkmanager --version failed' }
+Invoke-Native { & $sdkmanager "--sdk_root=$sdkDir" --version } | Where-Object { $_ } | Select-Object -Last 1
 
 # Licences: only run when not already accepted.
 if (-not (Test-Path (Join-Path $sdkDir 'licenses\android-sdk-license'))) {
@@ -100,13 +129,18 @@ if (-not (Test-Path (Join-Path $sdkDir 'licenses\android-sdk-license'))) {
         # PowerShell pipes do not reach the .bat's stdin reliably; redirect from a file via cmd.
         $answers = Join-Path $downloads 'licence-answers.txt'
         [IO.File]::WriteAllText($answers, ("y`r`n" * 30))
-        Invoke-Native { cmd /c "`"$sdkmanager`" --sdk_root=$sdkDir --licenses < `"$answers`"" } | Out-Null
-        Remove-Item $answers -Force
+        try {
+            Invoke-Native { cmd /c "`"$sdkmanager`" --sdk_root=$sdkDir --licenses < `"$answers`"" } | Out-Null
+        } finally { Remove-Item $answers -Force -ErrorAction SilentlyContinue }
     } else {
         Write-Host 'Android SDK licences must be accepted. sdkmanager will prompt now.'
         Invoke-Native { & $sdkmanager "--sdk_root=$sdkDir" --licenses }
     }
-    if (-not (Test-Path (Join-Path $sdkDir 'licenses\android-sdk-license'))) { throw 'Android SDK licence was not accepted' }
+    # Confirm sdkmanager now reports every licence accepted (a partial acceptance fails here).
+    $check = Invoke-Native { cmd /c "`"$sdkmanager`" --sdk_root=$sdkDir --licenses < NUL" }
+    if (-not ($check -match 'All SDK package licenses accepted')) {
+        throw 'Not all Android SDK licences were accepted. Re-run, accepting every licence.'
+    }
 }
 
 # Latest stable build-tools 36.x, read from sdkmanager itself.
@@ -119,7 +153,8 @@ $wanted = @('platform-tools', 'platforms;android-36', "build-tools;$bt")
 $missing = $wanted | Where-Object { -not (Test-Path (Join-Path $sdkDir ($_ -replace ';', '\'))) }
 if ($missing) {
     Invoke-Native { & $sdkmanager "--sdk_root=$sdkDir" @missing } | Where-Object { $_ -notmatch '^\[' }
-    if ($LASTEXITCODE -ne 0) { throw 'sdkmanager package install failed' }
+    $stillMissing = $wanted | Where-Object { -not (Test-Path (Join-Path $sdkDir ($_ -replace ';', '\'))) }
+    if ($stillMissing) { throw "SDK packages missing after install: $($stillMissing -join ', ')" }
 } else {
     Write-Host 'SDK packages: already installed, skipping'
 }
@@ -146,15 +181,11 @@ $venvPython = Join-Path $venvDir 'Scripts\python.exe'
 if (Test-Path $venvPython) {
     Write-Host 'venv: already created, skipping'
 } else {
-    if (-not $PythonExe) {
-        $cmd = Get-Command python -ErrorAction SilentlyContinue
-        if ($cmd -and $cmd.Source -notmatch 'WindowsApps') { $PythonExe = $cmd.Source }
-        else { $PythonExe = 'C:\Users\PriyanshuSingh\AppData\Local\Programs\Python\Python314\python.exe' }
-    }
-    & $PythonExe -m venv $venvDir
-    if ($LASTEXITCODE -ne 0) { throw 'python -m venv failed' }
-    & $venvPython -m pip install --disable-pip-version-check numpy tifffile pillow matplotlib pytest
-    if ($LASTEXITCODE -ne 0) { throw 'pip install failed' }
+    if (-not $PythonExe) { $PythonExe = Find-Python }
+    Write-Host "Using Python: $PythonExe"
+    Invoke-Native { & $PythonExe -m venv $venvDir } | Out-Null
+    Invoke-Native { & $venvPython -m pip install --disable-pip-version-check numpy tifffile pillow matplotlib pytest } |
+        Select-Object -Last 3
 }
 
 Write-Host 'Toolchain ready. Next: . .\tools\env.ps1'

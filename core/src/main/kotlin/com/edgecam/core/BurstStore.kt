@@ -4,6 +4,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.LocalDateTime
@@ -25,13 +26,17 @@ class BurstStore(private val root: File, private val usableSpace: () -> Long = {
     /** Creates `root/yyyy-MM-dd_HH-mm-ss`, or with `_2`, `_3`, ... appended if that name is taken. */
     @Synchronized
     fun newBurstFolder(now: LocalDateTime): File {
-        root.mkdirs()
+        Files.createDirectories(root.toPath())
         val base = now.format(FOLDER_FORMAT)
         var suffix = 1
         while (true) {
             val folder = File(root, if (suffix == 1) base else "${base}_$suffix")
-            if (folder.mkdir()) return folder
-            suffix++
+            try {
+                Files.createDirectory(folder.toPath())
+                return folder
+            } catch (e: FileAlreadyExistsException) {
+                suffix++
+            }
         }
     }
 

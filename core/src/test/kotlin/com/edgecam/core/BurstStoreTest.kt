@@ -2,6 +2,7 @@ package com.edgecam.core
 
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.LocalDateTime
@@ -39,6 +40,12 @@ class BurstStoreTest {
         val root = tmp.newFolder().resolve("bursts")
         val folder = BurstStore(root).newBurstFolder(LocalDateTime.of(2026, 10, 6, 21, 14, 3))
         assertTrue(folder.isDirectory)
+    }
+
+    @Test(timeout = 5000)
+    fun newBurstFolder_throwsWhenRootCannotBeCreated() {
+        val notADirectory = tmp.newFile("bursts")
+        assertFailsWith<IOException> { BurstStore(notADirectory).newBurstFolder(LocalDateTime.of(2026, 10, 6, 21, 14, 3)) }
     }
 
     @Test

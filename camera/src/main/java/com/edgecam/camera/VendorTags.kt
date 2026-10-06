@@ -78,6 +78,31 @@ object VendorTags {
         return true
     }
 
+    /**
+     * Reads [catalog] entries whose names start with one of [prefixes] from [result] by name (this phone omits
+     * vendor keys from `CaptureResult.getKeys()`). Returns the tags that held a value, as JSON text; a value with
+     * more than [MAX_RESULT_ELEMENTS] elements is recorded as `"<N values>"`. Pass the returned names back as the
+     * catalog for later frames of the same burst to read only those.
+     */
+    fun resultTagsByName(result: CaptureResult, catalog: List<VendorTagInfo>, prefixes: List<String>): Map<String, String> {
+        val values = sortedMapOf<String, String>()
+        for (info in catalog) {
+            if (prefixes.none { info.name.startsWith(it) }) continue
+            @Suppress("UNCHECKED_CAST")
+            val type = keyClass(info) as Class<Any>? ?: continue
+            val value = try {
+                result.get(CaptureResult.Key(info.name, type))
+            } catch (e: Exception) {
+                null
+            } ?: continue
+            val size = java.lang.reflect.Array.getLength(value)
+            values[info.name] = if (size > MAX_RESULT_ELEMENTS) "<$size values>" else ValueJson.toJson(value).toString()
+        }
+        return values
+    }
+
+    const val MAX_RESULT_ELEMENTS = 64
+
     /** Vendor result keys whose names start with one of [prefixes], values as JSON text. */
     fun resultTags(result: CaptureResult, prefixes: List<String>): Map<String, String> =
         result.keys

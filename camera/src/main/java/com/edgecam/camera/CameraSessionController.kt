@@ -1,0 +1,583 @@
+package com.edgecam.camera
+
+import android.content.Context
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureFailure
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
+import android.media.Image
+import android.media.ImageReader
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.view.Surface
+import com.edgecam.core.raw.Raw10Unpacker
+import com.edgecam.core.stats.RawFrame
+import java.io.Closeable
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** format: ImageFormat.RAW_SENSOR or ImageFormat.RAW10. */
+data class RawStreamSpec(val format: Int, val width: Int, val height: Int)
+
+data class BurstMetadata(val results: List<TotalCaptureResult>, val failedTimestampsNs: List<Long>, val droppedFrameCount: Int)
+
+/** What [CameraSessionController.captureBurstDetailed] knows beyond [BurstMetadata]: which frames were dropped. */
+internal data class BurstOutcome(val metadata: BurstMetadata, val droppedTimestampsNs: List<Long>)
+
+/**
+ * One opened camera with at most one capture session. Camera callbacks and RAW image copies run on the
+ * controller's own handler thread; frames are handed to callers on a background dispatcher.
+ *
+ * [close] releases everything (session, device, image reader, pooled buffers, handler thread) and is safe
+ * to call at any time, more than once, and after a failure. A controller cannot be reopened after [close].
+ */
+class CameraSessionController(context: Context, val cameraId: String) : Closeable {
+    private val manager = context.getSystemService(CameraManager::class.java)
+    val characteristics: CameraCharacteristics = manager.getCameraCharacteristics(cameraId)
+
+    private val thread = HandlerThread("EdgeCamCamera-$cameraId").also { it.start() }
+    private val handler = Handler(thread.looper)
+    private val executor = Executor { handler.post(it) }
+
+    private val lock = Any()
+    private var closed = false
+    private var openPending = false
+    private var device: CameraDevice? = null
+    private var session: CameraCaptureSession? = null
+    private var reader: ImageReader? = null
+    private var rawSpec: RawStreamSpec? = null
+    private var previewSurface: Surface? = null
+    private var pool: BufferPool? = null
+    private var activeBurst: BurstState? = null
+
+    /** Sensor timestamps of repeating requests that target the RAW reader; their images are not burst frames. */
+    private val repeatingRawTimestamps: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+
+    /** Completed by a device error, a disconnect, or [close]; every wait selects on it. */
+    private val fatal = CompletableDeferred<CameraFailure>()
+
+    /** Opens the camera. Throws [CameraFailure]; a missing permission throws [SecurityException]. */
+    suspend fun open() {
+        val opened = CompletableDeferred<CameraDevice>()
+        synchronized(lock) {
+            check(!closed) { "controller is closed" }
+            check(device == null && !openPending) { "camera $cameraId is already open" }
+            openPending = true
+        }
+        val callback = object : CameraDevice.StateCallback() {
+            override fun onOpened(camera: CameraDevice) {
+                val keep = synchronized(lock) {
+                    openPending = false
+                    if (!closed) device = camera
+                    !closed
+                }
+                if (keep) {
+                    opened.complete(camera)
+                } else {
+                    // close() ran while the open was pending and left the thread running for this callback.
+                    camera.close()
+                    thread.quitSafely()
+                }
+            }
+
+            override fun onDisconnected(camera: CameraDevice) = fail(camera, CameraFailure(null, "camera disconnected"))
+
+            override fun onError(camera: CameraDevice, error: Int) =
+                fail(camera, CameraFailure(error, "camera device error ${deviceErrorName(error)}"))
+
+            private fun fail(camera: CameraDevice, failure: CameraFailure) {
+                val quitThread = synchronized(lock) {
+                    val wasPending = openPending
+                    openPending = false
+                    if (device === camera) device = null
+                    closed && wasPending
+                }
+                camera.close()
+                opened.completeExceptionally(failure)
+                fatal.complete(failure)
+                if (quitThread) thread.quitSafely()
+            }
+        }
+        try {
+            try {
+                manager.openCamera(cameraId, executor, callback)
+            } catch (e: Throwable) {
+                synchronized(lock) { openPending = false }
+                throw when (e) {
+                    is CameraAccessException -> CameraFailure(e.reason, e.message ?: "camera access failed")
+                    is IllegalArgumentException -> CameraFailure(null, "camera refused to open: ${e.message}")
+                    else -> e
+                }
+            }
+            awaitCamera(opened, OPEN_TIMEOUT_MS)
+        } catch (e: Throwable) {
+            close()
+            throw e
+        }
+    }
+
+    /**
+     * Creates the session with a RAW stream, a preview surface, or both (at least one is required).
+     * [sessionParameters] is applied to the session-parameter request (vendor session keys go here).
+     */
+    suspend fun configure(raw: RawStreamSpec?, preview: Surface?, sessionParameters: (CaptureRequest.Builder) -> Unit = {}) {
+        require(raw != null || preview != null) { "configure needs a RAW stream, a preview surface, or both" }
+        require(raw == null || raw.format == ImageFormat.RAW_SENSOR || raw.format == ImageFormat.RAW10) {
+            "RAW format must be RAW_SENSOR or RAW10, was ${raw?.format}"
+        }
+        val camera = synchronized(lock) {
+            check(!closed) { "controller is closed" }
+            check(session == null && reader == null) { "session is already configured" }
+            checkNotNull(device) { "camera is not open" }
+        }
+        val rawReader = raw?.let { ImageReader.newInstance(it.width, it.height, it.format, READER_MAX_IMAGES) }
+        synchronized(lock) {
+            if (closed) {
+                rawReader?.close()
+                throw fatalOrClosed()
+            }
+            reader = rawReader
+            rawSpec = raw
+            previewSurface = preview
+            pool = raw?.let { BufferPool(packedBytes(it), MAX_WAITING_FRAMES + 1) }
+        }
+        rawReader?.setOnImageAvailableListener(::onImageAvailable, handler)
+
+        val configured = CompletableDeferred<CameraCaptureSession>()
+        val outputs = listOfNotNull(rawReader?.surface, preview).map { OutputConfiguration(it) }
+        val config = SessionConfiguration(
+            SessionConfiguration.SESSION_REGULAR,
+            outputs,
+            executor,
+            object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(s: CameraCaptureSession) {
+                    val keep = synchronized(lock) {
+                        if (!closed) session = s
+                        !closed
+                    }
+                    if (keep) configured.complete(s) else s.close()
+                }
+
+                override fun onConfigureFailed(s: CameraCaptureSession) {
+                    configured.completeExceptionally(CameraFailure(null, "session configuration failed"))
+                }
+            },
+        )
+        camera2 {
+            config.sessionParameters = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).also(sessionParameters).build()
+            camera.createCaptureSession(config)
+        }
+        awaitCamera(configured, CONFIGURE_TIMEOUT_MS)
+    }
+
+    /**
+     * Starts a repeating preview-template request targeting the preview (or RAW if there is no preview) and
+     * returns the first result in which AE and AWB have converged and AF is focused or inactive. The repeating
+     * request keeps running afterwards. Throws [CameraFailure] on timeout or device error.
+     */
+    suspend fun awaitConverged(timeoutMs: Long = 5_000): TotalCaptureResult {
+        val (camera, s, target) = synchronized(lock) {
+            check(!closed) { "controller is closed" }
+            val s = checkNotNull(session) { "session is not configured" }
+            Triple(checkNotNull(device) { "camera is not open" }, s, previewSurface ?: reader!!.surface)
+        }
+        val targetsRaw = previewSurface == null
+        val converged = CompletableDeferred<TotalCaptureResult>()
+        val callback = object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+                if (targetsRaw) repeatingRawTimestamps.add(timestamp)
+            }
+
+            override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                if (isConverged(result)) converged.complete(result)
+            }
+        }
+        camera2 {
+            val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply { addTarget(target) }.build()
+            s.setRepeatingRequest(request, callback, handler)
+        }
+        return awaitCamera(converged, timeoutMs)
+    }
+
+    /**
+     * Submits the requests as one burst to the RAW target. onFrame is called per frame in arrival order with a
+     * 16-bit frame that is recycled when the callback returns. Throws CameraFailure on timeout or device error.
+     */
+    suspend fun captureBurst(
+        build: (index: Int, CaptureRequest.Builder) -> Unit,
+        frameCount: Int,
+        timeoutMs: Long,
+        onFrame: (timestampNs: Long, frame: RawFrame) -> Unit,
+    ): BurstMetadata = captureBurstDetailed(build, frameCount, timeoutMs) { ts, frame, _ -> onFrame(ts, frame) }.metadata
+
+    /**
+     * Like [captureBurst], but each frame is delivered once its capture result has arrived (or is known to be
+     * missing), together with that result, and the outcome lists the dropped frames' timestamps.
+     */
+    internal suspend fun captureBurstDetailed(
+        build: (index: Int, CaptureRequest.Builder) -> Unit,
+        frameCount: Int,
+        timeoutMs: Long,
+        onFrame: (timestampNs: Long, frame: RawFrame, result: TotalCaptureResult?) -> Unit,
+    ): BurstOutcome {
+        require(frameCount >= 1) { "frameCount must be at least 1, was $frameCount" }
+        val burst = synchronized(lock) {
+            check(!closed) { "controller is closed" }
+            check(activeBurst == null) { "a burst is already running" }
+            val camera = checkNotNull(device) { "camera is not open" }
+            val s = checkNotNull(session) { "session is not configured" }
+            val rawReader = checkNotNull(reader) { "session has no RAW stream" }
+            BurstState(frameCount, camera, s, rawReader, rawSpec!!, pool!!)
+        }
+        val requests = camera2 {
+            (0 until frameCount).map { index ->
+                burst.camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                    .apply { addTarget(burst.reader.surface) }
+                    .also { build(index, it) }
+                    .build()
+            }
+        }
+        if (previewSurface == null) camera2 { burst.session.stopRepeating() }
+        synchronized(lock) { activeBurst = burst }
+        try {
+            withTimeoutOrNull(timeoutMs) {
+                coroutineScope {
+                    val consumer = launch(Dispatchers.IO) { deliverFrames(burst, onFrame) }
+                    camera2 { burst.session.captureBurst(requests, burst.callback, handler) }
+                    select { burst.accounted.onAwait {}; fatal.onAwait { throw it } }
+                    burst.frames.close()
+                    consumer.join()
+                }
+                true
+            } ?: throw CameraFailure(null, "timed out after $timeoutMs ms")
+        } finally {
+            synchronized(lock) { activeBurst = null }
+            burst.frames.close()
+            while (true) {
+                val left = burst.frames.tryReceive().getOrNull() ?: break
+                burst.pool.release(left.buffer)
+            }
+            repeatingRawTimestamps.clear()
+        }
+        return burst.outcome()
+    }
+
+    override fun close() {
+        val quitThread: Boolean
+        val toClose: Triple<CameraCaptureSession?, CameraDevice?, ImageReader?>
+        synchronized(lock) {
+            if (closed) return
+            closed = true
+            quitThread = !openPending
+            toClose = Triple(session, device, reader)
+            session = null
+            device = null
+            reader = null
+            activeBurst?.frames?.close()
+            pool?.clear()
+            pool = null
+        }
+        fatal.complete(CameraFailure(null, "camera closed"))
+        // Images are copied on the camera thread, so the reader is closed there, never under a copy in progress.
+        runOnCameraThread {
+            val (s, d, r) = toClose
+            runCatching { s?.close() }
+            d?.close()
+            r?.close()
+        }
+        if (quitThread) thread.quitSafely()
+    }
+
+    private suspend fun deliverFrames(
+        burst: BurstState,
+        onFrame: (timestampNs: Long, frame: RawFrame, result: TotalCaptureResult?) -> Unit,
+    ) {
+        val spec = burst.spec
+        var unpacked: ByteBuffer? = null
+        for (queued in burst.frames) {
+            burst.waiting.decrementAndGet()
+            try {
+                burst.awaitSettled(queued.timestampNs)
+                val samples = when (spec.format) {
+                    ImageFormat.RAW10 -> {
+                        val target = unpacked ?: ByteBuffer.allocateDirect(spec.width * spec.height * 2).also { unpacked = it }
+                        target.clear()
+                        val shorts = target.order(ByteOrder.nativeOrder()).asShortBuffer()
+                        Raw10Unpacker.unpack(queued.buffer, spec.width, spec.height, spec.width / 4 * 5, shorts)
+                        shorts
+                    }
+                    else -> queued.buffer.order(ByteOrder.nativeOrder()).asShortBuffer()
+                }
+                onFrame(queued.timestampNs, RawFrame(spec.width, spec.height, samples), burst.resultAt(queued.timestampNs))
+            } finally {
+                burst.pool.release(queued.buffer)
+            }
+        }
+    }
+
+    private fun onImageAvailable(imageReader: ImageReader) {
+        val image = try {
+            imageReader.acquireNextImage()
+        } catch (e: IllegalStateException) {
+            null
+        } ?: return
+        image.use {
+            val burst = synchronized(lock) { activeBurst } ?: return
+            if (it.timestamp in repeatingRawTimestamps) return
+            burst.accept(it)
+        }
+    }
+
+    private suspend fun <T> awaitCamera(deferred: Deferred<T>, timeoutMs: Long): T =
+        withTimeoutOrNull(timeoutMs) {
+            select {
+                deferred.onAwait { it }
+                fatal.onAwait { throw it }
+            }
+        } ?: throw CameraFailure(null, "timed out after $timeoutMs ms")
+
+    /** Maps Camera2 exceptions to [CameraFailure]; a call on a device that already failed reports that failure. */
+    private inline fun <T> camera2(block: () -> T): T = try {
+        block()
+    } catch (e: CameraAccessException) {
+        throw CameraFailure(e.reason, e.message ?: "camera access failed")
+    } catch (e: IllegalStateException) {
+        if (fatal.isCompleted) throw fatalOrClosed() else throw e
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun fatalOrClosed(): CameraFailure =
+        if (fatal.isCompleted) fatal.getCompleted() else CameraFailure(null, "camera closed")
+
+    private fun runOnCameraThread(block: () -> Unit) {
+        if (Looper.myLooper() == thread.looper) {
+            block()
+            return
+        }
+        val done = CountDownLatch(1)
+        val posted = handler.post {
+            try {
+                block()
+            } finally {
+                done.countDown()
+            }
+        }
+        if (posted) done.await(CLOSE_WAIT_MS, TimeUnit.MILLISECONDS) else block()
+    }
+
+    private class QueuedFrame(val timestampNs: Long, val buffer: ByteBuffer)
+
+    /** Reuses direct buffers of one size; at most [max] exist at a time. */
+    private class BufferPool(private val bytes: Int, private val max: Int) {
+        private val free = ArrayDeque<ByteBuffer>()
+        private var created = 0
+        private var cleared = false
+
+        @Synchronized
+        fun acquire(): ByteBuffer? {
+            if (cleared) return null
+            free.removeFirstOrNull()?.let { return it }
+            if (created == max) return null
+            created++
+            return ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder())
+        }
+
+        @Synchronized
+        fun release(buffer: ByteBuffer) {
+            if (!cleared) free.addLast(buffer)
+        }
+
+        @Synchronized
+        fun clear() {
+            cleared = true
+            free.clear()
+        }
+    }
+
+    /** Bookkeeping for one burst. Camera callbacks and [accept] run on the camera thread; the consumer reads. */
+    private class BurstState(
+        val frameCount: Int,
+        val camera: CameraDevice,
+        val session: CameraCaptureSession,
+        val reader: ImageReader,
+        val spec: RawStreamSpec,
+        val pool: BufferPool,
+    ) {
+        val frames = Channel<QueuedFrame>(Channel.UNLIMITED)
+        val waiting = AtomicInteger()
+        val accounted = CompletableDeferred<Unit>()
+        private val changes = MutableStateFlow(0)
+
+        private val lock = Any()
+        private val startedAt = HashMap<Long, Long>()
+        private val results = ArrayList<TotalCaptureResult>()
+        private val resultsByTs = HashMap<Long, TotalCaptureResult>()
+        private val failedTs = LinkedHashSet<Long>()
+        private var failures = 0
+        private var firstFailureReason: Int? = null
+        private val framesWithoutImage = HashSet<Long>()
+        private var imagesSeen = 0
+        private val droppedTs = ArrayList<Long>()
+
+        val callback = object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
+                synchronized(lock) { startedAt[frameNumber] = timestamp }
+            }
+
+            override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                update {
+                    val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: startedAt[result.frameNumber]
+                    results += result
+                    if (ts != null) resultsByTs.putIfAbsent(ts, result)
+                }
+            }
+
+            override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
+                update {
+                    failures++
+                    if (firstFailureReason == null) firstFailureReason = failure.reason
+                    startedAt[failure.frameNumber]?.let { failedTs += it }
+                    if (!failure.wasImageCaptured()) framesWithoutImage += failure.frameNumber
+                }
+            }
+
+            override fun onCaptureBufferLost(session: CameraCaptureSession, request: CaptureRequest, target: Surface, frameNumber: Long) {
+                update { framesWithoutImage += frameNumber }
+            }
+
+            override fun onCaptureSequenceAborted(session: CameraCaptureSession, sequenceId: Int) {
+                accounted.completeExceptionally(CameraFailure(null, "capture sequence aborted"))
+            }
+        }
+
+        /** Copies the image into a pooled buffer and queues it, or records it as dropped. The caller closes the image. */
+        fun accept(image: Image) {
+            val ts = image.timestamp
+            val buffer = if (waiting.get() >= MAX_WAITING_FRAMES) null else pool.acquire()
+            if (buffer == null) {
+                update {
+                    imagesSeen++
+                    droppedTs += ts
+                }
+                return
+            }
+            copyPlane(image, spec, buffer)
+            waiting.incrementAndGet()
+            if (frames.trySend(QueuedFrame(ts, buffer)).isFailure) {
+                waiting.decrementAndGet()
+                pool.release(buffer)
+            }
+            update { imagesSeen++ }
+        }
+
+        /** Suspends until the result for [timestampNs] has arrived, its capture failed, or every request is accounted for. */
+        suspend fun awaitSettled(timestampNs: Long) {
+            changes.first {
+                synchronized(lock) {
+                    timestampNs in resultsByTs || timestampNs in failedTs || results.size + failures >= frameCount
+                }
+            }
+        }
+
+        fun resultAt(timestampNs: Long): TotalCaptureResult? = synchronized(lock) { resultsByTs[timestampNs] }
+
+        fun outcome(): BurstOutcome = synchronized(lock) {
+            if (results.isEmpty() && failures >= frameCount) {
+                throw CameraFailure(firstFailureReason, "all $frameCount captures failed")
+            }
+            BurstOutcome(BurstMetadata(results.toList(), failedTs.toList(), droppedTs.size), droppedTs.toList())
+        }
+
+        private inline fun update(block: () -> Unit) {
+            val done = synchronized(lock) {
+                block()
+                results.size + failures >= frameCount && imagesSeen + framesWithoutImage.size >= frameCount
+            }
+            changes.update { it + 1 }
+            if (done) accounted.complete(Unit)
+        }
+    }
+
+    private companion object {
+        const val OPEN_TIMEOUT_MS = 10_000L
+        const val CONFIGURE_TIMEOUT_MS = 10_000L
+        const val CLOSE_WAIT_MS = 5_000L
+        const val READER_MAX_IMAGES = 4
+
+        /** At most this many copied frames wait for the consumer; a frame arriving with this many waiting is dropped. */
+        const val MAX_WAITING_FRAMES = 8
+
+        fun packedBytes(spec: RawStreamSpec): Int = rowBytes(spec) * spec.height
+
+        fun rowBytes(spec: RawStreamSpec): Int =
+            if (spec.format == ImageFormat.RAW10) spec.width / 4 * 5 else spec.width * 2
+
+        /** Copies the image's single plane into [dst] without row padding, leaving [dst] flipped for reading. */
+        fun copyPlane(image: Image, spec: RawStreamSpec, dst: ByteBuffer) {
+            val plane = image.planes[0]
+            val src = plane.buffer
+            val rowBytes = rowBytes(spec)
+            val stride = plane.rowStride
+            dst.clear()
+            if (stride == rowBytes) {
+                src.clear()
+                src.limit(rowBytes * spec.height)
+                dst.put(src)
+            } else {
+                for (row in 0 until spec.height) {
+                    val start = row * stride
+                    src.limit(start + rowBytes)
+                    src.position(start)
+                    dst.put(src)
+                }
+            }
+            dst.flip()
+        }
+
+        fun isConverged(result: CaptureResult): Boolean {
+            val ae = result.get(CaptureResult.CONTROL_AE_STATE)
+            val awb = result.get(CaptureResult.CONTROL_AWB_STATE)
+            val af = result.get(CaptureResult.CONTROL_AF_STATE)
+            val aeDone = ae == null || ae == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                ae == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED || ae == CaptureResult.CONTROL_AE_STATE_LOCKED
+            val awbDone = awb == null || awb == CaptureResult.CONTROL_AWB_STATE_CONVERGED || awb == CaptureResult.CONTROL_AWB_STATE_LOCKED
+            val afDone = af == null || af == CaptureResult.CONTROL_AF_STATE_INACTIVE ||
+                af == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED || af == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+            return aeDone && awbDone && afDone
+        }
+
+        fun deviceErrorName(error: Int): String = when (error) {
+            CameraDevice.StateCallback.ERROR_CAMERA_IN_USE -> "ERROR_CAMERA_IN_USE"
+            CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE -> "ERROR_MAX_CAMERAS_IN_USE"
+            CameraDevice.StateCallback.ERROR_CAMERA_DISABLED -> "ERROR_CAMERA_DISABLED"
+            CameraDevice.StateCallback.ERROR_CAMERA_DEVICE -> "ERROR_CAMERA_DEVICE"
+            CameraDevice.StateCallback.ERROR_CAMERA_SERVICE -> "ERROR_CAMERA_SERVICE"
+            else -> "($error)"
+        }
+    }
+}

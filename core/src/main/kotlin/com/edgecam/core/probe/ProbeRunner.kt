@@ -9,9 +9,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonNull
@@ -104,9 +106,14 @@ class ProbeRunner(
                 pendingSetup.set(confirmed)
                 _state.value = ProbeState.AwaitingSetup(test.name, instruction)
                 setupStarted.send(Unit)
-                confirmed.await()
-                _state.value = running
-                setupEnded.send(Unit)
+                try {
+                    confirmed.await()
+                } finally {
+                    // Also runs when the test abandons the wait, so the runner never blocks on a dead wait.
+                    pendingSetup.compareAndSet(confirmed, null)
+                    _state.value = running
+                    setupEnded.trySend(Unit)
+                }
             }
             val job: Deferred<TestResult> = async { execute(test, cameraId, awaitSetup) }
 
@@ -132,7 +139,11 @@ class ProbeRunner(
                     is Step.Finished -> result = step.result
                     Step.SetupStarted -> {
                         remaining -= nowMs() - segmentStart
-                        setupEnded.receive()
+                        select<Unit> {
+                            setupEnded.onReceive { }
+                            job.onJoin { }
+                        }
+                        if (job.isCompleted) result = job.await()
                     }
                 }
             }
@@ -151,7 +162,9 @@ class ProbeRunner(
     ): TestResult = try {
         test.run(cameraId, awaitSetup)
     } catch (e: CancellationException) {
-        throw e
+        // Cancelled by the runner (timeout) or by the caller: propagate. Otherwise the test raised it itself.
+        if (!currentCoroutineContext().isActive) throw e
+        TestResult(Verdict.INCONCLUSIVE, reason = "${e::class.simpleName}: ${e.message}")
     } catch (e: ProbeFailure) {
         TestResult(
             Verdict.DOES_NOT_WORK,

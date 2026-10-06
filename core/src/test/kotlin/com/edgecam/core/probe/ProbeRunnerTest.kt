@@ -8,6 +8,8 @@ import com.edgecam.core.Verdict
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +27,8 @@ import org.junit.rules.TemporaryFolder
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProbeRunnerTest {
@@ -148,7 +152,7 @@ class ProbeRunnerTest {
     }
 
     @Test
-    fun resume_runningIndexAndTotalRefertoFullList() {
+    fun resume_runningIndexAndTotalReferToFullList() {
         runTest {
             val store = newStore()
             store.saveTest("0", "a", works())
@@ -350,6 +354,87 @@ class ProbeRunnerTest {
             assertFailsWith<IllegalStateException> { r.runAll("9", false) }
             assertEquals(false, invoked)
             assertEquals(ProbeState.Idle, r.state.value)
+        }
+    }
+
+    @Test
+    fun abandonedSetupWait_testReturnsResult_isSavedAndNextTestRuns() {
+        runTest(timeout = 5.seconds) {
+            val store = newStore()
+            val r = runner(
+                store,
+                fake("a") { await ->
+                    try { withTimeout(30_000) { await("Cover the lens") } } catch (e: TimeoutCancellationException) { }
+                    works("late")
+                },
+                fake("b") { works("next") },
+            )
+            r.runAll("0", resume = false)
+            val tests = store.load()!!.cameras["0"]!!.tests
+            assertEquals(works("late"), tests["a"])
+            assertEquals(works("next"), tests["b"])
+            assertEquals(ProbeState.Done("0"), r.state.value)
+        }
+    }
+
+    @Test
+    fun abandonedSetupWait_thenSecondAwaitSetup_isConfirmedAndCompletes() {
+        runTest(timeout = 5.seconds) {
+            val store = newStore()
+            val r = runner(
+                store,
+                fake("a") { await ->
+                    try { withTimeout(30_000) { await("one") } } catch (e: TimeoutCancellationException) { }
+                    await("two")
+                    works("own")
+                },
+            )
+            val job = launch { r.runAll("0", resume = false) }
+            advanceTimeBy(31_000)
+            assertEquals(ProbeState.AwaitingSetup("a", "two"), r.state.value)
+            r.confirmSetup()
+            job.join()
+            assertEquals(works("own"), store.load()!!.cameras["0"]!!.tests["a"])
+        }
+    }
+
+    @Test
+    fun confirmAfterAbandonedSetupWait_doesNotConfirmTheNextSetupWait() {
+        runTest(timeout = 5.seconds) {
+            val r = runner(
+                newStore(),
+                fake("a", timeoutMs = 100_000) { await ->
+                    try { withTimeout(30_000) { await("one") } } catch (e: TimeoutCancellationException) { }
+                    delay(1000)
+                    await("two")
+                    works()
+                },
+            )
+            val job = launch { r.runAll("0", resume = false) }
+            advanceTimeBy(30_500)
+            assertEquals(ProbeState.Running("a", 1, 1), r.state.value)
+            r.confirmSetup() // nothing is awaiting: must not pre-confirm the next wait
+            advanceTimeBy(1000)
+            assertEquals(ProbeState.AwaitingSetup("a", "two"), r.state.value)
+            r.confirmSetup()
+            job.join()
+        }
+    }
+
+    @Test
+    fun testThrowingOwnTimeoutCancellation_isInconclusive_andNextTestRuns() {
+        runTest(timeout = 5.seconds) {
+            val store = newStore()
+            val r = runner(
+                store,
+                fake("a", timeoutMs = 100_000) { withTimeout(10) { awaitCancellation() } },
+                fake("b") { works("next") },
+            )
+            r.runAll("0", resume = false)
+            val tests = store.load()!!.cameras["0"]!!.tests
+            assertEquals(Verdict.INCONCLUSIVE, tests["a"]!!.verdict)
+            assertTrue(tests["a"]!!.reason!!.contains("TimeoutCancellationException"))
+            assertEquals(works("next"), tests["b"])
         }
     }
 }

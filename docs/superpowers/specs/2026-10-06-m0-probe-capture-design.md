@@ -22,14 +22,16 @@ Three Gradle modules. `core` has no Android dependency, so its tests run on the 
 | `core` | `Raw10Unpacker.kt` | RAW10 packed bytes to 16-bit samples |
 | `core` | `RawStats.kt` | Patch mean, temporal variance, neighbour correlation, histogram gaps, robust sigma |
 | `core` | `verdicts/*.kt` | One verdict rule per active test (section 4) |
+| `core` | `ProbeRunner.kt` | Run active tests one at a time with timeouts, resume and thermal pause; save each verdict |
+| `core` | `ProfileStore.kt`, `BurstStore.kt` | Read and write the profile, burst folders, shading maps and `burst.json`; free-space check |
 | `camera` | `CharacteristicsDumper.kt` | Layer 1: dump every key for every camera ID |
 | `camera` | `VendorTags.kt` | Look up vendor keys by name; typed get and set |
 | `camera` | `CameraSessionController.kt` | Open, configure, repeat, capture, close; error mapping |
 | `camera` | `BurstCapturer.kt` | The capture sequence in section 5 |
 | `camera` | `GyroRecorder.kt` | Gyro samples at the fastest rate into a ring buffer |
 | `camera` | `ThermalMonitor.kt` | Poll every readable temperature source once a second |
-| `camera` | `DngWriter.kt`, `BurstStore.kt` | Write DNGs, shading maps and `burst.json`; free-space check |
-| `camera` | `probe/ProbeRunner.kt`, `probe/tests/*.kt` | Run active tests one at a time with timeouts; save each verdict |
+| `camera` | `DngWriter.kt` | Write DNGs |
+| `camera` | `probe/tests/*.kt` | The active tests themselves |
 | `app` | `ProbeScreen.kt`, `CaptureScreen.kt`, `MainActivity.kt` | Developer screens |
 | `tools` | `validate_burst.py`, `isp_check.py`, `ois_check.py`, `fullres_check.py`, `exif_baseline.py`, `m0_report.py` | PC cross-checks and the report |
 | `tools` | `env.ps1`, `pull.ps1` | Per-session paths; pull bursts and profile over adb |
@@ -58,7 +60,7 @@ Unless stated, "the patch" is the central 512x512 pixels, split into its four CF
 
 Setup: phone resting, pointed at a dim, static wall.
 
-Procedure: fix the ISO. Capture two frames at 0.25 s as the reference, then two frames at each of 0.5, 1, 2, 4, 8, 16 and 32 s. If the patch mean passes 80% of white level, halve the ISO and re-shoot the reference; at minimum ISO, mark the remaining steps `inconclusive` with the reason "scene too bright".
+Procedure: the ladder starts at twice the longest advertised exposure and doubles up to the vendor key's maximum (on this phone 0.5, 1, 2, 4, 8, 16 and 32 s). For each step, pick an ISO that puts a frame at half the step's exposure near 100 DN of signal, then capture one reference frame at half the exposure and two frames at the full exposure, all at that ISO. Comparing each step with its half-length neighbour keeps both signals well above the black level and below clipping across the seven-stop ladder. A step whose frames pass 80% of white level is `inconclusive` ("scene too bright"); one whose reference is under 16 DN is `inconclusive` ("scene too dark"). A configuration's ladder stops at its first step that does not work, and later configurations are skipped once one reaches the top.
 
 Run the whole ladder for each configuration:
 
@@ -73,7 +75,7 @@ A step `works` when all three hold:
 
 1. Reported `SENSOR_EXPOSURE_TIME` is within 5% of the request.
 2. The gap between the two frames' start timestamps is at least 95% of the request.
-3. The signal ratio against the 0.25 s reference is within 15% of the exposure ratio.
+3. The signal is within 15% of twice the half-exposure reference signal, and every shorter step worked.
 
 Rule 3 is the deciding one, because metadata can report a value the sensor did not use.
 
@@ -91,7 +93,7 @@ Attempts, in order:
 
 `streamWorks` is `works` if a session configures and a frame of the requested size arrives within 10 s; otherwise `does_not_work` with the error code.
 
-If a stream works, `fullres_check.py` decides on the PC whether the detail is real. It compares a full-resolution frame with a binned frame of the same scene upscaled 2x, and reports `true_detail` if spectral energy between 0.25 and 0.5 cycles per full-resolution pixel is more than twice that of the upscaled frame. It also reports whether the mosaic is quad-Bayer or standard Bayer. The result reaches the profile through the override file.
+If a stream works, the test saves two full-resolution frames and two binned frames of the same scene, and `fullres_check.py` decides on the PC whether the detail is real. It first reports whether the mosaic is standard Bayer or quad-Bayer. For Bayer it works on one green plane and measures the spectral power shared by the two frames in the upper half of the frequency range; using two frames cancels noise, which would otherwise count as detail. The verdict is `works` if that shared power is more than twice the same measure for the binned frames upscaled 2x. For quad-Bayer it checks that differences between same-colour neighbours repeat across the two frames. The result reaches the profile as test `fullResRawDetail` through the override file.
 
 ### 4.3 In-sensor HDR and dual gain
 
@@ -113,7 +115,7 @@ The default capture format follows from this: RAW16 if RAW16 with preview works;
 
 ISOs: 100, 400, 1600, 6400, 12800, 25600, limited to the advertised range. HAL noise reduction, edge enhancement and hot pixel correction are off.
 
-- Dark set: lens covered in a dark room, 8 frames per ISO at 1/100 s.
+- Dark set: lens covered in a dark room, 8 frames per ISO at 1/100 s. If the dark frames show more than 19 DN of signal (2% of the range), the lens was not covered and the verdict is `inconclusive`.
 - Flat set: white screen behind two sheets of paper, 8 frames per ISO, exposure chosen so the patch mean is 30 to 50% of the range. If the shortest exposure still exceeds 50% at a high ISO, the app asks for the screen to be dimmed or more paper added; an ISO that cannot reach the range is marked `inconclusive`.
 
 Measured per ISO and colour plane:
@@ -126,7 +128,7 @@ Measured per ISO and colour plane:
 | Black level | Dark-set mean against the reported and dynamic black levels; whether the histogram is cut off below black | Offset and clipping recorded |
 | Shading applied | Corner-to-centre signal ratio in the flat set, against the reported shading map | At or above 0.9 confirms shading is already applied |
 
-Verdict `rawIsClean` is `works` if no ISO shows denoising, sharpening or unexpected clipping; otherwise `does_not_work`, listing which ISOs and which effect.
+Verdict `rawIsClean` is `works` if no ISO shows denoising, sharpening or unexpected clipping; otherwise `does_not_work`, listing which ISOs and which effect. Digital gain is recorded but does not change the verdict. Both sets are saved as bursts, so the PC cross-check and M1's noise fit can reuse them.
 
 ### 4.6 Hot pixel handling
 
@@ -162,7 +164,7 @@ Confirm that camera sensor timestamps and gyro timestamps are on the same clock 
 
 ### Verdicts computed on the PC
 
-Sections 4.2 (detail) and 4.7 need image analysis that is not worth writing twice. `tools` writes `profile_overrides.json`; `pull.ps1` pushes it to the app's files folder; the profile loader merges it and marks those verdicts with their source. All other verdicts are computed on the phone and recomputed on the PC as a cross-check.
+Sections 4.2 (detail) and 4.7 need image analysis that is not worth writing twice. `tools` writes `profile_overrides.json`, stamped with the build fingerprint of the profile it was computed from; `pull.ps1` pushes it to the app's files folder; the profile loader merges it and marks those verdicts with their source. Overrides with a different fingerprint are ignored. All other verdicts are computed on the phone and recomputed on the PC as a cross-check.
 
 ## 5. Burst capture
 
@@ -190,7 +192,7 @@ Android/data/com.edgecam.app/files/bursts/<yyyy-MM-dd_HH-mm-ss>/
 
 DNGs are written with Android's `DngCreator` from RAW16 frames. RAW10 frames are unpacked to 16-bit first.
 
-`validate_burst.py` checks whether the DNG carries a gain map. The phone reports that shading is already applied, so a gain map in the DNG would make RAW editors correct it twice. If one is present, the writer is changed to omit it.
+`validate_burst.py` checks whether the DNG carries a gain map. The phone reports that shading is already applied, so a gain map in the DNG would make RAW editors correct it twice. If one is present, burst frames are shot with the shading map mode off and the map is taken from the preceding preview result, so the DNG writer has no map to embed.
 
 `burst.json`:
 
@@ -239,7 +241,7 @@ Code is written test-first. The verdict rules get the most thorough tests, becau
 Installed on C:, about 3 to 4 GB:
 
 - JDK 21, Android command-line tools, platform 36, build tools, platform tools.
-- A Python virtual environment with NumPy, a RAW reader, an EXIF reader and Matplotlib.
+- A Python virtual environment with NumPy, tifffile (reads the DNGs), Pillow (reads EXIF) and Matplotlib.
 
 `tools/env.ps1` sets `JAVA_HOME` and `ANDROID_HOME` for the current session only. Nothing is added to the system PATH. Pulled bursts and profiles go to `C:\EdgeCamData`. Builds are signed with the debug key.
 

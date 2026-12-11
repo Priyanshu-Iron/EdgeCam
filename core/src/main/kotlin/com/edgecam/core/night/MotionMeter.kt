@@ -12,6 +12,16 @@ data class MotionTuning(
     val subjectPercentile: Double = 0.9, val historySize: Int = 6, val historyWindowNs: Long = 2_000_000_000,
     val historyPercentile: Double = 0.75, val stillSpeedPxPerS: Double = 8.0, val gyroWindowNs: Long = 1_000_000_000,
     val fallbackSpeedPxPerS: Double = 30.0, val minSpeedPxPerS: Double = 1.0,
+    /**
+     * Floor on the sigma used by the validity gates only (FlowEstimate.noiseSigma stays the measured value). Measured
+     * sigma on a clean, smooth thumbnail is ~0.3, which rejects sub-pixel-mismatched and edge-clamped tiles that are
+     * in fact well matched; 3.0 was the smallest round value that satisfies the noise-free acceptance tests.
+     */
+    val sigmaFloor: Double = 3.0,
+    /** A tile is valid only if its best L0 distance is at most this fraction of the mean distance over the L0 search window. */
+    val distinctRatio: Double = 0.8,
+    /** At levels above L0 the distance gains offsetPenalty x gate sigma per pixel of |dx| + |dy|, so periodic textures and noise do not pull the search away from zero. */
+    val offsetPenalty: Double = 0.5,
 )
 
 data class FlowEstimate(
@@ -21,15 +31,37 @@ data class FlowEstimate(
 
 /** Block-matching flow between two thumbnails. Not thread-safe: one per camera thread. */
 class MotionMeter(private val tuning: MotionTuning = MotionTuning()) {
-    private companion object {
-        /**
-         * Floor on the sigma used by the validity thresholds only. Measured sigma on a clean, smooth thumbnail is
-         * ~0.3, which rejects sub-pixel-mismatched and edge-clamped tiles that are in fact well matched; 3.0 was
-         * the smallest round value that satisfies the noise-free integerShift/subPixel acceptance tests.
-         */
-        const val SIGMA_FLOOR = 3.0
-    }
     private class Level(val w: Int, val h: Int, val px: FloatArray)
+
+    /** Pyramid of one thumbnail; levels above L0 keep their buffers between fills. */
+    private inner class Pyramid {
+        var source: Thumbnail? = null
+        val levels = ArrayList<Level>()
+        private val buffers = arrayOfNulls<FloatArray>(tuning.levels)
+
+        fun fill(t: Thumbnail) {
+            source = t
+            levels.clear()
+            levels.add(Level(t.width, t.height, t.pixels))
+            for (k in 1 until tuning.levels) {
+                val l = levels[k - 1]
+                if (l.w < 2 || l.h < 2) break
+                val w = l.w / 2
+                val h = l.h / 2
+                val buf = buffers[k]?.takeIf { it.size == w * h } ?: FloatArray(w * h).also { buffers[k] = it }
+                downInto(l, buf)
+                levels.add(Level(w, h, buf))
+            }
+            pyramidBuilds++
+        }
+    }
+
+    private var cached = Pyramid()
+    private var spare = Pyramid()
+
+    /** Number of pyramids built so far (a metered frame builds one: the previous frame's is cached). */
+    internal var pyramidBuilds = 0
+        private set
 
     fun noiseSigma(t: Thumbnail): Double {
         val w = t.width
@@ -49,32 +81,42 @@ class MotionMeter(private val tuning: MotionTuning = MotionTuning()) {
         return sqrt(Math.PI / 2) / (6.0 * (w - 2) * (h - 2)) * sum
     }
 
-    private fun down(l: Level): Level {
+    private fun downInto(l: Level, o: FloatArray) {
         val w = l.w / 2
         val h = l.h / 2
-        val o = FloatArray(w * h)
         for (y in 0 until h) for (x in 0 until w) {
             val i = 2 * y * l.w + 2 * x
             o[y * w + x] = (l.px[i] + l.px[i + 1] + l.px[i + l.w] + l.px[i + l.w + 1]) * 0.25f
         }
-        return Level(w, h, o)
     }
 
-    /** Mean absolute difference of cur tile at (x0,y0,s) against prev displaced by (dx,dy); samples clamped. */
+    private var diff = FloatArray(0)
+
+    /**
+     * Mean absolute difference of cur tile at (x0,y0,s) against prev displaced by (dx,dy), after removing the mean
+     * difference (robust to the frame-to-frame brightness change that flicker and gain steps cause); samples clamped.
+     */
     private fun sad(cur: Level, prev: Level, x0: Int, y0: Int, s: Int, dx: Int, dy: Int): Double {
+        if (diff.size < s * s) diff = FloatArray(s * s)
         var sum = 0.0
         val w = cur.w
         val h = cur.h
+        var n = 0
         for (j in 0 until s) {
             val y = (y0 + j).coerceIn(0, h - 1)
             val py = (y0 + j + dy).coerceIn(0, prev.h - 1)
             for (i in 0 until s) {
                 val x = (x0 + i).coerceIn(0, w - 1)
                 val px = (x0 + i + dx).coerceIn(0, prev.w - 1)
-                sum += abs(cur.px[y * w + x] - prev.px[py * prev.w + px])
+                val d = cur.px[y * w + x] - prev.px[py * prev.w + px]
+                diff[n++] = d
+                sum += d
             }
         }
-        return sum / (s * s)
+        val mean = sum / n
+        var total = 0.0
+        for (k in 0 until n) total += abs(diff[k] - mean)
+        return total / n
     }
 
     private fun gradientEnergy(p: Level, x0: Int, y0: Int, s: Int): Double {
@@ -97,15 +139,16 @@ class MotionMeter(private val tuning: MotionTuning = MotionTuning()) {
         val ty = current.height / t.tile
         if (tx <= 0 || ty <= 0) return null
         val sigma = noiseSigma(current)
-        val gate = maxOf(sigma, SIGMA_FLOOR)
-        val prevL = ArrayList<Level>()
-        val curL = ArrayList<Level>()
-        prevL.add(Level(previous.width, previous.height, previous.pixels))
-        curL.add(Level(current.width, current.height, current.pixels))
-        for (k in 1 until t.levels) {
-            if (prevL[k - 1].w < 2 || prevL[k - 1].h < 2) break
-            prevL.add(down(prevL[k - 1])); curL.add(down(curL[k - 1]))
-        }
+        val gate = maxOf(sigma, t.sigmaFloor)
+        // The previous thumbnail is usually the last call's current one: its pyramid is cached, so only one is built.
+        val prevP: Pyramid
+        val curP: Pyramid
+        if (cached.source === previous) { prevP = cached; curP = spare } else { prevP = spare; curP = cached; prevP.fill(previous) }
+        curP.fill(current)
+        cached = curP
+        spare = prevP
+        val prevL = prevP.levels
+        val curL = curP.levels
         val levels = prevL.size
         val texThresh = t.textureRatio * 4 * gate * gate
         val sadThresh = t.matchSadFactor * gate
@@ -131,21 +174,25 @@ class MotionMeter(private val tuning: MotionTuning = MotionTuning()) {
                 var bx = sx
                 var by = sy
                 var bd = Double.MAX_VALUE
+                var windowSum = 0.0
                 for (dy in sy - t.radius..sy + t.radius) for (dx in sx - t.radius..sx + t.radius) {
-                    val d = sad(curL[l], prevL[l], x0, y0, s, dx, dy)
+                    val raw = sad(curL[l], prevL[l], x0, y0, s, dx, dy)
+                    windowSum += raw
+                    val d = if (l == 0) raw else raw + t.offsetPenalty * gate * (abs(dx) + abs(dy))
                     val better = d < bd || (d == bd && (
                         abs(dx) + abs(dy) < abs(bx) + abs(by) ||
                             (abs(dx) + abs(dy) == abs(bx) + abs(by) && (dy < by || (dy == by && dx < bx)))))
                     if (better) { bd = d; bx = dx; by = dy }
                 }
                 ox = bx; oy = by; bestD = bd
+                val windowMean = windowSum / ((2 * t.radius + 1) * (2 * t.radius + 1))
                 if (l == 0) {
                     val s0 = bd
                     val fx = subPixel(sad(curL[0], prevL[0], x0, y0, s, bx - 1, by), s0, sad(curL[0], prevL[0], x0, y0, s, bx + 1, by))
                     val fy = subPixel(sad(curL[0], prevL[0], x0, y0, s, bx, by - 1), s0, sad(curL[0], prevL[0], x0, y0, s, bx, by + 1))
                     val idx = j * tx + i
                     val ge = gradientEnergy(prevL[0], i * t.tile, j * t.tile, t.tile)
-                    val ok = ge >= texThresh && bestD <= sadThresh
+                    val ok = ge >= texThresh && bestD <= sadThresh && bestD <= t.distinctRatio * windowMean
                     if (ok) {
                         valid++
                         speeds[idx] = 4 * hypot(bx + fx, by + fy) / dtS

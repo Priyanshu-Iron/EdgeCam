@@ -74,6 +74,69 @@ class MotionMeterTest {
     }
 
     @Test
+    fun reportedSigmaIsMeasuredNotFloored() {
+        val (a, b) = pair(16.0, -8.0, 0.0)
+        val measured = meter.noiseSigma(b)
+        assertTrue(measured < MotionTuning().sigmaFloor, "clean frame sigma $measured should sit below the floor")
+        assertEquals(measured, assertNotNull(meter.flow(a, b)).noiseSigma, 0.0)
+    }
+
+    @Test
+    fun sigmaFloorIsTuning() {
+        assertEquals(3.0, MotionTuning().sigmaFloor, 0.0)
+        val (a, b) = pair(16.0, -8.0, 0.0)
+        assertNull(MotionMeter(MotionTuning(sigmaFloor = 100.0)).flow(a, b))
+    }
+
+    @Test
+    fun previousPyramidCacheGivesIdenticalResults() {
+        val a = SyntheticRaw.thumb(1024, 768, 0.0, 0.0, 5.0, 1, 0)
+        val b = SyntheticRaw.thumb(1024, 768, 16.0, -8.0, 5.0, 2, dt)
+        val c = SyntheticRaw.thumb(1024, 768, 30.0, -10.0, 5.0, 3, 2 * dt)
+        val cached = MotionMeter()
+        val ab = cached.flow(a, b)
+        val builtAfterFirst = cached.pyramidBuilds
+        val bc = cached.flow(b, c)
+        assertEquals(2, builtAfterFirst)
+        assertEquals(3, cached.pyramidBuilds, "second call must reuse the pyramid of b")
+        assertEquals(MotionMeter().flow(a, b), ab)
+        assertEquals(MotionMeter().flow(b, c), bc)
+        assertNotNull(bc)
+        // a non-consecutive call rebuilds and still agrees
+        assertEquals(MotionMeter().flow(a, c), cached.flow(a, c))
+    }
+
+    /** Fine periodic texture under sensor noise, same pattern in both frames (a static scene). */
+    private fun periodicThumb(seed: Long, ts: Long): Thumbnail {
+        val w = 512
+        val h = 384
+        val r = Random(seed)
+        val px = FloatArray(w * h) { i ->
+            val x = i % w
+            val y = i / w
+            (60 + 12 * Math.sin(2 * Math.PI * x / 4.0 + 1) * Math.sin(2 * Math.PI * y / 5.2 + 2) + 4 * r.nextGaussian()).toFloat()
+        }
+        return Thumbnail(w, h, px, ts)
+    }
+
+    /** Coarse levels of a periodic texture alias; offsets ran away to +-30 thumbnail px on a static scene. */
+    @Test
+    fun staticPeriodicSceneDoesNotRunAway() {
+        val f = meter.flow(periodicThumb(1, 0), periodicThumb(2, dt))
+        assertTrue(f == null || f.globalSpeedPxPerS <= 15.0, "global ${f?.globalSpeedPxPerS} valid ${f?.validFraction}")
+        val noPenalty = MotionMeter(MotionTuning(offsetPenalty = 0.0)).flow(periodicThumb(1, 0), periodicThumb(2, dt))
+        assertTrue(noPenalty != null && noPenalty.globalSpeedPxPerS > 100.0, "scenario no longer reproduces the failure without the penalty")
+    }
+
+    @Test
+    fun brightnessStepBetweenFramesIsIgnored() {
+        val a = SyntheticRaw.thumb(1024, 768, 0.0, 0.0, 3.0, 1, 0)
+        val raw = SyntheticRaw.thumb(1024, 768, 16.0, -8.0, 3.0, 2, dt)
+        val b = Thumbnail(raw.width, raw.height, FloatArray(raw.pixels.size) { raw.pixels[it] + 30f }, raw.timestampNs)
+        near(134.16, assertNotNull(meter.flow(a, b)).subjectSpeedPxPerS, 0.10)
+    }
+
+    @Test
     fun noiseSigma() {
         val r = Random(3)
         val px = FloatArray(256 * 192) { (100 + 10 * r.nextGaussian()).toFloat() }

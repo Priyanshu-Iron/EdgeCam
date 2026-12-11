@@ -182,11 +182,13 @@ data class MotionTuning(val tile: Int = 32, val levels: Int = 4, val radius: Int
                         val matchSadFactor: Double = 2.5, val minValidFraction: Double = 0.1, val centreSigma: Double = 0.3,
                         val subjectPercentile: Double = 0.9, val historySize: Int = 6, val historyWindowNs: Long = 2_000_000_000,
                         val historyPercentile: Double = 0.75, val stillSpeedPxPerS: Double = 8.0,
-                        val gyroWindowNs: Long = 1_000_000_000, val fallbackSpeedPxPerS: Double = 30.0, val minSpeedPxPerS: Double = 1.0)
+                        val gyroWindowNs: Long = 1_000_000_000, val fallbackSpeedPxPerS: Double = 30.0, val minSpeedPxPerS: Double = 1.0,
+                        val sigmaFloor: Double = 3.0, val distinctRatio: Double = 0.8, val offsetPenalty: Double = 0.5)
 data class FlowEstimate(val subjectSpeedPxPerS: Double, val globalSpeedPxPerS: Double, val validFraction: Double,
                         val noiseSigma: Double, val validTiles: Int, val tiles: Int)
 class MotionMeter(private val tuning: MotionTuning = MotionTuning()) {
-    /** Null when fewer than minValidFraction of tiles are valid. Speeds in raw pixels per second. */
+    /** Null when fewer than minValidFraction of tiles are valid. Speeds in raw pixels per second. The previous
+     *  thumbnail's pyramid is cached (reused when it is the `current` of the last call) and buffers are reused (D24). */
     fun flow(previous: Thumbnail, current: Thumbnail): FlowEstimate?
     fun noiseSigma(t: Thumbnail): Double                         // Immerkær 1996
 }
@@ -277,16 +279,16 @@ class ZslNightCamera(context: Context, private val pool: FramePool, private val 
 
 ### 6.1 Motion metering (`MotionThumbnail`, `MotionMeter`, `GyroMotion`, `MotionEstimator`)
 
-**Thumbnail.** From one RAW16 ring frame: each thumbnail pixel is the mean of a 4x4 raw block (all CFA colours) minus the mean of the frame's four dynamic black levels. 1024x768 on the main camera. One thumbnail is kept between metered frames.
+**Thumbnail.** From one RAW16 ring frame: each thumbnail pixel is the mean of a 4x4 raw block (all CFA colours) minus the mean of the frame's four dynamic black levels. 1024x768 on the main camera. One thumbnail is kept between metered frames, with its pyramid (the next flow call reuses it).
 
 **Flow** between the previous thumbnail `A` (time `t_A`) and the current `B` (time `t_B`), only when `0 < t_B - t_A <= 500 ms`:
 
 1. Pyramid of `levels` = 4 (L0 the thumbnail; each next level the 2x2 box mean, odd edges dropped).
 2. L0 tile grid: `tile` = 32 px squares on a stride of 32 (`floor(w / 32) x floor(h / 32)`, 32x24 on the main camera). At level `l` a tile covers the same image region, side `max(32 >> l, 8)` centred on the same point (scaled by `2^-l`).
-3. Coarse to fine: L3 starts at offset 0; at each finer level the start is twice the coarser offset; the search covers `[-radius, radius]^2` (`radius` 2) around the start; distance = mean absolute difference over the tile, samples outside the image clamped; ties go to the smaller `|dx| + |dy|`, then smaller `dy`, then smaller `dx`.
+3. Coarse to fine: L3 starts at offset 0; at each finer level the start is twice the coarser offset; the search covers `[-radius, radius]^2` (`radius` 2) around the start; distance = mean absolute difference over the tile of the per-sample difference after removing the tile's mean difference (robust to brightness steps and flicker between frames), samples outside the image clamped; at levels above L0 the distance used for choosing gains `offsetPenalty` (0.5) x `gate` x `(|dx| + |dy|)` (offsets in that level's pixels, `gate` from step 5), which stops periodic textures and noise aliasing at coarse levels from pulling the search away from zero; ties go to the smaller `|dx| + |dy|`, then smaller `dy`, then smaller `dx`.
 4. Sub-pixel at L0: per axis, with `s-`, `s0`, `s+` the distances at the best offset minus 1, at it and plus 1 along that axis, `delta = 0.5 (s- - s+) / (s- - 2 s0 + s+)` when the denominator is positive, clamped to `[-0.5, 0.5]`, else 0.
-5. Noise: `sigma` of `B` by Immerkær (1996): `sigma = sqrt(pi / 2) / (6 (W - 2)(H - 2)) x sum |B * M|` over interior pixels, `M = [[1, -2, 1], [-2, 4, -2], [1, -2, 1]]`.
-6. Tile valid iff the gradient energy of `A` over the tile (`mean((A(x+1, y) - A(x, y))^2 + (A(x, y+1) - A(x, y))^2)`, inside the tile) is at least `textureRatio x 4 sigma^2` and the best L0 distance is at most `matchSadFactor x sigma`.
+5. Noise: `sigma` of `B` by Immerkær (1996): `sigma = sqrt(pi / 2) / (6 (W - 2)(H - 2)) x sum |B * M|` over interior pixels, `M = [[1, -2, 1], [-2, 4, -2], [1, -2, 1]]`. `FlowEstimate.noiseSigma` reports this measured value. The validity gates (step 6) and the offset penalty use `gate = max(sigma, sigmaFloor)`, `sigmaFloor` = 3.0 (`MotionTuning.sigmaFloor`): on a clean, smooth thumbnail the measured sigma is ~0.3, which would reject well-matched tiles that are only sub-pixel mismatched or clamped at an edge.
+6. Tile valid iff the gradient energy of `A` over the tile (`mean((A(x+1, y) - A(x, y))^2 + (A(x, y+1) - A(x, y))^2)`, inside the tile) is at least `textureRatio x 4 gate^2`, the best L0 distance is at most `matchSadFactor x gate`, and the best L0 distance is at most `distinctRatio` (0.8) x the mean L0 distance over the `(2 radius + 1)^2` search window (a tile whose best match is not distinct from the others, as in noise-only tiles, is invalid).
 7. Tile speed `v = 4 |(dx, dy)| / ((t_B - t_A) / 1e9)` raw pixels per second (4 raw pixels per thumbnail pixel). Weight `w = exp(-(cx^2 + cy^2) / (2 centreSigma^2))`, `(cx, cy)` the tile centre in `[-0.5, 0.5]` image coordinates.
 8. Valid fraction below `minValidFraction` (0.1): no estimate (null). Else `subject` = weighted percentile 0.9 and `global` = weighted percentile 0.5 of valid tile speeds. Weighted percentile `q`: speeds sorted ascending; the first whose cumulative weight is at least `q x` total weight.
 

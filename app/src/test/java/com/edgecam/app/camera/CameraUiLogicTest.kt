@@ -159,6 +159,90 @@ class CameraUiLogicTest {
     }
 
     @Test
+    fun uncalibratedChipFollowsTheNewestJob() {
+        val logic = CameraUiLogic()
+        logic.on(CameraEvent.Opened(calibrated = true))
+        assertEquals(emptyList(), logic.state.chips)
+        logic.on(CameraEvent.CalibrationOutcome("refused: calibration does not match this camera; processed uncalibrated"))
+        assertEquals(listOf("Uncalibrated"), logic.state.chips)
+        logic.on(CameraEvent.CalibrationOutcome("store"))
+        assertEquals(emptyList(), logic.state.chips)
+        logic.on(CameraEvent.CalibrationOutcome("none"))
+        assertEquals(listOf("Uncalibrated"), logic.state.chips)
+        logic.on(CameraEvent.CalibrationOutcome(null))
+        assertEquals(emptyList(), logic.state.chips)
+        // Either source is enough: a store that failed to load at open shows the chip even after a "store" job.
+        logic.on(CameraEvent.Opened(calibrated = false))
+        logic.on(CameraEvent.CalibrationOutcome("store"))
+        assertEquals(listOf("Uncalibrated"), logic.state.chips)
+    }
+
+    @Test
+    fun calibrationOutcomeOfTheNewestFinishedJobOfThisCamera() {
+        fun rec(id: String, at: Long, camera: String, state: JobState, calibration: String?) = JobRecord(
+            jobId = id, createdAtMs = at, state = state, cameraId = camera, input = JobInput("memory"), hotPath = "memory",
+            paramsJson = "{}", rotationDegrees = 90, keepRaw = false, keepInputBurst = false, calibrationDir = "/store/0",
+            calibration = calibration,
+        )
+        val jobs = listOf(
+            rec("e", 5, "0", JobState.RUNNING, null),
+            rec("d", 4, "2", JobState.DONE, "none"),
+            rec("c", 3, "0", JobState.FAILED, "refused: schema 2; processed uncalibrated"),
+            rec("b", 2, "0", JobState.DONE, "store"),
+        )
+        assertEquals("refused: schema 2; processed uncalibrated", CameraUiLogic.calibrationOutcome(jobs, "0"))
+        assertEquals("none", CameraUiLogic.calibrationOutcome(jobs, "2"))
+        assertEquals(null, CameraUiLogic.calibrationOutcome(jobs, "5"))
+    }
+
+    @Test
+    fun closedSessionIsNotReady() {
+        val logic = CameraUiLogic()
+        logic.on(CameraEvent.Opened(calibrated = false))
+        logic.on(CameraEvent.PlanChanged(plan(long = true, darker = true, limited = true)))
+        logic.on(CameraEvent.Closed)
+        assertEquals(ShutterState.Blocked(CameraUiLogic.OPENING), logic.state.shutter)
+        assertEquals(emptyList(), logic.state.chips)
+        assertEquals("HDR 8", logic.state.planLabel)
+        logic.on(CameraEvent.ShutterReady(true))
+        assertEquals(ShutterState.Blocked(CameraUiLogic.OPENING), logic.state.shutter)
+        assertFalse(logic.on(CameraEvent.ShutterPressed))
+        logic.on(CameraEvent.Opened(calibrated = true))
+        assertEquals(ShutterState.Ready, logic.state.shutter)
+    }
+
+    @Test
+    fun openedDoesNotEndACaptureInFlight() {
+        val logic = CameraUiLogic()
+        assertTrue(logic.on(CameraEvent.ShutterPressed))
+        logic.on(CameraEvent.Opened(calibrated = true))
+        assertEquals(ShutterState.Capturing, logic.state.shutter)
+        logic.on(CameraEvent.ShotCaptured)
+        assertEquals(ShutterState.Ready, logic.state.shutter)
+    }
+
+    @Test
+    fun captureEndingAfterCloseIsNotReady() {
+        val logic = CameraUiLogic()
+        assertTrue(logic.on(CameraEvent.ShutterPressed))
+        logic.on(CameraEvent.Closed)
+        assertEquals(ShutterState.Capturing, logic.state.shutter)
+        logic.on(CameraEvent.ShotCaptured)
+        assertEquals(ShutterState.Blocked(CameraUiLogic.OPENING), logic.state.shutter)
+    }
+
+    @Test
+    fun openFailedResetsPlanAndCalibrationAndSurvivesClose() {
+        val logic = CameraUiLogic()
+        logic.on(CameraEvent.Opened(calibrated = false))
+        logic.on(CameraEvent.PlanChanged(plan(darker = true, limited = true)))
+        logic.on(CameraEvent.OpenFailed("camera disconnected"))
+        assertEquals(emptyList(), logic.state.chips)
+        logic.on(CameraEvent.Closed)
+        assertEquals(ShutterState.Unavailable("camera disconnected"), logic.state.shutter)
+    }
+
+    @Test
     fun visibleChipsAtMostTwo() {
         assertEquals(listOf("a"), CameraUiLogic.visibleChips(listOf("a")))
         assertEquals(listOf("a", "b"), CameraUiLogic.visibleChips(listOf("a", "b")))

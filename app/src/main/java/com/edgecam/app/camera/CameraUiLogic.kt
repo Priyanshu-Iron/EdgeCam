@@ -47,6 +47,15 @@ sealed interface CameraEvent {
 
     /** Lens toggle labels, main camera first; empty or one entry hides the toggle. */
     data class LensesChanged(val labels: List<String>) : CameraEvent
+
+    /**
+     * The `calibration` outcome of the newest finished job of the camera in use (null when there is none): "none" or
+     * "refused: ..." mean the last photo was processed uncalibrated (spec D19 and 11), so the chip shows.
+     */
+    data class CalibrationOutcome(val calibration: String?) : CameraEvent
+
+    /** The session is closing or being reconfigured (lens switch, pool rebuild, background): no shot can be taken. */
+    data object Closed : CameraEvent
 }
 
 /**
@@ -58,7 +67,9 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
         private set
 
     private var shutterReady = true
-    private var uncalibrated = false
+    private var sessionOpen = true
+    private var openUncalibrated = false
+    private var jobUncalibrated = false
     private var plan: HdrPlan? = null
     private var baseFrames = HdrSettings().baseFrames
     private var hot = false
@@ -70,26 +81,36 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
         var startCapture = false
         when (event) {
             is CameraEvent.Opened -> {
-                uncalibrated = !event.calibrated
-                setShutter(if (shutterReady) ShutterState.Ready else BLOCKED)
+                sessionOpen = true
+                openUncalibrated = !event.calibrated
+                if (state.shutter != ShutterState.Capturing) setShutter(idleShutter())
             }
-            is CameraEvent.OpenFailed -> setShutter(ShutterState.Unavailable(event.message))
+            is CameraEvent.OpenFailed -> {
+                sessionOpen = false
+                resetSession()
+                setShutter(ShutterState.Unavailable(event.message))
+            }
+            CameraEvent.Closed -> {
+                sessionOpen = false
+                resetSession()
+                val s = state.shutter
+                if (s != ShutterState.Capturing && s !is ShutterState.Unavailable) setShutter(CLOSED)
+            }
             is CameraEvent.PlanChanged -> plan = event.plan
             is CameraEvent.ShutterReady -> {
                 shutterReady = event.ready
                 val s = state.shutter
-                if (!event.ready && s == ShutterState.Ready) setShutter(BLOCKED)
-                if (event.ready && s is ShutterState.Blocked) setShutter(ShutterState.Ready)
+                if (sessionOpen && !event.ready && s == ShutterState.Ready) setShutter(BLOCKED)
+                if (sessionOpen && event.ready && s == BLOCKED) setShutter(ShutterState.Ready)
             }
+            is CameraEvent.CalibrationOutcome -> jobUncalibrated = isUncalibrated(event.calibration)
             CameraEvent.ShutterPressed -> if (state.shutter == ShutterState.Ready) {
                 setShutter(ShutterState.Capturing)
                 startCapture = true
             }
-            CameraEvent.ShotCaptured -> if (state.shutter == ShutterState.Capturing) {
-                setShutter(if (shutterReady) ShutterState.Ready else BLOCKED)
-            }
+            CameraEvent.ShotCaptured -> if (state.shutter == ShutterState.Capturing) setShutter(idleShutter())
             is CameraEvent.ShotFailed -> {
-                if (state.shutter == ShutterState.Capturing) setShutter(ShutterState.Ready)
+                if (state.shutter == ShutterState.Capturing) setShutter(idleShutter())
                 lastPhotoFailed = true
             }
             is CameraEvent.JobsChanged -> {
@@ -121,12 +142,25 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
         return startCapture
     }
 
+    /** What the shutter shows when no capture is in flight. */
+    private fun idleShutter(): ShutterState = when {
+        !sessionOpen -> CLOSED
+        shutterReady -> ShutterState.Ready
+        else -> BLOCKED
+    }
+
+    /** M5: chips about a session (its plan and its calibration load) end with it. */
+    private fun resetSession() {
+        plan = null
+        openUncalibrated = false
+    }
+
     private fun setShutter(s: ShutterState) {
         state = state.copy(shutter = s)
     }
 
     private fun chips(): List<String> = buildList {
-        if (uncalibrated) add("Uncalibrated")
+        if (openUncalibrated || jobUncalibrated) add("Uncalibrated")
         if (plan?.viewfinderDarker == true) add("Viewfinder darker than photo")
         if (plan?.exposureLimited == true) add("Dark scene: exposure limited")
         if (hot) add("Phone is hot")
@@ -137,7 +171,18 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
 
     companion object {
         const val PROCESSING_PREVIOUS = "Processing previous photo"
+        const val OPENING = "Opening camera"
         private val BLOCKED = ShutterState.Blocked(PROCESSING_PREVIOUS)
+        private val CLOSED = ShutterState.Blocked(OPENING)
+
+        /** A job's `calibration` outcome that means the photo was processed uncalibrated. */
+        fun isUncalibrated(calibration: String?): Boolean =
+            calibration != null && (calibration == "none" || calibration.startsWith("refused"))
+
+        /** The `calibration` of the newest finished job of [cameraId] in [jobs] (newest first), or null. */
+        fun calibrationOutcome(jobs: List<JobRecord>, cameraId: String?): String? = jobs.firstOrNull {
+            it.cameraId == cameraId && (it.state == JobState.DONE || it.state == JobState.FAILED) && it.calibration != null
+        }?.calibration
 
         /** PowerManager.THERMAL_STATUS_SEVERE, repeated so this file stays plain JVM. */
         const val THERMAL_STATUS_SEVERE = 3

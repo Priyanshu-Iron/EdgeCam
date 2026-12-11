@@ -9,7 +9,6 @@ import android.view.Surface
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
-import com.edgecam.app.camera.CameraViewModel
 import com.edgecam.camera.CameraRoles
 import com.edgecam.camera.CharacteristicsDumper
 import com.edgecam.camera.hdr.HdrBurstWriter
@@ -68,9 +67,9 @@ class HdrPathConsistencyTest {
 
     @Before
     fun setUp() {
-        val raw = checkNotNull(CameraViewModel.rawSize(characteristics)) { "main camera has no RAW stream" }
+        val raw = checkNotNull(ZslHdrCamera.rawSize(characteristics)) { "main camera has no RAW stream" }
         pool = FramePool(2 * settings.baseFrames + 1, raw.width * raw.height * 2)
-        val preview = CameraViewModel.previewSize(characteristics)
+        val preview = ZslHdrCamera.previewSize(characteristics)
         texture = SurfaceTexture(0).apply { setDefaultBufferSize(preview.width, preview.height) }
         surface = Surface(texture)
         camera = ZslHdrCamera(context, pool)

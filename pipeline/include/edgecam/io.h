@@ -8,11 +8,28 @@
 
 namespace edgecam {
 
-/** Reads burst.json and the DNGs of the first maxFrames complete frames with files (in timestamp order) into out.
- *  No other frame's DNG is opened; the first DNG's header is checked before the frame buffer is allocated.
- *  out->framesAvailable is the number of usable frames (complete, not dropped, with a file) in the burst, which may be
- *  more than the frames loaded. Errors are kInvalidInput and name the offending file. out is only written on success. */
+/** Reads burst.json and the DNGs of the usable frames (complete, not dropped, with a file) into out, in timestamp order:
+ *  the first maxFrames base frames and every long frame (per-frame "bracketRole": "base" | "long", absent means base;
+ *  maxFrames counts base frames only). No other frame's DNG is opened; the first DNG's header is checked before the
+ *  frame buffer is allocated. out->framesAvailable is the number of usable base frames in the burst, which may be more
+ *  than the base frames loaded. Errors are kInvalidInput and name the offending file. out is only written on success. */
 Status loadBurstFolder(const std::string& folder, int maxFrames, BurstInput* out);
+
+/** Parses a burst.json document (M0 schema 1 plus the optional per-frame "bracketRole": "base" | "long") into out,
+ *  without pixels: cameraId, model, buildFingerprint, size, CFA, every frame's metadata (manifestIndex = its position in
+ *  "frames", role), framesAvailable (the base frames) and color as given. Every frame must be complete ("memory frames
+ *  must be complete (frame i)"), not dropped, and in strictly ascending timestamp order ("frames not in timestamp
+ *  order"). File names are not read. Errors are kInvalidInput; out is only written on success. */
+Status burstInputFromManifest(const std::string& burstJson, const DngColorInfo& color, BurstInput* out);
+
+/** DngColorInfo from the JSON of dngColorInfoToJson. Every key is required: colorMatrix1, colorMatrix2, forwardMatrix1,
+ *  forwardMatrix2 (arrays of 9 numbers or null), calibrationIlluminant1, calibrationIlluminant2 (integers),
+ *  defaultCropOrigin ([x, y]), defaultCropSize ([w, h]), make, model, uniqueCameraModel (strings). kInvalidInput naming
+ *  the key; out is only written on success. */
+Status dngColorInfoFromJson(const std::string& json, DngColorInfo* out);
+/** The JSON object read by dngColorInfoFromJson; doubles are written so that they read back exactly. Empty only if
+ *  memory runs out. */
+std::string dngColorInfoToJson(const DngColorInfo& color);
 
 /** The merged Bayer image as a 16-bit uncompressed CFA DNG (spec 6.7): linear.pixels as stored (DN above black scaled to
  *  0..65535), BlackLevel 0, WhiteLevel 65535, CFA, colour tags, crop and make/model from burstMetadata, AsShotNeutral,

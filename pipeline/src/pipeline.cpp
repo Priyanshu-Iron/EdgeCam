@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <exception>
 #include <new>
 #include <optional>
@@ -23,6 +24,7 @@
 
 #include "align.h"
 #include "colour.h"
+#include "edgecam/params.h"
 #include "edgecam/pipeline.h"
 #include "finish.h"
 #include "hot_pixels.h"
@@ -113,11 +115,37 @@ void frameAboveBlack(const uint16_t* frame, const FrameMetadata& m, int w, int h
         }
 }
 
-// The burst.json "frames" index of selected frame n (its position when the burst did not come from a folder).
-int manifestIndexOf(const BurstInput& burst, int n) {
-    const int m = burst.frames[size_t(n)].manifestIndex;
-    return m >= 0 ? m : n;
+// The burst.json "frames" index of frame n (execute stamps every frame's position at entry when it has none).
+int manifestIndexOf(const BurstInput& burst, int n) { return burst.frames[size_t(n)].manifestIndex; }
+
+// |a - b| without overflow.
+uint64_t absDiff(int64_t a, int64_t b) { return a > b ? uint64_t(a) - uint64_t(b) : uint64_t(b) - uint64_t(a); }
+
+// The count entries of candidates (positions) nearest the shutter, ties to the earlier position, in ascending order.
+std::vector<int> nearestToShutter(const BurstInput& burst, std::vector<int> candidates, size_t count) {
+    const int64_t shutter = burst.shutterTimestampNs;
+    std::stable_sort(candidates.begin(), candidates.end(), [&](int a, int b) {
+        const uint64_t da = absDiff(burst.frames[size_t(a)].timestampNs, shutter);
+        const uint64_t db = absDiff(burst.frames[size_t(b)].timestampNs, shutter);
+        return da != db ? da < db : a < b;
+    });
+    if (candidates.size() > count) candidates.resize(count);
+    std::sort(candidates.begin(), candidates.end());
+    return candidates;
 }
+
+std::string formatG(double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%g", v);
+    return buf;
+}
+
+// Which frames runPipeline uses (M3 spec 6.3 steps 1, 2 and 4), decided by the checks before anything is allocated.
+struct Selection {
+    std::vector<int> base;        // positions in burst.frames of the base frames used, ascending
+    int longPos = -1;             // position of the long frame, -1 if none
+    std::vector<int> candidates;  // reference candidates: indices into base (so, after selection, into the kept frames)
+};
 
 struct Run {
     BurstInput& burst;
@@ -127,12 +155,12 @@ struct Run {
     ReportData& rep;
     PipelineOutput& out;
 
-    Status checks(int* usedOut);
+    Status checks(Selection* sel);
     Status execute();
 };
 
-// Spec 6.1 step 2, in its order; nothing is allocated before these pass.
-Status Run::checks(int* usedOut) {
+// Spec 6.1 step 2 (M2) and M3 6.3 step 1, in their order; nothing is allocated before these pass.
+Status Run::checks(Selection* sel) {
     const int available = int(burst.frames.size());
     if (available < 1) return invalid("no complete frames");
     if (params.maxFrames < 1) return invalid("maxFrames " + std::to_string(params.maxFrames) + " must be at least 1");
@@ -144,22 +172,66 @@ Status Run::checks(int* usedOut) {
         return invalid("pixel count " + std::to_string(burst.pixels.size()) + " is not " + std::to_string(available) +
                        " frames of " + std::to_string(w) + "x" + std::to_string(h));
 
-    const int used = std::min(params.maxFrames, available);
-    for (int n = 0; n < used; ++n) rep.framesUsed.push_back(manifestIndexOf(burst, n));
-    const FrameMetadata& first = burst.frames.front();
+    // Roles: base frames are merged; at most one long frame.
+    std::vector<int> bases, longs;
+    for (int n = 0; n < available; ++n) (burst.frames[size_t(n)].role == FrameRole::kLong ? longs : bases).push_back(n);
+    rep.framesAvailable = std::max(burst.framesAvailable, int(bases.size()));
+    if (longs.size() > 1)
+        return invalid("at most one long frame (frames " + std::to_string(manifestIndexOf(burst, longs[0])) + " and " +
+                       std::to_string(manifestIndexOf(burst, longs[1])) + " are long)");
+    if (bases.empty()) return invalid("no base frames (only a long frame)");
+    sel->longPos = longs.empty() ? -1 : longs.front();
+
+    // Base selection: the first maxFrames, or with a shutter time those nearest it.
+    const bool byShutter = burst.shutterTimestampNs != 0;
+    const size_t usedCount = std::min(size_t(params.maxFrames), bases.size());
+    if (byShutter) {
+        sel->base = nearestToShutter(burst, bases, usedCount);
+    } else {
+        sel->base.assign(bases.begin(), bases.begin() + std::ptrdiff_t(usedCount));
+    }
+    const int used = int(sel->base.size());
+    for (int n : sel->base) rep.framesUsed.push_back(manifestIndexOf(burst, n));
+
+    const FrameMetadata& first = burst.frames[size_t(sel->base.front())];
     rep.iso = first.iso;
     rep.exposureNs = first.exposureNs;
-    for (int n = 1; n < used; ++n) {
-        const FrameMetadata& m = burst.frames[size_t(n)];
+    for (int k = 1; k < used; ++k) {
+        const FrameMetadata& m = burst.frames[size_t(sel->base[size_t(k)])];
         if (!within1Percent(double(m.exposureNs), double(first.exposureNs)) || !within1Percent(double(m.iso), double(first.iso)))
-            return invalid("mixed exposures are not supported in M2 (frame " + std::to_string(n) + ": " +
-                           std::to_string(m.exposureNs) + " ns at ISO " + std::to_string(m.iso) + ", frame 0: " +
-                           std::to_string(first.exposureNs) + " ns at ISO " + std::to_string(first.iso) + ")");
+            return invalid("base frames have mixed exposures (frame " + std::to_string(m.manifestIndex) + ": " +
+                           std::to_string(m.exposureNs) + " ns at ISO " + std::to_string(m.iso) + ", frame " +
+                           std::to_string(first.manifestIndex) + ": " + std::to_string(first.exposureNs) + " ns at ISO " +
+                           std::to_string(first.iso) + ")");
     }
 
     const double strength = params.finish.shadingStrength;
     if (!std::isfinite(strength) || strength < 0)
         return invalid("shadingStrength " + std::to_string(strength) + " must be finite and >= 0");
+    if (Status s = validateModeParams(params); !s.ok()) return s;
+
+    if (sel->longPos >= 0) {
+        const FrameMetadata& l = burst.frames[size_t(sel->longPos)];
+        const double ratio = (double(l.exposureNs) * double(l.iso)) / (double(first.exposureNs) * double(first.iso));
+        if (!(ratio >= params.bracket.minRatio))   // also refuses NaN
+            return invalid("long frame ratio below " + formatG(params.bracket.minRatio) + " (nominal " + formatG(ratio) +
+                           ", frame " + std::to_string(l.manifestIndex) + ")");
+    }
+
+    // Reference candidates: the first 3 base frames used, or the 3 nearest the shutter.
+    std::vector<int> idx(static_cast<size_t>(used));
+    for (int k = 0; k < used; ++k) idx[size_t(k)] = k;
+    const size_t nCand = std::min<size_t>(3, size_t(used));
+    if (byShutter) {
+        // nearestToShutter works on burst positions; map back to indices into sel->base.
+        const std::vector<int> nearest = nearestToShutter(burst, sel->base, nCand);
+        for (int pos : nearest)
+            sel->candidates.push_back(int(std::find(sel->base.begin(), sel->base.end(), pos) - sel->base.begin()));
+        rep.referenceRule = "nearestShutter3";
+    } else {
+        sel->candidates.assign(idx.begin(), idx.begin() + std::ptrdiff_t(nCand));
+        rep.referenceRule = "first3";
+    }
 
     if (cal != nullptr) {
         rep.calibrated = true;
@@ -178,11 +250,13 @@ Status Run::checks(int* usedOut) {
             rep.warnings.push_back(wmsg);
         }
     } else {
-        // Deliberately stricter than "the reference frame" (spec 6.1 amendment): the reference is one of the first
-        // min(3, N) frames and is not known yet, so each of them must carry the HAL profile.
-        for (int n = 0; n < std::min(3, used); ++n)
-            if (!burst.frames[size_t(n)].halNoiseProfile)
-                return invalid("no calibration and no HAL noise profile (frame " + std::to_string(n) + ")");
+        // Deliberately stricter than "the reference frame" (spec 6.1 amendment): the reference is one of the
+        // candidates and is not known yet, so each of them must carry the HAL profile.
+        for (int k : sel->candidates) {
+            const FrameMetadata& m = burst.frames[size_t(sel->base[size_t(k)])];
+            if (!m.halNoiseProfile)
+                return invalid("no calibration and no HAL noise profile (frame " + std::to_string(m.manifestIndex) + ")");
+        }
     }
 
     const size_t estimate = estimatePeakBytes(w, h, used, params);
@@ -195,7 +269,6 @@ Status Run::checks(int* usedOut) {
                     std::to_string(params.memoryBudgetBytes) + " bytes; the budget fits at most " + std::to_string(fit) +
                     " frames"};
     }
-    *usedOut = used;
     return {};
 }
 
@@ -204,13 +277,24 @@ Status Run::execute() {
     rep.cameraId = burst.cameraId;
     rep.model = burst.model;
     rep.framesAvailable = std::max(burst.framesAvailable, int(burst.frames.size()));
-    int used = 0;
-    if (Status s = checks(&used); !s.ok()) return s;
+    // Report indices are manifest indices; a frame not from a folder is known by its position at entry.
+    for (size_t n = 0; n < burst.frames.size(); ++n)
+        if (burst.frames[n].manifestIndex < 0) burst.frames[n].manifestIndex = int(n);
+    Selection sel;
+    if (Status s = checks(&sel); !s.ok()) return s;
+    const int used = int(sel.base.size());
 
     const int w = burst.width, h = burst.height, gw = w / 2, gh = h / 2;
     const size_t frameSize = size_t(w) * size_t(h);
-    // Only the frames used take part; the others are freed now, before anything is tracked.
-    detail::keepFirstFrames(burst, used);
+    // Only the frames used take part; the others are freed now, before anything is tracked. The long frame goes into a
+    // buffer of its own, so the merge sees base frames only.
+    detail::LongFrame longFrame;
+    detail::selectFrames(burst, sel.base, sel.longPos, &longFrame);
+    if (sel.longPos >= 0) {
+        // Bracket fusion is not built yet (M3 Task 3): the long frame is released unused.
+        std::vector<uint16_t>().swap(longFrame.pixels);
+        rep.warnings.push_back("long frame ignored: bracketing not built");
+    }
     Tracked frames(budget);
     if (!frames.add(burst.pixels.size() * sizeof(uint16_t))) return overBudget("frames", burst.pixels.size() * 2, budget);
 
@@ -225,18 +309,22 @@ Status Run::execute() {
     }
     rep.timingsMs.hotPixels = msSince(t);
 
-    // Reference (6.3): grey (pyramid level 0) of the first min(3, N) frames. Their pyramids are kept for alignment.
+    // Reference (6.3; M3 D8): grey (pyramid level 0) of the candidates, the first 3 base frames or the 3 nearest the
+    // shutter. Their pyramids are kept for alignment.
     t = Clock::now();
-    const int candidates = used > 1 ? std::min(3, used) : 0;
-    std::vector<Pyramid> cached(static_cast<size_t>(candidates));
+    const std::vector<int> candidates = used > 1 ? sel.candidates : std::vector<int>{};
+    std::vector<Pyramid> cached(static_cast<size_t>(used));
+    std::vector<bool> isCandidate(static_cast<size_t>(used), false);
     std::vector<double> sharp;
-    for (int n = 0; n < candidates; ++n) {
+    for (int n : candidates) {
         if (Status s = buildPyramid(burst.pixels.data() + frameSize * size_t(n), w, h, budget, &cached[size_t(n)]); !s.ok())
             return s;
+        isCandidate[size_t(n)] = true;
         sharp.push_back(sharpness(cached[size_t(n)].levels[0]));
     }
-    const int ref = used > 1 ? chooseReference(sharp) : 0;
-    if (ref < 0) return {StatusCode::kInternal, "no reference frame"};
+    const int best = used > 1 ? chooseReference(sharp) : 0;
+    if (best < 0) return {StatusCode::kInternal, "no reference frame"};
+    const int ref = used > 1 ? candidates[size_t(best)] : 0;
     rep.referenceIndex = manifestIndexOf(burst, ref);
     const FrameMetadata& refMeta = burst.frames[size_t(ref)];
     rep.timingsMs.reference = msSince(t);
@@ -279,7 +367,7 @@ Status Run::execute() {
             } else {
                 Pyramid built;
                 const Pyramid* alt = &built;
-                if (n < candidates) {
+                if (isCandidate[size_t(n)]) {
                     alt = &cached[size_t(n)];
                 } else if (Status s = buildPyramid(burst.pixels.data() + frameSize * size_t(n), w, h, budget, &built); !s.ok()) {
                     return s;
@@ -290,7 +378,7 @@ Status Run::execute() {
                 if (Status s = alignFrame(refPyr, *alt, params.align, noise, refBlack, &fields[size_t(n)]); !s.ok()) return s;
                 const ResidualStats st = residualStats(fields[size_t(n)], refPyr.levels[0], noise, refBlack);
                 rep.alignment.push_back({manifestIndexOf(burst, n), st.median, st.p90, st.meanOffsetPx, st.maxOffsetPx});
-                if (n < candidates) cached[size_t(n)] = Pyramid{};
+                if (isCandidate[size_t(n)]) cached[size_t(n)] = Pyramid{};
             }
             // The merge needs only the offsets.
             std::vector<float>().swap(fields[size_t(n)].distance);
@@ -386,6 +474,32 @@ void keepFirstFrames(BurstInput& burst, int count) {
         std::vector<uint16_t> kept(burst.pixels.begin(), burst.pixels.begin() + std::ptrdiff_t(keep));
         burst.pixels.swap(kept);
     }
+}
+
+void selectFrames(BurstInput& burst, const std::vector<int>& positions, int longPosition, LongFrame* longOut) {
+    const size_t frameSize = size_t(burst.width) * size_t(burst.height);
+    if (longPosition >= 0 && longOut != nullptr) {
+        const auto begin = burst.pixels.begin() + std::ptrdiff_t(frameSize * size_t(longPosition));
+        longOut->meta = burst.frames[size_t(longPosition)];
+        longOut->pixels.assign(begin, begin + std::ptrdiff_t(frameSize));
+    }
+    bool prefix = true;
+    for (size_t k = 0; k < positions.size(); ++k) prefix = prefix && positions[k] == int(k);
+    if (prefix) {
+        keepFirstFrames(burst, int(positions.size()));
+        return;
+    }
+    std::vector<FrameMetadata> metas;
+    metas.reserve(positions.size());
+    std::vector<uint16_t> kept(frameSize * positions.size());
+    for (size_t k = 0; k < positions.size(); ++k) {
+        const size_t p = size_t(positions[k]);
+        metas.push_back(burst.frames[p]);
+        std::copy_n(burst.pixels.begin() + std::ptrdiff_t(frameSize * p), frameSize,
+                    kept.begin() + std::ptrdiff_t(frameSize * k));
+    }
+    burst.frames.swap(metas);
+    burst.pixels.swap(kept);   // the old buffer (every frame given) is freed when kept leaves scope
 }
 
 }  // namespace detail

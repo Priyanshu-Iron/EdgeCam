@@ -228,7 +228,7 @@ TEST(Pipeline, MixedExposure) {
     b.input.frames[3].exposureNs = b.input.frames[3].exposureNs * 102 / 100;
     const PipelineOutput out = runPipeline(std::move(b.input), &cal, ModeParams{});
     EXPECT_EQ(out.status.code, StatusCode::kInvalidInput);
-    EXPECT_NE(out.status.message.find("mixed exposures are not supported in M2"), std::string::npos) << out.status.message;
+    EXPECT_NE(out.status.message.find("base frames have mixed exposures (frame 3: "), std::string::npos) << out.status.message;
     EXPECT_FALSE(out.linear.has_value());
     EXPECT_FALSE(out.finished.has_value());
     const json r = reportOf(out);

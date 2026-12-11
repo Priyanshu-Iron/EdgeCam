@@ -22,6 +22,9 @@ add_executable(pipeline_tests
   tone_test.cpp
   pipeline_test.cpp
   cli_test.cpp
+  manifest_json_test.cpp
+  params_test.cpp
+  roles_test.cpp
   realdata_test.cpp
   synthetic.cpp
   halide_smoke_test.cpp

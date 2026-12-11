@@ -22,6 +22,7 @@ add_library(edgecam_pipeline STATIC
   src/calibration.cpp
   src/tiff.cpp
   src/io.cpp
+  src/params.cpp
   src/noise_model.cpp
   src/hot_pixels.cpp
   src/memory.cpp

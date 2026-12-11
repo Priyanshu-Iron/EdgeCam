@@ -29,6 +29,7 @@ json build(const ReportData& r) {
     j["framesUsed"] = r.framesUsed;
     j["framesMerged"] = r.framesMerged;
     j["referenceIndex"] = r.referenceIndex ? json(*r.referenceIndex) : json(nullptr);
+    j["referenceRule"] = r.referenceRule;
 
     if (r.calibrated) {
         j["calibration"] = {{"source", r.calSource}, {"createdAt", r.calCreatedAt}, {"schemaVersion", r.calSchemaVersion},

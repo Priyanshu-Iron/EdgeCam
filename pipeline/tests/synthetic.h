@@ -40,4 +40,20 @@ std::string writeSyntheticCalibration(const SyntheticSpec& spec, const std::stri
 /** A fresh empty directory under the system temp dir (removed first if present). */
 std::string makeTempDir(const std::string& name);
 
+/** The long frame of a bracket (M3): the scene at ratio times the base exposure. */
+struct LongFrameSpec {
+    double ratio = 4.0;
+    std::array<int, 2> shiftRaw{0, 0};       // long(x, y) = scene(x - sx, y - sy)
+    uint32_t seed = 99;                       // noise seed
+    std::optional<MovingRegion> moving;       // as MovingRegion, relative to shiftRaw
+};
+
+/** Renders the same clean scene as spec at exposure x ratio (clipped at white, noise a*s+b at the long signal),
+ *  appends it to burst.input as the last frame with role kLong, exposureNs x ratio, timestamp after the last frame.
+ *  writeSyntheticFolder writes it with "bracketRole": "long". */
+void appendLongFrame(SyntheticBurst& burst, const SyntheticSpec& spec, const LongFrameSpec& longSpec);
+
+/** The whole file as bytes; empty if it cannot be read. */
+std::string readFile(const std::string& path);
+
 }  // namespace edgecam::testing

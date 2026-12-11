@@ -1,5 +1,6 @@
 package com.edgecam.core.calibration
 
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
@@ -56,6 +57,28 @@ class CalibrationStoreTest {
         val dir = install(storeRoot)
         edit(dir) { it.replace("\"schemaVersion\": 1", "\"schemaVersion\": 2").replace("\"noise\"", "\"noiseX\"") }
         assertEquals(CalibrationLoad.UnsupportedSchema(2), store.load("0"))
+    }
+
+    private fun externalStore(name: String): File {
+        val path = System.getenv(name)
+        assumeTrue("$name not set", !path.isNullOrEmpty())
+        val dir = File(path!!)
+        assumeTrue("$name does not exist: $path", File(dir, "calibration.json").isFile)
+        return dir
+    }
+
+    // Cross-reader check (tools/tests/test_cross_readers.py): the Python-written schema 2 copy.
+    @Test
+    fun externalSchema2StoreIsUnsupported() {
+        val dir = externalStore("EDGECAM_SCHEMA2_STORE")
+        assertEquals(CalibrationLoad.UnsupportedSchema(2), store.validate(dir))
+    }
+
+    // Cross-reader check: the provisional store built by calibrate.py (or a copy with halRatio removed).
+    @Test
+    fun externalProvisionalStoreLoads() {
+        val dir = externalStore("EDGECAM_STORE")
+        assertIs<CalibrationLoad.Loaded>(store.validate(dir))
     }
 
     @Test

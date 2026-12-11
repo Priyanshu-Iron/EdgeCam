@@ -104,6 +104,8 @@ def _get(doc, path, probs, check, what):
     cur = doc
     for part in path.split("."):
         if not isinstance(cur, dict) or part not in cur:
+            if getattr(check, "nullable", False):
+                return True, None  # an absent nullable key reads as null
             probs.append(f"{path} is missing")
             return False, None
         cur = cur[part]
@@ -114,7 +116,10 @@ def _get(doc, path, probs, check, what):
 
 
 def _nullable(check):
-    return lambda v: v is None or check(v)
+    def fn(v):
+        return v is None or check(v)
+    fn.nullable = True
+    return fn
 
 
 def validate(camera_dir):
@@ -224,7 +229,7 @@ def _validate_noise(doc, probs):
                 probs.append(f"{p}.spatialCorrelationFactor must be a number")
             if not _num_array(e.get("noiseShape"), 8):
                 probs.append(f"{p}.noiseShape must be an array of 8 numbers")
-            if "halRatio" not in e or not (e["halRatio"] is None or _is_num(e["halRatio"])):
+            if not (e.get("halRatio") is None or _is_num(e["halRatio"])):
                 probs.append(f"{p}.halRatio must be a number or null")
     ok, dc = _get(doc, "noise.darkCurrent", probs, lambda v: isinstance(v, list), "a list")
     if ok:
@@ -260,10 +265,10 @@ def _validate_noise(doc, probs):
 
 def _validate_hotpixels(camera_dir, doc, probs):
     hp = doc["hotPixels"]
-    if hp["file"] is None:
+    if hp.get("file") is None:
         probs.append("hotPixels.file is null but hotPixels.status is measured")
         return
-    name = hp["file"]
+    name = hp.get("file")
     f = camera_dir / name
     if not f.is_file():
         probs.append(f"{name} is missing (hotPixels.status is measured)")
@@ -301,10 +306,10 @@ def _validate_hotpixels(camera_dir, doc, probs):
 
 def _validate_shading(camera_dir, doc, probs):
     sh = doc["shading"]
-    if sh["file"] is None:
+    if sh.get("file") is None:
         probs.append("shading.file is null but shading.status is measured")
         return
-    name = sh["file"]
+    name = sh.get("file")
     f = camera_dir / name
     if not f.is_file():
         probs.append(f"{name} is missing (shading.status is measured)")

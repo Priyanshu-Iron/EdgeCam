@@ -25,4 +25,10 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
     systemProperty("edgecam.testdata", rootProject.file("testdata").absolutePath)
+    // Cross-reader check: pass the stores through and make the task rerun when they change.
+    for (name in listOf("EDGECAM_SCHEMA2_STORE", "EDGECAM_STORE")) {
+        val v = providers.environmentVariable(name).orNull
+        if (v != null) environment(name, v)
+        inputs.property("env.$name", v ?: "")
+    }
 }

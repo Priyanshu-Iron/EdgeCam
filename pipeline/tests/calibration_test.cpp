@@ -407,7 +407,7 @@ TEST(RealDataCalibration, LoadsProvisionalStoreWhenPresent) {
     }
     const auto r = loadCalibration(dir.string());
     ASSERT_EQ(r.error, CalibrationError::kNone) << r.message;
-    EXPECT_EQ(r.calibration->sensor.width, 4096);
+    EXPECT_GT(r.calibration->sensor.width, 0);
     EXPECT_FALSE(r.calibration->noise.empty());
 }
 

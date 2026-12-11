@@ -170,3 +170,25 @@ def test_measured_with_null_file_is_a_problem_not_a_crash(store, key, needle):
     problems_for(store, needle)
     with pytest.raises(calib_store.StoreError):
         calib_store.read_store(store)
+
+
+def test_absent_nullable_keys_read_as_null(store):
+    def strip(d):
+        del d["hotPixels"]["reason"]
+        del d["shading"]["reason"]
+        del d["halHotPixelCorrection"]["reason"]
+        del d["shading"]["iso"]
+        del d["shading"]["rawShadingApplied"]
+        del d["shading"]["rawCornerToCentre"]
+        del d["shading"]["halMapCornerToCentre"]
+        for e in d["noise"]["isos"]:
+            del e["halRatio"]
+    edit_json(store, strip)
+    assert calib_store.validate(store) == []
+
+
+def test_absent_required_key_still_rejected(store):
+    edit_json(store, lambda d: d["noise"]["isos"][0].pop("a"))
+    assert calib_store.validate(store) != []
+    edit_json(store, lambda d: d["hotPixels"].pop("count"))
+    assert any("hotPixels.count is missing" in p for p in calib_store.validate(store))

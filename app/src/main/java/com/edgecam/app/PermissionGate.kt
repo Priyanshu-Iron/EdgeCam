@@ -12,7 +12,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,32 +30,46 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 
-/** Shows [content] once the CAMERA permission is granted; otherwise explains why it is needed. */
+/**
+ * Shows [content] once the CAMERA permission is granted; otherwise explains why it is needed. POST_NOTIFICATIONS is
+ * asked for in the same request (the processing service's progress notification) but is optional: the camera and the
+ * processing queue work without it, the notification is just not shown.
+ */
 @Composable
 fun PermissionGate(content: @Composable () -> Unit) {
     val context = LocalContext.current
-    var granted by remember { mutableStateOf(hasCameraPermission(context)) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
+    var granted by remember { mutableStateOf(hasPermission(context, Manifest.permission.CAMERA)) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        granted = result[Manifest.permission.CAMERA] ?: hasPermission(context, Manifest.permission.CAMERA)
+    }
 
-    LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
+    LaunchedEffect(Unit) {
+        val missing = listOf(Manifest.permission.CAMERA, Manifest.permission.POST_NOTIFICATIONS)
+            .filterNot { hasPermission(context, it) }
+        if (missing.isNotEmpty()) launcher.launch(missing.toTypedArray())
+    }
     // The permission can be changed in system settings while the app is in the background.
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { granted = hasCameraPermission(context) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { granted = hasPermission(context, Manifest.permission.CAMERA) }
 
     if (granted) {
         content()
     } else {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-        ) {
-            Text("EdgeCam needs the camera permission to read camera capabilities and capture frames.")
-            Button(onClick = { openAppSettings(context) }) { Text("Open app settings") }
+        MaterialTheme {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                ) {
+                    Text("EdgeCam needs the camera permission to read camera capabilities and capture frames.")
+                    Button(onClick = { openAppSettings(context) }) { Text("Open app settings") }
+                }
+            }
         }
     }
 }
 
-private fun hasCameraPermission(context: Context): Boolean =
-    context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+private fun hasPermission(context: Context, permission: String): Boolean =
+    context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
 private fun openAppSettings(context: Context) {
     context.startActivity(

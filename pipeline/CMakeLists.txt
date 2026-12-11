@@ -22,8 +22,11 @@ add_library(edgecam_pipeline STATIC
   src/calibration.cpp
   src/tiff.cpp
   src/io.cpp
+  src/noise_model.cpp
+  src/hot_pixels.cpp
 )
 target_include_directories(edgecam_pipeline PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_include_directories(edgecam_pipeline PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(edgecam_pipeline PRIVATE nlohmann_json::nlohmann_json)
 edgecam_warnings(edgecam_pipeline)
 

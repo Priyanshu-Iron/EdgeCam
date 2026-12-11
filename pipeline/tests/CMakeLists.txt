@@ -9,6 +9,8 @@ add_executable(pipeline_tests
   calibration_test.cpp
   tiff_test.cpp
   io_test.cpp
+  noise_model_test.cpp
+  hot_pixels_test.cpp
   synthetic.cpp
   halide_smoke_test.cpp
 )
@@ -18,6 +20,8 @@ target_link_libraries(pipeline_tests PRIVATE
   nlohmann_json::nlohmann_json
   GTest::gtest_main
 )
+# Internal headers (noise_model.h, hot_pixels.h) live in src/.
+target_include_directories(pipeline_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 # Compile-time default; tests read it through testdataDir() (tests/testdata.h),
 # which prefers the EDGECAM_TESTDATA environment variable at run time.
 target_compile_definitions(pipeline_tests PRIVATE EDGECAM_TESTDATA="${EDGECAM_TESTDATA_DIR}")

@@ -22,7 +22,7 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 class DarkLadderStep(
     private val env: ProbeEnvironment,
-    run: CalibrationRunStore,
+    private val run: CalibrationRunStore,
     private val isoOverride: List<Int>? = null,
     private val burstStore: BurstStore = BurstStore(run.burstsDir),
     private val darkCheck: Boolean = true,
@@ -58,6 +58,6 @@ class DarkLadderStep(
                 ),
             )
         }
-        return runDarkSets(env, cameraId, facts, plan(facts), burstStore, darkCheck, awaitSetup, extra)
+        return runDarkSets(env, run, name, cameraId, facts, plan(facts), burstStore, darkCheck, awaitSetup, extra)
     }
 }

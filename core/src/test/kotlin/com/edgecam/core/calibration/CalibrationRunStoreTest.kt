@@ -2,7 +2,15 @@ package com.edgecam.core.calibration
 
 import com.edgecam.core.TestResult
 import com.edgecam.core.Verdict
+import com.edgecam.core.probe.ProbeFailure
+import com.edgecam.core.probe.ProbeRunner
+import com.edgecam.core.probe.ProbeTest
 import java.time.LocalDateTime
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
@@ -15,7 +23,8 @@ import org.junit.rules.TemporaryFolder
 class CalibrationRunStoreTest {
     @get:Rule val tmp = TemporaryFolder()
     private val t0 = LocalDateTime.of(2026, 12, 11, 10, 0, 0)
-    private val r = TestResult(Verdict.WORKS)
+    // A finished step always carries its sets (possibly none); a result without them is incomplete (I1).
+    private val r = TestResult(Verdict.WORKS, evidence = CalibrationRunJson.setsEvidence(emptyList()))
 
     private fun create(root: java.io.File, at: LocalDateTime = t0, camera: String = "0") =
         CalibrationRunStore.create(root, at, camera, "1.0", "moto", "fp")
@@ -102,5 +111,103 @@ class CalibrationRunStoreTest {
         json.writeText(json.readText().lines().filterNot { it.contains("\"session\"") }.joinToString("\n"))
         assertNull(CalibrationRunStore.open(old.runDir).manifest().session)
         assertNull(CalibrationRunStore.latestUnfinished(root, "0", sessions))
+    }
+
+    // ---- I1: sets captured before a camera error, a timeout or an exception are kept, and Continue retries the step
+
+    private fun rec(iso: Int, folder: String) = CalibrationSetRecord(
+        SetKind.LADDER, iso, 1_000_000_000, ExposureRoute.VENDOR_E, folder = folder, framesRequested = 6, framesSaved = 6,
+        status = SetStatus.OK,
+    )
+    private val two = listOf(rec(1600, "b1"), rec(6400, "b2"))
+
+    @Test fun failureAfterProgressKeepsTheSetsAndStaysResumable() {
+        val root = tmp.newFolder()
+        val s = createIn(root, t0, "dark")
+        s.saveTest("0", "darkNoise", TestResult(Verdict.WORKS, evidence = CalibrationRunJson.setsEvidence(emptyList())))
+        s.saveProgress("0", "darkLadder", CalibrationRunJson.setsEvidence(two))
+        assertEquals(setOf("darkNoise"), s.savedTests("0"))
+        s.saveTest("0", "darkLadder", TestResult(Verdict.DOES_NOT_WORK, reason = "camera error", evidence = JsonObject(mapOf("errorCode" to JsonPrimitive(3)))))
+        val saved = s.manifest().steps.getValue("darkLadder")
+        assertEquals(Verdict.DOES_NOT_WORK, saved.verdict)
+        assertEquals(two, CalibrationRunJson.sets(saved))
+        assertEquals(JsonPrimitive(3), saved.evidence["errorCode"])
+        assertEquals(JsonPrimitive(true), saved.evidence["incomplete"])
+        assertEquals(setOf("darkNoise"), s.savedTests("0"))
+        assertEquals(two, s.incompleteSets("darkLadder"))
+        assertEquals(s.runDir, CalibrationRunStore.latestUnfinished(root, "0", sessions)!!.runDir)
+    }
+
+    @Test fun completeResultFinishesTheStep() {
+        val root = tmp.newFolder()
+        val s = createIn(root, t0, "flat")
+        s.saveProgress("0", "flatField", CalibrationRunJson.setsEvidence(two))
+        s.saveTest("0", "flatField", TestResult(Verdict.WORKS, evidence = CalibrationRunJson.setsEvidence(two)))
+        assertEquals(setOf("flatField"), s.savedTests("0"))
+        assertEquals(emptyList<CalibrationSetRecord>(), s.incompleteSets("flatField"))
+        assertNull(CalibrationRunStore.latestUnfinished(root, "0", sessions))
+    }
+
+    @Test fun resultWithoutSetsIsIncompleteEvenWithoutProgress() {
+        val s = createIn(tmp.newFolder(), t0, "flat")
+        s.saveTest("0", "flatField", TestResult(Verdict.INCONCLUSIVE, reason = "IllegalStateException: no RAW size"))
+        val saved = s.manifest().steps.getValue("flatField")
+        assertEquals(emptyList<CalibrationSetRecord>(), CalibrationRunJson.sets(saved))
+        assertEquals(JsonPrimitive(true), saved.evidence["incomplete"])
+        assertEquals(emptySet<String>(), s.savedTests("0"))
+    }
+
+    private fun stepThatFails(name: String, saved: CalibrationRunStore, failure: suspend () -> Nothing, ran: MutableList<String>) = object : ProbeTest {
+        override val name = name
+        override val timeoutMs = 1_000L
+        override suspend fun run(cameraId: String, awaitSetup: suspend (String) -> Unit): TestResult {
+            ran += name
+            saved.saveProgress(cameraId, name, CalibrationRunJson.setsEvidence(two.take(1)))
+            saved.saveProgress(cameraId, name, CalibrationRunJson.setsEvidence(two))
+            failure()
+        }
+    }
+
+    @Test fun runnerCameraErrorKeepsSetsAndContinueRetries() = runTest {
+        val root = tmp.newFolder()
+        val s = createIn(root, t0, "dark")
+        val ran = mutableListOf<String>()
+        val failing = stepThatFails("darkLadder", s, { throw ProbeFailure(4, "camera device error") }, ran)
+        ProbeRunner(listOf(failing), s, MutableStateFlow(false)) { testScheduler.currentTime }.runAll("0", resume = true)
+        val saved = s.manifest().steps.getValue("darkLadder")
+        assertEquals(Verdict.DOES_NOT_WORK, saved.verdict)
+        assertEquals(two, CalibrationRunJson.sets(saved))
+        assertEquals(JsonPrimitive(4), saved.evidence["errorCode"])
+        ProbeRunner(listOf(failing), s, MutableStateFlow(false)) { testScheduler.currentTime }.runAll("0", resume = true)
+        assertEquals(listOf("darkLadder", "darkLadder"), ran)
+    }
+
+    @Test fun runnerTimeoutKeepsSets() = runTest {
+        val s = createIn(tmp.newFolder(), t0, "dark")
+        val hangs = stepThatFails("darkLadder", s, { awaitCancellation() }, mutableListOf())
+        ProbeRunner(listOf(hangs), s, MutableStateFlow(false)) { testScheduler.currentTime }.runAll("0", resume = true)
+        val saved = s.manifest().steps.getValue("darkLadder")
+        assertEquals("timeout", saved.reason)
+        assertEquals(two, CalibrationRunJson.sets(saved))
+        assertEquals(JsonPrimitive(true), saved.evidence["incomplete"])
+        assertEquals(emptySet<String>(), s.savedTests("0"))
+    }
+
+    // ---- I6: a run folder that cannot be created is an error, never an endless loop
+
+    @Test(timeout = 10_000) fun unwritableRootThrows() {
+        val root = tmp.newFolder("ro")
+        assertTrue(root.setWritable(false))
+        try {
+            val e = assertThrows(java.io.IOException::class.java) { create(root) }
+            assertTrue(e.message, e.message!!.contains("Cannot create run folder"))
+        } finally {
+            root.setWritable(true)
+        }
+    }
+
+    @Test(timeout = 10_000) fun runsRootThatIsAFileThrows() {
+        val file = tmp.newFile("runs")
+        assertThrows(java.io.IOException::class.java) { create(file) }
     }
 }

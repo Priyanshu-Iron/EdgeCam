@@ -10,6 +10,7 @@ import com.edgecam.core.InsufficientSpaceException
 import com.edgecam.core.ProbeTestNames
 import com.edgecam.core.TestResult
 import com.edgecam.core.Verdict
+import com.edgecam.core.calibration.CalibrationRunJson
 import com.edgecam.core.calibration.CalibrationRunStore
 import com.edgecam.core.calibration.CalibrationSetRecord
 import com.edgecam.core.probe.ProbeTest
@@ -70,16 +71,26 @@ internal class StepFacts(
         return TestResult(verdict, reason = reason, evidence = evidence(records, extra))
     }
 
-    /** does_not_work with the bytes needed, before (or instead of) capturing. */
-    fun refusal(e: InsufficientSpaceException, records: List<CalibrationSetRecord>): TestResult =
-        TestResult(
-            Verdict.DOES_NOT_WORK,
-            reason = e.message,
-            evidence = evidence(
-                records,
-                mapOf("neededBytes" to JsonPrimitive(e.neededBytes), "availableBytes" to JsonPrimitive(e.availableBytes)),
-            ),
-        )
+    /**
+     * does_not_work with the bytes needed, before (or instead of) capturing; [records] are the sets kept so far. Marked
+     * incomplete: once space is freed, Continue retries the step.
+     */
+    fun refusal(
+        e: InsufficientSpaceException,
+        records: List<CalibrationSetRecord>,
+        extra: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
+    ): TestResult = interrupted(
+        Verdict.DOES_NOT_WORK, e.message, records,
+        extra + mapOf("neededBytes" to JsonPrimitive(e.neededBytes), "availableBytes" to JsonPrimitive(e.availableBytes)),
+    )
+
+    /** A step that stopped before its last set: [records] kept, marked incomplete so Continue retries it. */
+    fun interrupted(
+        verdict: Verdict,
+        reason: String?,
+        records: List<CalibrationSetRecord>,
+        extra: Map<String, kotlinx.serialization.json.JsonElement> = emptyMap(),
+    ): TestResult = TestResult(verdict, reason = reason, evidence = CalibrationRunJson.markIncomplete(evidence(records, extra)))
 }
 
 internal fun stepFacts(env: ProbeEnvironment, cameraId: String): StepFacts {

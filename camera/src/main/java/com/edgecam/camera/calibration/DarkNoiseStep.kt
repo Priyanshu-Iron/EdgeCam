@@ -24,7 +24,7 @@ import kotlinx.serialization.json.JsonPrimitive
  */
 class DarkNoiseStep(
     private val env: ProbeEnvironment,
-    run: CalibrationRunStore,
+    private val run: CalibrationRunStore,
     private val isoOverride: List<Int>? = null,
     private val burstStore: BurstStore = BurstStore(run.burstsDir),
     private val darkCheck: Boolean = true,
@@ -42,7 +42,7 @@ class DarkNoiseStep(
 
     override suspend fun run(cameraId: String, awaitSetup: suspend (String) -> Unit): TestResult {
         val facts = stepFacts(env, cameraId)
-        return runDarkSets(env, cameraId, facts, plan(facts), burstStore, darkCheck, awaitSetup)
+        return runDarkSets(env, run, name, cameraId, facts, plan(facts), burstStore, darkCheck, awaitSetup)
     }
 }
 
@@ -69,11 +69,15 @@ internal fun tagEvidence(recorder: TagRecorder): Map<String, JsonElement> =
     }
 
 /**
- * The dark flows (spec 5.1, 5.2): free space for every set before anything else, the setup prompt, the dark check at
- * the highest planned ISO, then every set in order. Not dark after the re-prompt: inconclusive, nothing captured.
+ * The dark flows (spec 5.1, 5.2): free space for every set still to capture before anything else, the setup prompt,
+ * the dark check at the highest planned ISO, then every set in order through [runPlannedSets] (progress saved to [run]
+ * after each set; a retry of an incomplete step reuses its usable sets). Not dark after the re-prompt: inconclusive,
+ * nothing captured (incomplete when an earlier attempt's sets are kept).
  */
 internal suspend fun runDarkSets(
     env: ProbeEnvironment,
+    run: CalibrationRunStore,
+    stepName: String,
     cameraId: String,
     facts: StepFacts,
     sets: List<PlannedSet>,
@@ -82,26 +86,31 @@ internal suspend fun runDarkSets(
     awaitSetup: suspend (String) -> Unit,
     extra: Map<String, JsonElement> = emptyMap(),
 ): TestResult {
-    val records = mutableListOf<CalibrationSetRecord>()
+    val reused = reusableSets(sets, run.incompleteSets(stepName))
+    val todo = sets.filterIndexed { i, _ -> i !in reused }
+    val kept = reused.toSortedMap().values.toList()
     try {
-        burstStore.requireSpace(sets.sumOf { it.frames }, facts.bytesPerFrame)
+        burstStore.requireSpace(todo.sumOf { it.frames }, facts.bytesPerFrame)
     } catch (e: InsufficientSpaceException) {
-        return facts.refusal(e, records)
+        return facts.refusal(e, kept, extra)
     }
-    awaitSetup(DARK_INSTRUCTION)
     val evidence = LinkedHashMap(extra)
-    if (darkCheck && sets.isNotEmpty()) {
-        val (dn, dark) = darkCheck(env, cameraId, sets.maxOf { it.iso }, awaitSetup)
-        evidence["darkSignalDn"] = JsonPrimitive(dn)
-        if (!dark) return TestResult(Verdict.INCONCLUSIVE, reason = REASON_NOT_DARK, evidence = facts.evidence(records, evidence))
+    if (todo.isNotEmpty()) {
+        awaitSetup(DARK_INSTRUCTION)
+        if (darkCheck) {
+            val (dn, dark) = darkCheck(env, cameraId, todo.maxOf { it.iso }, awaitSetup)
+            evidence["darkSignalDn"] = JsonPrimitive(dn)
+            if (!dark) {
+                return if (kept.isEmpty()) {
+                    TestResult(Verdict.INCONCLUSIVE, reason = REASON_NOT_DARK, evidence = facts.evidence(kept, evidence))
+                } else {
+                    facts.interrupted(Verdict.INCONCLUSIVE, REASON_NOT_DARK, kept, evidence)
+                }
+            }
+        }
     }
     val recorder = TagRecorder()
-    try {
-        for (set in sets) {
-            records += captureSet(env, cameraId, set, checkNotNull(set.exposureNs), facts.standardMaxNs, recorder = recorder)
-        }
-    } catch (e: InsufficientSpaceException) {
-        return facts.refusal(e, records)
+    return runPlannedSets(facts, sets, reused, extra = { evidence + tagEvidence(recorder) }, progress = { run.saveProgress(cameraId, stepName, it) }) { set ->
+        captureSet(env, cameraId, set, checkNotNull(set.exposureNs), facts.standardMaxNs, recorder = recorder)
     }
-    return facts.result(records, evidence + tagEvidence(recorder))
 }

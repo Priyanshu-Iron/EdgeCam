@@ -153,6 +153,31 @@ internal fun stepEvidence(
     return JsonObject(fields)
 }
 
+internal const val REASON_NOT_METERED = "centre level not re-metered: no capture result"
+
+/**
+ * Spec 5.3 re-meter of the first saved frame. A frame is saved only with its capture result, so this meters the first
+ * frame offered with one; [fraction] stays null when none had a result.
+ */
+internal class FirstSavedFrameLevel {
+    var fraction: Double? = null
+        private set
+
+    fun offer(hasResult: Boolean, measure: () -> Double) {
+        if (fraction == null && hasResult) fraction = measure()
+    }
+}
+
+/**
+ * The measured level to record and a note: with [meterFirstFrame] the metered level, or null with
+ * [REASON_NOT_METERED] (never the prediction); otherwise [given].
+ */
+internal fun measuredFor(meterFirstFrame: Boolean, metered: Double?, given: Double?): Pair<Double?, String?> = when {
+    !meterFirstFrame -> given to null
+    metered != null -> metered to null
+    else -> null to REASON_NOT_METERED
+}
+
 /** Signal above black as a fraction of the range white - black. */
 internal fun fractionOfRange(signalDn: Double, blackDn: Double, whiteLevel: Int): Double = signalDn / (whiteLevel - blackDn)
 
@@ -160,7 +185,8 @@ internal fun fractionOfRange(signalDn: Double, blackDn: Double, whiteLevel: Int)
  * Captures one planned set with persist = true; returns its record. Retries once when fewer than MIN_FRAMES_KEPT frames
  * have DNGs (the first attempt's folder is deleted). A CameraFailure propagates. The route is derived from [exposureNs]
  * ([PlannedSet.route] is a placeholder for metered flats). [measuredFraction] is recorded as given unless
- * [meterFirstFrame], when the first saved frame's centre patch replaces it (spec 5.3: re-meter the first saved frame).
+ * [meterFirstFrame], when the first saved frame's centre patch is recorded instead (spec 5.3: re-meter the first saved
+ * frame), or null with [REASON_NOT_METERED] when no frame had a capture result.
  * Vendor tags rejected by the camera make the set failed. [recorder] collects tag acceptance for the step's evidence.
  */
 internal suspend fun captureSet(
@@ -180,26 +206,27 @@ internal suspend fun captureSet(
 
     suspend fun attempt(): Triple<java.io.File?, Int, Double?> {
         val settings = setCaptureSettings(cameraId, format, set, exposureNs, standardMaxNs, recorder)
-        var firstFraction: Double? = null
+        val level = FirstSavedFrameLevel()
         val onFrame: ((Int, com.edgecam.core.stats.RawFrame, android.hardware.camera2.TotalCaptureResult?) -> Unit)? =
             if (!meterFirstFrame) {
                 null
             } else {
-                { index, frame, result ->
-                    if (index == 0 && result != null) {
+                { _, frame, result ->
+                    level.offer(result != null) {
+                        val r = checkNotNull(result)
                         val (x, y) = RawStats.centreOrigin(frame.width, frame.height, PATCH_PIXELS)
                         val planes = RawStats.patchPlanes(frame, x, y, PATCH_PIXELS, PATCH_PIXELS)
-                        val blacks = meter.blackLevels(characteristics, result)
-                        val white = result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
+                        val blacks = meter.blackLevels(characteristics, r)
+                        val white = r.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
                             ?: checkNotNull(characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)) { "no white level" }
                         val signal = planes.indices.sumOf { RawStats.mean(planes[it]) - blacks[it] } / planes.size
-                        firstFraction = fractionOfRange(signal, blacks.average(), white)
+                        fractionOfRange(signal, blacks.average(), white)
                     }
                 }
             }
         val burst = env.capturer.capture(settings, onFrame = onFrame)
         val saved = burst.manifest.frames.count { it.file != null }
-        return Triple(burst.folder, saved, firstFraction)
+        return Triple(burst.folder, saved, level.fraction)
     }
 
     var (folder, saved, fraction) = attempt()
@@ -223,10 +250,12 @@ internal suspend fun captureSet(
         status = SetStatus.FAILED
         reason = "vendor tags rejected: ${recorder.rejected.joinToString()}"
     }
+    val (measured, note) = measuredFor(meterFirstFrame, fraction, measuredFraction)
+    if (note != null && saved > 0) reason = listOfNotNull(reason, note).joinToString("; ")
     val record = CalibrationSetRecord(
         kind = set.kind, iso = set.iso, exposureNs = exposureNs, route = route,
         targetFraction = set.targetFraction,
-        measuredFraction = if (meterFirstFrame) fraction ?: measuredFraction else measuredFraction,
+        measuredFraction = measured,
         hotPixelMode = set.hotPixelMode, folder = folder?.name, framesRequested = set.frames, framesSaved = saved,
         status = status, reason = reason,
     )

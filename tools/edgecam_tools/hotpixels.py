@@ -1,0 +1,84 @@
+"""Hot pixel detection and fit (spec 6.7) and the HAL hot pixel verdict."""
+from dataclasses import dataclass
+
+import numpy as np
+
+from .calib_store import HOT_PIXEL_DTYPE
+
+SIGMA_FLOOR = 0.5
+
+
+@dataclass
+class DarkSet:
+    iso: int
+    exposure_ns: int
+    frames: np.ndarray  # (n, H, W) uint16 full Bayer
+    blacks: np.ndarray  # (n, 4) CFA position order
+
+
+def _plane_view(a, p):
+    return a[..., p // 2::2, p % 2::2]
+
+
+def excess_map(ds: DarkSet):
+    """Excess of each pixel's temporal median (black removed) over its plane's median, and robust sigma per plane."""
+    frames = np.asarray(ds.frames)
+    blacks = np.asarray(ds.blacks, dtype=np.float32)
+    n, h, w = frames.shape
+    excess = np.zeros((h, w), dtype=np.float32)
+    sigma = np.zeros(4, dtype=np.float64)
+    for p in range(4):
+        plane = _plane_view(frames, p).astype(np.float32) - blacks[:, p][:, None, None]
+        med = np.median(plane, axis=0)
+        centre = np.median(med)
+        sigma[p] = max(1.4826 * np.median(np.abs(med - centre)), SIGMA_FLOOR)
+        excess[p // 2::2, p % 2::2] = med - centre
+    return excess, sigma
+
+
+def _candidates(ds: DarkSet, sigma: float):
+    excess, sig = excess_map(ds)
+    thr = np.zeros_like(excess)
+    for p in range(4):
+        thr[p // 2::2, p % 2::2] = sigma * sig[p]
+    return excess, excess > thr
+
+
+def hot_count(ds: DarkSet, sigma: float = 8.0) -> int:
+    return int(_candidates(ds, sigma)[1].sum())
+
+
+def detect_and_fit(sets, sigma: float = 8.0) -> np.ndarray:
+    if not sets:
+        return np.zeros(0, dtype=HOT_PIXEL_DTYPE)
+    excesses, mask = [], None
+    for ds in sets:
+        e, c = _candidates(ds, sigma)
+        excesses.append(e)
+        mask = c if mask is None else (mask | c)
+    ys, xs = np.nonzero(mask)  # row-major: sorted by (y, x)
+    t = np.array([ds.exposure_ns / 1e9 for ds in sets])
+    scale = np.array([100.0 / ds.iso for ds in sets])
+    y100 = np.stack([e[ys, xs] for e in excesses], axis=1) * scale[None, :]  # (k, sets)
+    out = np.zeros(len(ys), dtype=HOT_PIXEL_DTYPE)
+    out["x"], out["y"] = xs, ys
+    if len(ys):
+        if np.ptp(t) > 0:
+            design = np.stack([np.ones_like(t), t], axis=1)
+            coef, *_ = np.linalg.lstsq(design, y100.T, rcond=None)
+            offset, rate = coef[0], coef[1]
+        else:
+            offset, rate = y100.mean(axis=1), np.zeros(len(ys))
+        out["offsetDn100"] = np.maximum(offset, 0)
+        out["rateDnPerS100"] = np.maximum(rate, 0)
+    return out
+
+
+def hal_hot_pixel_verdict(off_count: int, on_count: int, dark_signal_dn: float):
+    if dark_signal_dn > 19:
+        return "inconclusive", "dark frames are not dark"
+    if off_count >= 20 and off_count >= 2 * on_count:
+        return "works", None
+    if off_count >= 20 and on_count >= 20 and abs(off_count - on_count) <= 0.2 * max(off_count, on_count):
+        return "does_not_work", None
+    return "inconclusive", "counts do not separate"

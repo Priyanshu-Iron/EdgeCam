@@ -69,3 +69,12 @@ def test_has_gain_map_finds_id_among_several(tmp_path):
 def test_load_manifest(tmp_path):
     (tmp_path / "burst.json").write_text(json.dumps({"width": 4}))
     assert burst.load_manifest(tmp_path) == {"width": 4}
+
+
+def test_orientation_9_reads_without_tifffile_warning(tmp_path, caplog):
+    arr = np.zeros((4, 4), dtype=np.uint16)
+    tifffile.imwrite(tmp_path / "o.dng", arr, photometric="minisblack", extratags=[(274, 3, 1, 9, True)])
+    with caplog.at_level("DEBUG"):
+        burst.read_dng(tmp_path / "o.dng")
+        burst.has_gain_map(tmp_path / "o.dng")
+    assert [r for r in caplog.records if r.name.startswith("tifffile")] == []

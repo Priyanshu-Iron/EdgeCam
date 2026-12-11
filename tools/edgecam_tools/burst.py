@@ -1,4 +1,6 @@
+import contextlib
 import json
+import logging
 import struct
 from pathlib import Path
 
@@ -28,9 +30,21 @@ def _sub_pages(page):
             yield from _sub_pages(sub)
 
 
+@contextlib.contextmanager
+def _quiet_tifffile():
+    """Real phone DNGs carry Orientation=9, which tifffile logs a warning for on every tag read."""
+    logger = logging.getLogger("tifffile")
+    previous = logger.level
+    logger.setLevel(logging.ERROR)
+    try:
+        yield
+    finally:
+        logger.setLevel(previous)
+
+
 def read_dng(path: Path) -> np.ndarray:
     """uint16 (height, width): the IFD or SubIFD with CFA photometric, else the largest."""
-    with tifffile.TiffFile(str(path)) as tif:
+    with _quiet_tifffile(), tifffile.TiffFile(str(path)) as tif:
         pages = list(_pages(tif))
         cfa = [p for p in pages if int(p.photometric) == CFA_PHOTOMETRIC]
         chosen = cfa[0] if cfa else max(pages, key=lambda p: int(np.prod(p.shape)))
@@ -48,7 +62,7 @@ def _opcode_ids(data: bytes):
 
 def has_gain_map(path: Path) -> bool:
     """True if OpcodeList2 (tag 51009) contains opcode ID 9 (GainMap)."""
-    with tifffile.TiffFile(str(path)) as tif:
+    with _quiet_tifffile(), tifffile.TiffFile(str(path)) as tif:
         for page in _pages(tif):
             tag = page.tags.get(OPCODE_LIST_2)
             if tag is None:

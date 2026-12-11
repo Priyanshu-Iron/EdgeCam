@@ -40,6 +40,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  * targets the RAW reader only and is tagged with [LongTag]. Requests carry exactly [ZslRequests]' controls (never
  * LENS_OPTICAL_STABILIZATION_MODE), plus the AF region after [focusAt].
  *
+ * Every repeating request is built and submitted on the camera thread from [currentPlan] read at that moment
+ * ([RepeatingUpdater]), so concurrent plan changes and focus taps always end on the newest plan.
+ *
  * [Listener] calls run on the camera thread; an image is closed when [Listener.onImage] returns.
  * [close] is safe at any time and more than once.
  */
@@ -49,11 +52,14 @@ internal class ZslSession(
     private val characteristics: CameraCharacteristics,
     private val rawSize: Size,
     private val boostSupported: Boolean,
+    private val currentPlan: () -> HdrPlan,
     private val listener: Listener,
 ) : Closeable {
     interface Listener {
         fun onImage(image: Image)
-        fun onResult(result: TotalCaptureResult, longId: Long?)
+        fun onResult(result: TotalCaptureResult, timestampNs: Long, longId: Long?)
+
+        /** The image of this capture must not be kept (capture failed, buffer lost, or a result without its timestamp). */
         fun onFailed(timestampNs: Long)
         fun onFatal(failure: CameraFailure)
     }
@@ -73,41 +79,57 @@ internal class ZslSession(
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private var preview: Surface? = null
-    private var plan: HdrPlan? = null
-    private var afRegion: MeteringRectangle? = null
 
-    /** Camera thread only: frame number -> sensor timestamp, for failures (which carry only the frame number). */
-    private val startedAt = object : LinkedHashMap<Long, Long>() {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Long>?) = size > STARTED_KEPT
-    }
+    /** Camera thread only: frame numbers to timestamps, for failures and results without SENSOR_TIMESTAMP. */
+    private val stamps = CaptureTimestamps(STARTED_KEPT)
+
+    private val updater = RepeatingUpdater<MeteringRectangle>(
+        plan = currentPlan,
+        post = { task -> handler.post { guarded("repeating request") { task() } } },
+        submit = ::submit,
+    )
 
     /** Test hook: the names of the keys this session set on every request it built, in build order. */
     internal val requestKeys = CopyOnWriteArrayList<Set<String>>()
 
     private val callback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureStarted(s: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
-            startedAt[frameNumber] = timestamp
+            stamps.started(frameNumber, timestamp)?.let { ts -> guarded("late failure") { listener.onFailed(ts) } }
         }
 
         override fun onCaptureCompleted(s: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-            guarded("result") { listener.onResult(result, (request.tag as? LongTag)?.id) }
+            val ts = result.get(CaptureResult.SENSOR_TIMESTAMP)
+            if (ts != null) {
+                guarded("result") { listener.onResult(result, ts, (request.tag as? LongTag)?.id) }
+            } else {
+                stamps.resultWithoutTimestamp(result.frameNumber)?.let { guarded("result without timestamp") { listener.onFailed(it) } }
+            }
         }
 
         override fun onCaptureFailed(s: CameraCaptureSession, request: CaptureRequest, failure: CaptureFailure) {
-            startedAt[failure.frameNumber]?.let { ts -> guarded("failure") { listener.onFailed(ts) } }
+            stamps.failed(failure.frameNumber)?.let { ts -> guarded("failure") { listener.onFailed(ts) } }
         }
 
         override fun onCaptureBufferLost(s: CameraCaptureSession, request: CaptureRequest, target: Surface, frameNumber: Long) {
-            if (target == reader?.surface) startedAt[frameNumber]?.let { ts -> guarded("lost buffer") { listener.onFailed(ts) } }
+            if (target == reader?.surface) stamps.failed(frameNumber)?.let { ts -> guarded("lost buffer") { listener.onFailed(ts) } }
         }
     }
 
-    /** Opens the camera, configures preview + RAW and starts the repeating request with [initial]. Throws CameraFailure. */
-    suspend fun open(previewSurface: Surface, initial: HdrPlan) {
+    /** Opens the camera, configures preview + RAW and starts the repeating request (current plan). Throws CameraFailure. */
+    suspend fun open(previewSurface: Surface) {
         try {
             val camera = openDevice()
             configure(camera, previewSurface)
-            setRepeating(initial)
+            val started = CompletableDeferred<Unit>()
+            handler.post {
+                try {
+                    submit(currentPlan(), null, false)
+                    started.complete(Unit)
+                } catch (t: Throwable) {
+                    started.completeExceptionally(t)
+                }
+            }
+            started.await()
         } catch (t: Throwable) {
             close()
             throw t
@@ -178,12 +200,15 @@ internal class ZslSession(
             preview = previewSurface
         }
         rawReader.setOnImageAvailableListener({ r ->
-            val image = try {
-                r.acquireNextImage()
-            } catch (e: IllegalStateException) {
-                null
-            } ?: return@setOnImageAvailableListener
-            image.use { guarded("image") { listener.onImage(it) } }
+            var image: Image? = null
+            try {
+                image = r.acquireNextImage()
+                image?.let { listener.onImage(it) }
+            } catch (e: Exception) {
+                Log.e(TAG, "ZSL image handling failed: ${e.javaClass.simpleName}: ${e.message}", e)
+            } finally {
+                runCatching { image?.close() }
+            }
         }, handler)
 
         val configured = CompletableDeferred<CameraCaptureSession>()
@@ -213,15 +238,29 @@ internal class ZslSession(
             ?: throw CameraFailure(null, "session was not configured within $CONFIGURE_TIMEOUT_MS ms")
     }
 
-    /** Replaces the repeating request with [plan]'s base exposure. A closed session ignores it. */
-    fun setRepeating(plan: HdrPlan) {
+    /** Replaces the repeating request with one built from the current plan, on the camera thread. */
+    fun refreshRepeating() = updater.refresh()
+
+    /**
+     * Camera thread (posted by [RepeatingUpdater]): sends the repeating request for [plan] or, with [trigger], one
+     * preview-only AF trigger. A closed session ignores it. Throws CameraFailure.
+     */
+    private fun submit(plan: HdrPlan, region: MeteringRectangle?, trigger: Boolean) {
         val (camera, s, targets) = synchronized(lock) {
-            this.plan = plan
             if (closed) return
-            Triple(device ?: return, session ?: return, listOfNotNull(preview, reader?.surface))
+            val targets = if (trigger) listOfNotNull(preview) else listOfNotNull(preview, reader?.surface)
+            Triple(device ?: return, session ?: return, targets)
         }
+        if (targets.isEmpty()) return
         camera2 {
-            s.setRepeatingRequest(build(camera, targets, ZslRequests.repeating(plan, boostSupported), null), callback, handler)
+            if (trigger) {
+                val request = build(camera, targets, ZslRequests.repeating(plan, boostSupported), region, null) {
+                    it.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
+                }
+                s.capture(request, callback, handler)
+            } else {
+                s.setRepeatingRequest(build(camera, targets, ZslRequests.repeating(plan, boostSupported), region, null), callback, handler)
+            }
         }
     }
 
@@ -232,39 +271,27 @@ internal class ZslSession(
             if (closed) return false
             Triple(device ?: return false, session ?: return false, reader?.surface ?: return false)
         }
-        camera2 { s.capture(build(camera, listOf(raw), controls, LongTag(id)), callback, handler) }
+        camera2 { s.capture(build(camera, listOf(raw), controls, null, LongTag(id)), callback, handler) }
         return true
     }
 
     /**
-     * Focuses on the point ([AfRegion.rect] in the active array): the repeating request gets the AF region, and one
-     * preview-only request triggers AF. No-op if the camera has no AF regions.
+     * Focuses on the point ([AfRegion.rect] in the active array): on the camera thread, the repeating request gets the
+     * AF region and one preview-only request triggers AF, both built from the plan current then. No-op if the camera
+     * has no AF regions.
      */
     fun focusAt(xNorm: Float, yNorm: Float) {
         val active = characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return
         if ((characteristics.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF) ?: 0) < 1) return
         val r = AfRegion.rect(xNorm, yNorm, active.width(), active.height())
-        val region = MeteringRectangle(r[0], r[1], r[2], r[3], MeteringRectangle.METERING_WEIGHT_MAX)
-        val (camera, s, target, current) = synchronized(lock) {
-            afRegion = region
-            if (closed) return
-            Quad(device ?: return, session ?: return, preview ?: return, plan ?: return)
-        }
-        setRepeating(current)
-        camera2 {
-            val trigger = build(camera, listOf(target), ZslRequests.repeating(current, boostSupported), null) {
-                it.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START)
-            }
-            s.capture(trigger, callback, handler)
-        }
+        updater.focus(MeteringRectangle(r[0], r[1], r[2], r[3], MeteringRectangle.METERING_WEIGHT_MAX))
     }
-
-    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     private fun build(
         camera: CameraDevice,
         targets: List<Surface>,
         controls: Map<ZslControl, Number>,
+        region: MeteringRectangle?,
         tag: Any?,
         extra: (Recorder) -> Unit = {},
     ): CaptureRequest {
@@ -272,7 +299,7 @@ internal class ZslSession(
         targets.forEach(builder::addTarget)
         val rec = Recorder(builder)
         for ((control, value) in controls) apply(rec, control, value)
-        synchronized(lock) { afRegion }?.let { rec.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
+        region?.let { rec.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(it)) }
         extra(rec)
         tag?.let(builder::setTag)
         requestKeys += rec.keys.toSet()
@@ -381,7 +408,5 @@ internal class ZslSession(
             return Size(w, h)
         }
 
-        /** Sensor timestamp of a result (null if the HAL left it out). */
-        fun timestampOf(result: CaptureResult): Long? = result.get(CaptureResult.SENSOR_TIMESTAMP)
     }
 }

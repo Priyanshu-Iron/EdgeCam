@@ -75,9 +75,10 @@ class ZslHdrCamera(
             ring = ZslRing(settings.baseFrames, pool),
             describe = ::describe,
             clockNs = SystemClock::elapsedRealtimeNanos,
+            frameDurationNs = { plan().frameDurationNs },
             onChange = ::publish,
         )
-        val session = ZslSession(appContext, cameraId, characteristics, rawSize, boostSupported, this)
+        val session = ZslSession(appContext, cameraId, characteristics, rawSize, boostSupported, ::plan, this)
         private var lastPublished: HdrCameraState.Previewing? = null
 
         fun plan(): HdrPlan = synchronized(tracker) { tracker.plan }
@@ -93,9 +94,8 @@ class ZslHdrCamera(
             }
         }
 
-        override fun onResult(result: TotalCaptureResult, longId: Long?) {
-            val ts = ZslSession.timestampOf(result) ?: return
-            engine.onResult(ts, Result(result, longId))
+        override fun onResult(result: TotalCaptureResult, timestampNs: Long, longId: Long?) {
+            engine.onResult(timestampNs, Result(result, longId))
         }
 
         override fun onFailed(timestampNs: Long) = engine.onFailed(timestampNs)
@@ -108,11 +108,13 @@ class ZslHdrCamera(
         /** Camera thread, before the commit: the manifest entry, the ring entry, and metering of ring frames. */
         private fun describe(ts: Long, r: Result, buffer: ByteBuffer): ZslEngine.Described<RingPayload> {
             val role = if (r.longId != null) ROLE_LONG else ROLE_BASE
-            val entry = FrameEntries.fromResult(characteristics, r.result, ts, null, true, false, null, emptyMap(), role)
-            val exposure = entry.exposureTimeNs
-            val iso = entry.iso
+            val full = FrameEntries.fromResult(characteristics, r.result, ts, null, true, false, null, emptyMap(), role)
+            val exposure = full.exposureTimeNs
+            val iso = full.iso
+            val complete = exposure != null && iso != null
+            val entry = full.copy(complete = complete) // the manifest says what the ring entry says
             if (r.longId == null && exposure != null && iso != null) meter(entry, exposure, iso, buffer)
-            val ringEntry = RingEntry(ts, exposure ?: 0L, iso ?: 0, complete = exposure != null && iso != null)
+            val ringEntry = RingEntry(ts, exposure ?: 0L, iso ?: 0, complete)
             return ZslEngine.Described(ringEntry, RingPayload(entry, r.result), r.longId)
         }
 
@@ -124,7 +126,7 @@ class ZslHdrCamera(
                     RawMeter.stats(buffer, rawSize.width, rawSize.height, black.toFloatArray(), white)
                 }
             } ?: return
-            session.setRepeating(next)
+            session.refreshRepeating()
             publish()
         }
 
@@ -164,7 +166,7 @@ class ZslHdrCamera(
         }
         synchronized(lock) { active = a }
         try {
-            a.session.open(preview, a.plan())
+            a.session.open(preview)
         } catch (t: Throwable) {
             teardown(a, HdrCameraState.Failed(t.message ?: t.javaClass.simpleName))
             throw t
@@ -195,7 +197,7 @@ class ZslHdrCamera(
             val baseEntry = collected.base.last().payload.entry
             val tags = buildMap {
                 put("mode", "hdr-zsl")
-                plan.long?.let {
+                plan.long?.takeIf { longId != null }?.let {
                     put("longExposureNs", it.exposureNs.toString())
                     put("longIso", it.iso.toString())
                 }
@@ -252,6 +254,7 @@ class ZslHdrCamera(
         synchronized(lock) { active }?.session?.focusAt(xNorm, yNorm)
     }
 
+    /** Blocks up to a few seconds while the camera thread releases the session; prefer [closeAsync] on the main thread. */
     override fun close() {
         val a = synchronized(lock) { active } ?: return
         teardown(a, HdrCameraState.Closed)
@@ -278,7 +281,7 @@ class ZslHdrCamera(
     internal fun forcePlan(plan: HdrPlan) {
         val a = synchronized(lock) { active } ?: return
         synchronized(a.tracker) { a.tracker.force(plan) }
-        a.session.setRepeating(plan)
+        a.session.refreshRepeating()
         a.publish()
     }
 

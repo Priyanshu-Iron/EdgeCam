@@ -19,7 +19,7 @@ inline constexpr const char* kPipelineVersion = EDGECAM_PIPELINE_VERSION;
 
 /** The report when the full one cannot be built (allocation failure): a compile-time literal. */
 inline constexpr const char* kFallbackReport =
-    "{\"pipelineVersion\": \"" EDGECAM_PIPELINE_VERSION "\", \"error\": {\"code\": \"kInternal\", "
+    "{\"pipelineVersion\": \"" EDGECAM_PIPELINE_VERSION "\", \"error\": {\"code\": \"internal\", "
     "\"message\": \"report could not be written\"}}";
 
 struct AlignmentReport {
@@ -48,7 +48,7 @@ struct ReportData {
     // burst
     std::string folder, cameraId, model;
     int framesAvailable = 0;
-    std::vector<int> framesUsed;          // indices into the burst's frames (timestamp order)
+    std::vector<int> framesUsed;          // manifest indices (burst.json "frames" entries) of the frames used
     int iso = 0;
     int64_t exposureNs = 0;
 
@@ -81,9 +81,6 @@ struct ReportData {
     std::vector<std::string> warnings;
     std::optional<Status> error;
 };
-
-/** "kOk", "kInvalidInput", ... (the StatusCode names). */
-const char* statusCodeName(StatusCode code);
 
 /** The spec 6.8 JSON. Never throws; on an internal failure returns a minimal JSON object with an error. */
 std::string renderReport(const ReportData& r);

@@ -77,6 +77,7 @@ TEST(Io, MaxFramesLimitsTheLoad) {
     ASSERT_EQ(out.frames.size(), 3u);
     EXPECT_EQ(out.pixels.size(), 3u * 64 * 48);
     EXPECT_EQ(out.frames[2].timestampNs, b.input.frames[2].timestampNs);
+    EXPECT_EQ(out.framesAvailable, 8);   // usable frames in the burst, not the 3 loaded
     EXPECT_FALSE(loadBurstFolder(dir, 0, &out).ok());
 }
 
@@ -92,6 +93,7 @@ TEST(Io, SelectsFirstCompleteFrames) {
     const Status s = loadBurstFolder(dir, 3, &out);
     ASSERT_TRUE(s.ok()) << s.message;
     ASSERT_EQ(out.frames.size(), 3u);
+    EXPECT_EQ(out.framesAvailable, 5);   // 8 minus the dropped, incomplete and file-less ones
     EXPECT_EQ(out.frames[0].timestampNs, b.input.frames[0].timestampNs);
     EXPECT_EQ(out.frames[1].timestampNs, b.input.frames[4].timestampNs);
     EXPECT_EQ(out.frames[2].timestampNs, b.input.frames[5].timestampNs);
@@ -174,6 +176,48 @@ TEST(Io, ErrorsNameTheFile) {
     EXPECT_EQ(s.code, StatusCode::kInvalidInput);
     EXPECT_NE(s.message.find("no complete frames"), std::string::npos) << s.message;
     EXPECT_NE(s.message.find("burst.json"), std::string::npos) << s.message;
+}
+
+// A manifest that lies about the frame size is refused from the first DNG's header, before the frame buffer (sized from
+// the manifest) is allocated: 8 frames of 16384 x 16384 would be 4 GiB.
+TEST(Io, LyingManifestSizeIsRefusedBeforeAllocating) {
+    const std::string dir = makeFolder("io_lying", smallSpec());
+    json j = readJson(dir);
+    j["width"] = 16384;
+    j["height"] = 16384;
+    writeJson(dir, j);
+    BurstInput out;
+    const Status s = loadBurstFolder(dir, 15, &out);
+    EXPECT_EQ(s.code, StatusCode::kInvalidInput);
+    EXPECT_NE(s.message.find("frame_00.dng"), std::string::npos) << s.message;
+    EXPECT_NE(s.message.find("does not match burst.json 16384x16384"), std::string::npos) << s.message;
+    EXPECT_TRUE(out.pixels.empty());
+}
+
+// Output writers: a failure to write the file is not an invalid burst (spec 9: exit 1, not 3), so it is kInternal.
+TEST(Io, WriteFailuresAreInternal) {
+    const std::string missing = (fs::path(makeTempDir("io_wfail")) / "no" / "such" / "dir").string();
+    FinishedOutput img;
+    img.width = 4;
+    img.height = 2;
+    img.rgb.assign(4 * 2 * 3, 128);
+    Status s = writePng(missing + "/final.png", img);
+    EXPECT_EQ(s.code, StatusCode::kInternal) << s.message;
+    s = writeJpeg(missing + "/final.jpg", img, 95);
+    EXPECT_EQ(s.code, StatusCode::kInternal) << s.message;
+    LinearOutput lin;
+    lin.width = 4;
+    lin.height = 2;
+    lin.pixels.assign(8, 1000);
+    BurstInput meta;
+    meta.cfa = Cfa::kGBRG;
+    FrameMetadata ref;
+    ref.neutral = {1, 1, 1};
+    s = writeLinearDng(missing + "/merged.dng", meta, ref, lin);
+    EXPECT_EQ(s.code, StatusCode::kInternal) << s.message;
+    // A malformed image is still the caller's error.
+    img.rgb.pop_back();
+    EXPECT_EQ(writePng(missing + "/final.png", img).code, StatusCode::kInvalidInput);
 }
 
 TEST(Io, RejectsHostileManifests) {

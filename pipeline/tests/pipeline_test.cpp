@@ -232,7 +232,7 @@ TEST(Pipeline, MixedExposure) {
     EXPECT_FALSE(out.linear.has_value());
     EXPECT_FALSE(out.finished.has_value());
     const json r = reportOf(out);
-    EXPECT_EQ(r["error"]["code"], "kInvalidInput");
+    EXPECT_EQ(r["error"]["code"], "invalidInput");
     EXPECT_EQ(r["error"]["message"], out.status.message);
 
     // ISO 2 % higher on one frame is refused the same way; 0.5 % is accepted by the check.
@@ -251,7 +251,7 @@ TEST(Pipeline, CalibrationMismatch) {
     EXPECT_EQ(out.status.code, StatusCode::kCalibrationMismatch) << out.status.message;
     EXPECT_FALSE(out.linear.has_value());
     EXPECT_FALSE(out.finished.has_value());
-    EXPECT_EQ(reportOf(out)["error"]["code"], "kCalibrationMismatch");
+    EXPECT_EQ(reportOf(out)["error"]["code"], "calibrationMismatch");
 
     // The identity check covers the CFA (finishLinear relies on it): same size, other CFA.
     SyntheticSpec rggb = spec512(8);
@@ -314,7 +314,7 @@ TEST(Pipeline, BudgetRefusal) {
     EXPECT_FALSE(out.linear.has_value());
     EXPECT_FALSE(out.finished.has_value());
     const json r = reportOf(out);
-    EXPECT_EQ(r["error"]["code"], "kBudgetExceeded");
+    EXPECT_EQ(r["error"]["code"], "budgetExceeded");
     EXPECT_EQ(r["estimatedPeakBytes"], 13'029'936u);
     EXPECT_EQ(r["trackedPeakBytes"], 0u);   // refused before any work
 
@@ -337,6 +337,14 @@ TEST(Pipeline, BudgetRefusal) {
     const json r15 = reportOf(out15);
     EXPECT_EQ(r15["framesUsed"].size(), 15u);
     EXPECT_EQ(r15["burst"]["framesAvailable"], 30);
+
+    // A loader that kept only the first frames records how many the burst had; the report gives that number.
+    SyntheticBurst bl = makeSyntheticBurst(spec);
+    detail::keepFirstFrames(bl.input, 15);
+    bl.input.framesAvailable = 30;
+    const PipelineOutput outl = runPipeline(std::move(bl.input), &cal, fifteen);
+    ASSERT_TRUE(outl.status.ok()) << outl.status.message;
+    EXPECT_EQ(reportOf(outl)["burst"]["framesAvailable"], 30);
     EXPECT_EQ(r15["estimatedPeakBytes"], estimatePeakBytes(512, 384, 15, params));
     EXPECT_LE(r15["trackedPeakBytes"].get<size_t>(), estimatePeakBytes(512, 384, 15, params));
     EXPECT_LT(r15["trackedPeakBytes"].get<size_t>(), size_t(30) * 512 * 384 * 2);
@@ -539,6 +547,10 @@ TEST(Pipeline, ShadingAppliedAndInDng) {
     ASSERT_TRUE(lo.status.ok()) << lo.status.message;
     ASSERT_TRUE(lo.linear.has_value());
     EXPECT_FALSE(lo.linear->appliedShading.has_value());
+    // ... and the report says so (review focus 5): no gain was applied because the finish did not run.
+    const json lr = reportOf(lo);
+    EXPECT_EQ(lr["shading"]["applied"], false);
+    EXPECT_EQ(lr["shading"]["reason"], "finish not run");
 
     // shadingStrength is checked up front, also when the finish does not run.
     for (double bad : {std::nan(""), -0.5}) {
@@ -578,7 +590,7 @@ TEST(Pipeline, RefusesMalformedInput) {
     const PipelineOutput out = runPipeline(std::move(empty), nullptr, ModeParams{});
     EXPECT_EQ(out.status.code, StatusCode::kInvalidInput);
     EXPECT_NE(out.status.message.find("no complete frames"), std::string::npos);
-    EXPECT_EQ(reportOf(out)["error"]["code"], "kInvalidInput");
+    EXPECT_EQ(reportOf(out)["error"]["code"], "invalidInput");
 }
 
 // Full-size timing (spec section 8 sizes); run with --gtest_also_run_disabled_tests.

@@ -48,6 +48,9 @@ struct BurstInput {
     std::vector<uint16_t> pixels;                           // frames.size() * width * height, frame-major, row-major
     std::vector<FrameMetadata> frames;                      // timestamp order
     DngColorInfo color;
+    int framesAvailable = 0;                                // usable frames in the source burst (complete, not dropped,
+                                                            // with a file; set by loadBurstFolder, which may load fewer).
+                                                            // 0 = frames.size(). Reported as burst.framesAvailable
 };
 
 struct AlignParams { int searchRadiusCoarse = 4; int searchRadiusFine = 2; };
@@ -86,6 +89,10 @@ struct PipelineOutput {
  *  be finite and >= 0 (kInvalidInput). The report's frame indices (framesUsed, referenceIndex, alignment[].frameIndex)
  *  are FrameMetadata::manifestIndex values, i.e. burst.json "frames" entries. Never throws. */
 PipelineOutput runPipeline(BurstInput&& burst, const Calibration* calibration, const ModeParams& params);
+
+/** The spelling of a StatusCode in report.json error.code (spec 6.8, 9), shared by the library and pipeline-cli:
+ *  "ok", "invalidInput", "unsupportedCalibrationSchema", "calibrationMismatch", "budgetExceeded", "internal". */
+const char* statusCodeName(StatusCode code);
 
 /** Peak tracked bytes for a burst of this size (section 8). */
 size_t estimatePeakBytes(int width, int height, int frames, const ModeParams& params);

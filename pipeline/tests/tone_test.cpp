@@ -507,7 +507,7 @@ TEST(Tone, WritersRefuseBadInput) {
     EXPECT_EQ(writeJpeg(tempPath("bad.jpg"), img, 0).code, StatusCode::kInvalidInput);
     EXPECT_EQ(writeJpeg(tempPath("bad.jpg"), img, 101).code, StatusCode::kInvalidInput);
     const Status s = writePng("/nonexistent-edgecam-dir/x.png", img);
-    EXPECT_EQ(s.code, StatusCode::kInvalidInput);
+    EXPECT_EQ(s.code, StatusCode::kInternal);   // a file that cannot be written is not bad input (spec 9: exit 1)
     EXPECT_NE(s.message.find("/nonexistent-edgecam-dir/x.png"), std::string::npos);
 }
 

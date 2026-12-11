@@ -47,7 +47,9 @@ struct DngWriteSpec {
     std::vector<GainMapPlane> gainMaps;           // empty = no OpcodeList2
 };
 
-Status writeDng(const std::string& path, const DngWriteSpec& spec);   // little-endian, one IFD, one strip per 64 rows
+/** Little-endian, one IFD, one strip per 64 rows, written to path + ".tmp" and renamed. kInvalidInput for a malformed
+ *  spec, kInternal when the file cannot be created, written or renamed. */
+Status writeDng(const std::string& path, const DngWriteSpec& spec);
 
 std::vector<uint8_t> encodeGainMapOpcodes(const std::vector<GainMapPlane>& planes, int width, int height);   // big-endian per the DNG spec
 

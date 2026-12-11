@@ -135,6 +135,7 @@ Status load(const std::string& folder, int maxFrames, BurstInput* out) {
             cands.push_back({&f, name, asInt(need(f, "sensorTimestampNs", where), where + ".sensorTimestampNs"), static_cast<int>(i)});
         }
         if (cands.empty()) return invalid(manifestName + ": no complete frames");
+        burst.framesAvailable = static_cast<int>(cands.size());
         std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) { return a.timestampNs < b.timestampNs; });
         if (static_cast<int>(cands.size()) > maxFrames) cands.resize(static_cast<size_t>(maxFrames));
         for (const Candidate& c : cands) {
@@ -148,20 +149,30 @@ Status load(const std::string& folder, int maxFrames, BurstInput* out) {
         return invalid(manifestName + ": " + e.what());
     }
 
+    // Every header is checked against burst.json; the first one before the frame buffer, whose size comes from the
+    // manifest, is allocated, so a manifest that lies about the size is refused without allocating it.
+    auto readHeader = [&](size_t i, tiff::DngHeader* header) -> Status {
+        const std::string path = (fs::path(folder) / files[i]).string();
+        Status s = tiff::readDngHeader(path, header);
+        if (!s.ok()) return invalid(path + ": " + s.message);
+        if (header->width != burst.width || header->height != burst.height)
+            return invalid(path + ": size " + std::to_string(header->width) + "x" + std::to_string(header->height) +
+                           " does not match burst.json " + std::to_string(burst.width) + "x" + std::to_string(burst.height));
+        if (header->bitsPerSample != 16) return invalid(path + ": not a 16-bit image");
+        const auto cfa = tiff::cfaFromPattern(header->cfaPattern);
+        if (!cfa || *cfa != burst.cfa) return invalid(path + ": CFA pattern does not match burst.json");
+        return {};
+    };
+    tiff::DngHeader first;
+    if (Status s = readHeader(0, &first); !s.ok()) return s;
     const size_t frameSize = static_cast<size_t>(burst.width) * static_cast<size_t>(burst.height);
     burst.pixels.resize(frameSize * files.size());
     for (size_t i = 0; i < files.size(); ++i) {
         const std::string path = (fs::path(folder) / files[i]).string();
-        tiff::DngHeader header;
-        Status s = tiff::readDngHeader(path, &header);
-        if (!s.ok()) return invalid(path + ": " + s.message);
-        if (header.width != burst.width || header.height != burst.height)
-            return invalid(path + ": size " + std::to_string(header.width) + "x" + std::to_string(header.height) +
-                           " does not match burst.json " + std::to_string(burst.width) + "x" + std::to_string(burst.height));
-        if (header.bitsPerSample != 16) return invalid(path + ": not a 16-bit image");
-        const auto cfa = tiff::cfaFromPattern(header.cfaPattern);
-        if (!cfa || *cfa != burst.cfa) return invalid(path + ": CFA pattern does not match burst.json");
-        s = tiff::readDngPixels(path, header, burst.pixels.data() + frameSize * i);
+        tiff::DngHeader header = first;
+        if (i > 0)
+            if (Status s = readHeader(i, &header); !s.ok()) return s;
+        Status s = tiff::readDngPixels(path, header, burst.pixels.data() + frameSize * i);
         if (!s.ok()) return invalid(path + ": " + s.message);
         if (i == 0) burst.color = header.color;
     }
@@ -224,7 +235,7 @@ Status writeLinearDng(const std::string& path, const BurstInput& burstMetadata, 
             }
         }
         Status s = tiff::writeDng(path, spec);
-        if (!s.ok()) return {StatusCode::kInvalidInput, where + s.message};
+        if (!s.ok()) return {s.code, where + s.message};   // kInternal when the file cannot be written
         return {};
     } catch (const std::bad_alloc&) {
         return {StatusCode::kInternal, "writeLinearDng: out of memory"};

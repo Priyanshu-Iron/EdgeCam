@@ -144,8 +144,9 @@ def _dark_set(ref, data):
 
 # ---------------------------------------------------------------- fits
 
-def _fit_iso(iso, sets):
-    """sets: SetRefs with 2+ frames at this ISO (dark and flat). Returns (entry fields, None) or (None, reason)."""
+def _iso_bins(sets):
+    """Binned (signal, variance) points per CFA position over the sets of one ISO. Returns (per-plane bins, black0, white)
+    or (None, None, None) when no set has 2 or more frames."""
     per_plane = [([], []) for _ in range(4)]
     black0 = None
     white = None
@@ -161,12 +162,31 @@ def _fit_iso(iso, sets):
             per_plane[p][1].append(v)
         del data
     if black0 is None:
+        return None, None, None
+    bins = [noise_fit.bin_points(np.concatenate(per_plane[p][0]), np.concatenate(per_plane[p][1]), white - black0[p])
+            for p in range(4)]
+    return bins, black0, white
+
+
+def binned_points(sets):
+    """{iso: [(signal array, variance array) per CFA position]} for the report's plots (dark and flat sets only)."""
+    out = {}
+    for iso in sorted({s.iso for s in sets if s.kind in ("dark", "flat")}):
+        bins, _, _ = _iso_bins([s for s in sets if s.iso == iso and s.kind in ("dark", "flat")])
+        if bins is not None:
+            out[iso] = [(np.array([b.signal for b in noise_fit.usable_bins(pb)]),
+                         np.array([b.variance for b in noise_fit.usable_bins(pb)])) for pb in bins]
+    return out
+
+
+def _fit_iso(iso, sets):
+    """sets: SetRefs with 2+ frames at this ISO (dark and flat). Returns (entry fields, None) or (None, reason)."""
+    all_bins, black0, white = _iso_bins(sets)
+    if all_bins is None:
         return None, "no set with 2 or more frames"
     a, b, rms, points, ranges = [], [], [], [], []
     for p in range(4):
-        s = np.concatenate(per_plane[p][0])
-        v = np.concatenate(per_plane[p][1])
-        bins = noise_fit.bin_points(s, v, white - black0[p])
+        bins = all_bins[p]
         used = noise_fit.usable_bins(bins)
         rng_ = noise_fit.signal_range(bins)
         fit = noise_fit.fit_linear(bins)

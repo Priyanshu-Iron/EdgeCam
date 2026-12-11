@@ -84,3 +84,40 @@ def test_cli(tmp_path):
     assert m1_report.main([str(FIXTURE), "--out", str(out), "--plots", str(tmp_path / "pl")]) == 0
     assert out.read_text().startswith("# ")
     assert (tmp_path / "pl" / "noise_shape.png").exists()
+
+
+def test_hal_ratio_above_one_is_explained(store):
+    doc = copy.deepcopy(store[0])
+    assert "halRatio above 1" not in render_mod.render(doc, None, None)
+    doc["noise"]["isos"][1]["halRatio"] = 1.03
+    text = render_mod.render(doc, None, None)
+    assert "halRatio above 1 (ISO 1600)" in text and "no denoising" in text
+
+
+def test_cli_with_runs_plots_binned_points(tmp_path, monkeypatch):
+    import calibrate
+    from edgecam_tools import synth_calibration
+    truth = {"cfa": "GBRG", "isos": [100, 1600], "a": [0.1, 1.6], "b": [0.5, 8.0], "vignette_k": 0.75,
+             "hal_corner_gain": 3.5, "hot": [(26, 26, 5.0, 8.0)], "ladder_exposures_ns": [10_000_000, 250_000_000],
+             "hq_suppresses": True}
+    run = synth_calibration.write_synthetic_run(tmp_path / "runs", truth)
+    store_dir = tmp_path / "store"
+    assert calibrate.main(["--runs", str(run), "--out", str(store_dir), "--overrides", str(tmp_path / "o.json")]) == 0
+    seen = {}
+    real = render_mod.plots
+
+    def spy(doc, hot, gains, out_dir, binned=None):
+        seen["binned"] = binned
+        return real(doc, hot, gains, out_dir, binned)
+
+    monkeypatch.setattr(render_mod, "plots", spy)
+    out = tmp_path / "r.md"
+    assert m1_report.main([str(store_dir / "0"), "--out", str(out), "--plots", str(tmp_path / "pl"),
+                           "--runs", str(run)]) == 0
+    assert sorted(seen["binned"]) == [100, 1600]
+    for iso, chans in seen["binned"].items():
+        assert len(chans) == 4
+        for s, v in chans:
+            assert len(s) >= 3 and len(s) == len(v)
+    m1_report.main([str(store_dir / "0"), "--out", str(out), "--plots", str(tmp_path / "pl2")])
+    assert seen["binned"] is None

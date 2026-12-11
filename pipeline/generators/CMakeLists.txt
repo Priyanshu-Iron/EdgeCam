@@ -3,6 +3,8 @@
 add_halide_generator(edgecam_generators
   SOURCES
     hello_generator.cpp
+    grey_generator.cpp
+    downsample_generator.cpp
   PACKAGE_NAME EdgeCamHalideGenerators
 )
 

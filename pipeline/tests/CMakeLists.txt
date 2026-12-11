@@ -12,6 +12,8 @@ add_executable(pipeline_tests
   noise_model_test.cpp
   hot_pixels_test.cpp
   memory_test.cpp
+  pyramid_test.cpp
+  reference_test.cpp
   synthetic.cpp
   halide_smoke_test.cpp
 )

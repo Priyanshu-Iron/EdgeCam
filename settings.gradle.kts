@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "EdgeCam"
-include(":core", ":camera", ":pipeline-jni", ":app")
+include(":core", ":camera", ":pipeline-jni", ":processing", ":app")

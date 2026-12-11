@@ -14,6 +14,16 @@ FetchContent_Declare(nlohmann_json
 )
 FetchContent_MakeAvailable(nlohmann_json)
 
+# stb_image_write.h v1.19 (public domain, single header) from nothings/stb at a fixed commit. Only the header is fetched;
+# SOURCE_SUBDIR names a folder without a CMakeLists.txt, so FetchContent_MakeAvailable downloads and adds nothing.
+FetchContent_Declare(edgecam_stb
+  URL https://raw.githubusercontent.com/nothings/stb/21866938dc8288aec83f31bb02e655a0d3847cd7/stb_image_write.h
+  URL_HASH SHA256=5d89edc8bffd848f3e138b2a1dbec67aadbed591894bde16ade7c83dc233af9b
+  DOWNLOAD_NO_EXTRACT TRUE
+  SOURCE_SUBDIR no-cmake-project
+)
+FetchContent_MakeAvailable(edgecam_stb)
+
 if(EDGECAM_BUILD_TESTS)
   # GoogleTest v1.18.0
   set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)

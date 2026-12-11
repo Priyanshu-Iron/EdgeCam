@@ -30,10 +30,13 @@ add_library(edgecam_pipeline STATIC
   src/merge.cpp
   src/colour.cpp
   src/finish.cpp
+  src/image_out.cpp
 )
 target_include_directories(edgecam_pipeline PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_include_directories(edgecam_pipeline PRIVATE ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(edgecam_pipeline PRIVATE nlohmann_json::nlohmann_json)
+# stb_image_write.h (single header, PNG and JPEG output; implementation compiled in src/image_out.cpp).
+target_include_directories(edgecam_pipeline SYSTEM PRIVATE ${edgecam_stb_SOURCE_DIR})
 edgecam_warnings(edgecam_pipeline)
 
 # Halide generators, the shared runtime and edgecam_halide_library() (links AOT libraries
@@ -49,6 +52,12 @@ edgecam_halide_library(hl_align_l2 GENERATOR hl_align_l2)
 edgecam_halide_library(hl_align_l1 GENERATOR hl_align_l1)
 edgecam_halide_library(hl_merge GENERATOR hl_merge)
 edgecam_halide_library(hl_finish_linear GENERATOR hl_finish_linear)
+edgecam_halide_library(hl_fusion_inputs GENERATOR hl_fusion_inputs)
+edgecam_halide_library(hl_pyr_down_f32 GENERATOR hl_pyr_down_f32)
+edgecam_halide_library(hl_pyr_up_f32 GENERATOR hl_pyr_up_f32)
+edgecam_halide_library(hl_fusion_level GENERATOR hl_fusion_level)
+edgecam_halide_library(hl_collapse_level GENERATOR hl_collapse_level)
+edgecam_halide_library(hl_finish_output GENERATOR hl_finish_output)
 
 if(EDGECAM_BUILD_TESTS)
   enable_testing()

@@ -1,4 +1,5 @@
 // Finish driver (spec 6.6). Linear part: steps 1 to 5 (normalise, shading, white balance, demosaic, colour).
+// Tone part: steps 6 to 10 (brightness, exposure fusion, sRGB and global tone, sharpening, crop and quantisation).
 #pragma once
 
 #include <string>
@@ -23,5 +24,21 @@ ShadingDecision shadingFor(const Calibration* cal);
 
 Status finishLinear(const Image<float>& merged, const FrameMetadata& ref, Cfa cfa, const ColourSetup& colour,
                     const Calibration* cal, const ShadingDecision& shading, const FinishParams& params, Image<float>* rgb);
+
+/** Y = 0.2126 R + 0.7152 G + 0.0722 B in float, evaluated exactly as hl_fusion_inputs does (bit-identical; tested), so a
+ *  gain from this Y equals one from the generator's Y. */
+float linearLuma(float r, float g, float b);
+
+/** Spec 6.6 step 6: 0.18 / median of the 8x8 block means of Y = 0.2126 R + 0.7152 G + 0.0722 B (whole blocks only; the
+ *  whole image when it is smaller than one block), clamped to [1, maxAutoGain]. rgb is linear, (x, y, c). Y per pixel is
+ *  linearLuma (float); block sums and the median are in double. */
+double autoGain(const Image<float>& rgb, double maxAutoGain);
+
+/** Spec 6.6 steps 6 to 10 on the linear RGB of finishLinear. Takes ownership of rgb (released before returning). The crop
+ *  is dng.defaultCropOrigin/defaultCropSize (the whole image when the size is 0 x 0, as in a DNG without the tag).
+ *  *gainUsed is params.brightness when given, else autoGain. Every working buffer is allocated through budget
+ *  (kBudgetExceeded if one does not fit) and released before returning; out is only written on success. */
+Status toneAndOutput(Image<float>&& rgb, const DngColorInfo& dng, const FinishParams& params, MemoryBudget& budget,
+                     FinishedOutput* out, double* gainUsed);
 
 }  // namespace edgecam

@@ -19,6 +19,7 @@ add_executable(pipeline_tests
   reference_test.cpp
   colour_test.cpp
   finish_linear_test.cpp
+  tone_test.cpp
   synthetic.cpp
   halide_smoke_test.cpp
 )

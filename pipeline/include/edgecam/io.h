@@ -12,4 +12,10 @@ namespace edgecam {
  *  No other frame's DNG is opened. Errors are kInvalidInput and name the offending file. out is only written on success. */
 Status loadBurstFolder(const std::string& folder, int maxFrames, BurstInput* out);
 
+/** 8-bit RGB PNG of the finished image. kInvalidInput (naming the path) if the image is malformed or the file cannot be
+ *  written. */
+Status writePng(const std::string& path, const FinishedOutput& image);
+/** Baseline JPEG of the finished image, quality 1 to 100. Errors as writePng. */
+Status writeJpeg(const std::string& path, const FinishedOutput& image, int quality);
+
 }  // namespace edgecam

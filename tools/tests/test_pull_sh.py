@@ -35,6 +35,9 @@ if args[0] == "shell":
     sys.exit(subprocess.call(["sh", "-c", cmd]))
 if args[0] == "pull":
     src, dest = local(args[1]), args[2]
+    if os.path.isfile(src):  # a single file: the destination is the new file's path, as with the real adb
+        shutil.copy(src, dest if not os.path.isdir(dest) else os.path.join(dest, os.path.basename(src)))
+        sys.exit(0)
     os.makedirs(dest, exist_ok=True)
     skip = os.environ.get("FAKE_PULL_SKIP")
     ignore = shutil.ignore_patterns(skip) if skip else None
@@ -224,3 +227,30 @@ def test_pull_calibration_failure_leaves_no_temp_dir(rig, tmp_path):
     res = rig.run("--pull-calibration")  # no store on the fake phone, so the pull fails
     assert res.returncode != 0
     assert list(tmpdir.iterdir()) == []
+
+
+def test_jobs_copies_new_and_skips_present(rig):
+    jobs = rig.phone / "jobs"
+    jobs.mkdir()
+    for n in ("a", "b", "c"):
+        (jobs / f"{n}.json").write_text(n)
+    (jobs / "notes.txt").write_text("ignored")
+    (rig.data / "jobs").mkdir()
+    (rig.data / "jobs" / "b.json").write_text("local")
+    res = rig.run("--jobs")
+    assert res.returncode == 0, res.stderr
+    assert sorted(p.name for p in (rig.data / "jobs").iterdir()) == ["a.json", "b.json", "c.json"]
+    assert (rig.data / "jobs" / "b.json").read_text() == "local"
+    assert "skip b.json (present)" in res.stdout
+    assert len(rig.adb_calls("pull")) == 2
+
+
+def test_photos_pulls_the_folder(rig):
+    # The fake adb maps only the app files prefix; /sdcard/Pictures is used as given, so point it at a local copy.
+    pics = rig.phone.parent / "Pictures" / "EdgeCam"
+    pics.mkdir(parents=True)
+    (pics / "x.jpg").write_bytes(b"jpg")
+    res = rig.run_env({"EDGECAM_PICTURES": str(pics)}, "--photos")
+    assert res.returncode == 0, res.stderr
+    assert (rig.data / "photos" / "EdgeCam" / "x.jpg").read_bytes() == b"jpg"
+    assert any(c.split()[1] == str(pics) for c in rig.adb_calls("pull"))

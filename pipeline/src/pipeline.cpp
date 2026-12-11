@@ -77,8 +77,9 @@ int ceilDiv(int a, int b) { return (a + b - 1) / b; }
 
 // Upper bound on what alignFrame and residualStats allocate for one alternate frame beyond the output field (read from
 // align.cpp): per level at most the coarser field, three candidate fields (8 bytes per tile each), three uint64 distance
-// sums, the scored, start and result fields and one more sum array: under 96 bytes per tile of that level; plus the
-// residual ratios (8 bytes per L0 tile).
+// sums, the scored, start and result fields and one more sum array: under 96 bytes per tile of that level (at L0 the
+// zero-bias check adds a zero field and two sum arrays, 24 bytes, after the candidates are gone); plus the residual
+// ratios (8 bytes per L0 tile).
 size_t alignTransientBytes(int greyWidth, int greyHeight) {
     const size_t tiles0 = size_t(greyWidth / 8 + 1) * size_t(greyHeight / 8 + 1);
     size_t tiles = tiles0;
@@ -285,7 +286,7 @@ Status Run::execute() {
                 Tracked transient(budget);
                 const size_t transientBytes = alignTransientBytes(gw, gh);
                 if (!transient.add(transientBytes)) return overBudget("alignment temporaries", transientBytes, budget);
-                if (Status s = alignFrame(refPyr, *alt, params.align, &fields[size_t(n)]); !s.ok()) return s;
+                if (Status s = alignFrame(refPyr, *alt, params.align, noise, refBlack, &fields[size_t(n)]); !s.ok()) return s;
                 const ResidualStats st = residualStats(fields[size_t(n)], refPyr.levels[0], noise, refBlack);
                 rep.alignment.push_back({manifestIndexOf(burst, n), st.median, st.p90, st.meanOffsetPx, st.maxOffsetPx});
                 if (n < candidates) cached[size_t(n)] = Pyramid{};

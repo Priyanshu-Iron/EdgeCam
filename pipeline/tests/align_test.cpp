@@ -35,12 +35,23 @@ Pyramid pyramidOf(const BurstInput& in, int frame, MemoryBudget& budget) {
     return p;
 }
 
+constexpr double kBlack = 64.0;   // synthetic black level
+
+// The synthetic bursts' noise model (a s + b with SyntheticSpec's defaults), uncorrelated.
+PlaneNoise specNoise(double a = 0.5, double b = 4.0) {
+    PlaneNoise n;
+    n.a = {a, a, a, a};
+    n.b = {b, b, b, b};
+    n.correlationFactor = 1;
+    return n;
+}
+
 AlignmentField alignPair(const BurstInput& in, int refFrame, int altFrame) {
     MemoryBudget budget(kBudget);
     Pyramid ref = pyramidOf(in, refFrame, budget);
     Pyramid alt = pyramidOf(in, altFrame, budget);
     AlignmentField f;
-    const Status s = alignFrame(ref, alt, AlignParams{}, &f);
+    const Status s = alignFrame(ref, alt, AlignParams{}, specNoise(), kBlack, &f);
     EXPECT_TRUE(s.ok()) << s.message;
     return f;
 }
@@ -164,16 +175,43 @@ TEST(Align, ZeroShiftResidualNearOne) {
     Pyramid ref = pyramidOf(b.input, 0, budget);
     Pyramid alt = pyramidOf(b.input, 1, budget);
     AlignmentField f;
-    ASSERT_TRUE(alignFrame(ref, alt, AlignParams{}, &f).ok());
-    PlaneNoise noise;
-    noise.a = {s.a, s.a, s.a, s.a};
-    noise.b = {s.b, s.b, s.b, s.b};
-    noise.correlationFactor = 1;
-    const ResidualStats r = residualStats(f, ref.levels[0], noise, 64.0);
+    const PlaneNoise noise = specNoise(s.a, s.b);
+    ASSERT_TRUE(alignFrame(ref, alt, AlignParams{}, noise, kBlack, &f).ok());
+    const ResidualStats r = residualStats(f, ref.levels[0], noise, kBlack);
     EXPECT_GE(r.median, 0.8);
     EXPECT_LE(r.median, 1.3);
     EXPECT_GE(r.p90, r.median);
     EXPECT_LT(r.meanOffsetPx, 0.05);
+}
+
+// Spec 6.4 zero-bias and spec 11 ("nothing better than zero -> zero offsets"): a static pair whose only difference is
+// noise, on the default smooth scene (too little detail for the search to lock on: without the bias about 16 % of its
+// tiles wander off zero, chasing the noise), keeps offset 0 on at least 99 % of the tiles.
+TEST(Align, StaticNoiseOnlyStaysAtZero) {
+    for (uint32_t seed : {1u, 2u, 3u}) {
+        SyntheticSpec s;
+        s.width = 512;
+        s.height = 384;
+        s.frames = 2;
+        s.noise = true;   // default smooth scene, no shift
+        s.seed = seed;
+        const SyntheticBurst b = makeSyntheticBurst(s);
+        MemoryBudget budget(kBudget);
+        Pyramid ref = pyramidOf(b.input, 0, budget);
+        Pyramid alt = pyramidOf(b.input, 1, budget);
+        AlignmentField f;
+        const PlaneNoise noise = specNoise(s.a, s.b);
+        ASSERT_TRUE(alignFrame(ref, alt, AlignParams{}, noise, kBlack, &f).ok());
+        const size_t plane = size_t(f.tilesX) * f.tilesY;
+        size_t zero = 0;
+        for (size_t t = 0; t < plane; ++t) zero += f.offsets[t] == 0 && f.offsets[plane + t] == 0;
+        EXPECT_GE(double(zero), 0.99 * double(plane)) << "seed " << seed << ": " << zero << " of " << plane << " tiles at zero";
+        const ResidualStats r = residualStats(f, ref.levels[0], noise, kBlack);
+        EXPECT_LT(r.meanOffsetPx, 0.5) << "seed " << seed;
+        // Distances are those of the offsets kept: at zero, the plain noise residual, near 1 of the prediction.
+        EXPECT_GE(r.median, 0.9) << "seed " << seed;
+        EXPECT_LE(r.median, 1.2) << "seed " << seed;
+    }
 }
 
 TEST(Align, Deterministic) {
@@ -219,13 +257,14 @@ TEST(Align, RejectsBadRadiusOrPyramid) {
     AlignmentField f;
     AlignParams p;
     p.searchRadiusCoarse = 5;
-    EXPECT_EQ(alignFrame(ref, alt, p, &f).code, StatusCode::kInvalidInput);
+    const PlaneNoise noise = specNoise();
+    EXPECT_EQ(alignFrame(ref, alt, p, noise, kBlack, &f).code, StatusCode::kInvalidInput);
     p = AlignParams{};
     p.searchRadiusFine = -1;
-    EXPECT_EQ(alignFrame(ref, alt, p, &f).code, StatusCode::kInvalidInput);
+    EXPECT_EQ(alignFrame(ref, alt, p, noise, kBlack, &f).code, StatusCode::kInvalidInput);
     Pyramid empty;
-    EXPECT_EQ(alignFrame(ref, empty, AlignParams{}, &f).code, StatusCode::kInvalidInput);
-    EXPECT_EQ(alignFrame(ref, alt, AlignParams{}, nullptr).code, StatusCode::kInvalidInput);
+    EXPECT_EQ(alignFrame(ref, empty, AlignParams{}, noise, kBlack, &f).code, StatusCode::kInvalidInput);
+    EXPECT_EQ(alignFrame(ref, alt, AlignParams{}, noise, kBlack, nullptr).code, StatusCode::kInvalidInput);
 }
 
 // Generator search order: lowest distance, then smallest |dx| + |dy|, then smallest dy, then smallest dx.

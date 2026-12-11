@@ -19,8 +19,9 @@ struct LongFrame {
 };
 
 /** Keeps the frames at positions (ascending, each a valid frame) in that order and frees the rest at once, as
- *  keepFirstFrames (exactly-sized buffer, copied only when needed). When longPosition >= 0, that frame is first moved
- *  into *longOut. Positions must be valid for burst.frames and burst.pixels. */
+ *  keepFirstFrames (exactly-sized buffer, copied only when needed). When longPosition >= 0, that frame is first taken
+ *  into *longOut (metadata moved; pixels copied into an exactly-sized buffer, the only way out of the shared buffer, which
+ *  is freed before this returns, so the frame exists once afterwards). Positions must be valid for burst.frames and burst.pixels. */
 void selectFrames(BurstInput& burst, const std::vector<int>& positions, int longPosition, LongFrame* longOut);
 
 }  // namespace edgecam::detail

@@ -26,6 +26,7 @@ add_executable(pipeline_tests
   params_test.cpp
   roles_test.cpp
   bracket_test.cpp
+  bracket_pipeline_test.cpp
   realdata_test.cpp
   synthetic.cpp
   halide_smoke_test.cpp

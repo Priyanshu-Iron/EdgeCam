@@ -104,25 +104,37 @@ struct PipelineOutput {
  *  Base selection: of the N base frames, min(params.maxFrames, N) are used: the first ones when shutterTimestampNs is 0,
  *  else those nearest the shutter (absolute timestamp difference, ties to the earlier frame), in timestamp order. The rest
  *  are freed at once, before any work (the used frames are moved into an exactly-sized buffer; this copies them once
- *  when frames are dropped); a long frame is moved into a buffer of its own. The used base frames must agree in exposure
- *  and ISO within 1 % of the first of them, a long frame's nominal ratio (t_l iso_l) / (t_b iso_b) must be at least
- *  params.bracket.minRatio (kInvalidInput). Until bracket fusion is built, a valid long frame is dropped with the warning
- *  "long frame ignored: bracketing not built". The reference is the sharpest of the reference candidates: the first
+ *  when frames are dropped); a long frame is copied into a buffer of its own (the shared buffer is freed at once). The
+ *  used base frames must agree in exposure and ISO within 1 % of the first of them; a long frame needs positive exposure
+ *  and ISO (and so do the base frames), and its nominal ratio (t_l iso_l) / (t_b iso_b) must be at least
+ *  params.bracket.minRatio (kInvalidInput). With params.bracket.enabled (M3 spec 6.3) the long frame is hot-pixel
+ *  corrected at its own ISO and exposure, kept (tracked) through the base merge with the reference pyramid, and fused
+ *  into the merged image by bracketMerge (bracket.h), then released; report "bracket" says how. With bracketing off it is
+ *  freed at selection, not counted in the estimate, and the result equals the run of the base frames alone. The budget
+ *  check uses estimatePeakBytes(W, H, base frames used, 1 if a long frame is fused else 0, params). The reference is the sharpest of the reference candidates: the first
  *  min(3, used) base frames (report referenceRule "first3"), or with a shutter time the 3 used base frames nearest it
  *  ("nearestShutter3"). The used frames are corrected in place and released after the merge. calibration may be null
  *  (uncalibrated, D12); every reference candidate then needs a halNoiseProfile, since the check runs before the
- *  reference is chosen.
+ *  reference is chosen, and so does a long frame that is fused (its noise comes from its own profile).
  *  Frames must have even sizes of at least 16x16 (one L0 tile), else kInvalidInput. params.finish.shadingStrength must
  *  be finite and >= 0, and the M3 parameters valid (validateModeParams; kInvalidInput). The report's frame indices
  *  (framesUsed, referenceIndex, alignment[].frameIndex) are FrameMetadata::manifestIndex values, i.e. burst.json "frames"
- *  entries; framesUsed lists base frames only. Never throws. */
+ *  entries; framesUsed lists base frames only, and burst.framesAvailable counts base frames only. referenceRule is null
+ *  in the report until the checks have decided it. Never throws. */
 PipelineOutput runPipeline(BurstInput&& burst, const Calibration* calibration, const ModeParams& params);
 
 /** The spelling of a StatusCode in report.json error.code (spec 6.8, 9), shared by the library and pipeline-cli:
  *  "ok", "invalidInput", "unsupportedCalibrationSchema", "calibrationMismatch", "budgetExceeded", "internal". */
 const char* statusCodeName(StatusCode code);
 
-/** Peak tracked bytes for a burst of this size (section 8). */
+/** Peak tracked bytes for a burst of this size (section 8). Equals the overload below with longFrames = 0. */
 size_t estimatePeakBytes(int width, int height, int frames, const ModeParams& params);
+
+/** Peak tracked bytes per stage (M3 spec 6.4): a, align and merge (M2's stage A with baseFrames + longFrames frames);
+ *  b, finish (M2's stage B); c, bracket fusion (0 when longFrames is 0 or params.bracket.enabled is false). */
+struct PeakStages { size_t a = 0, b = 0, c = 0; };
+PeakStages estimatePeakStages(int width, int height, int baseFrames, int longFrames, const ModeParams& params);
+/** The maximum of estimatePeakStages. */
+size_t estimatePeakBytes(int width, int height, int baseFrames, int longFrames, const ModeParams& params);
 
 }  // namespace edgecam

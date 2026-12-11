@@ -24,12 +24,13 @@ json build(const ReportData& r) {
     json j = json::object();
     j["pipelineVersion"] = kPipelineVersion;
     j["burst"] = {{"folder", r.folder},           {"cameraId", r.cameraId}, {"model", r.model},
+                  {"buildFingerprint", r.buildFingerprint},
                   {"framesAvailable", r.framesAvailable}, {"framesUsed", r.framesUsed}, {"iso", r.iso},
                   {"exposureNs", r.exposureNs}};
     j["framesUsed"] = r.framesUsed;
     j["framesMerged"] = r.framesMerged;
     j["referenceIndex"] = r.referenceIndex ? json(*r.referenceIndex) : json(nullptr);
-    j["referenceRule"] = r.referenceRule;
+    j["referenceRule"] = r.referenceRule ? json(*r.referenceRule) : json(nullptr);
 
     if (r.calibrated) {
         j["calibration"] = {{"source", r.calSource}, {"createdAt", r.calCreatedAt}, {"schemaVersion", r.calSchemaVersion},
@@ -69,10 +70,31 @@ json build(const ReportData& r) {
     }
     j["alignment"] = std::move(align);
 
+    const BracketReport& b = r.bracket;
+    if (!b.present) {
+        j["bracket"] = {{"present", false}};
+    } else {
+        auto ifUsed = [&](json v) { return b.used ? v : json(nullptr); };
+        j["bracket"] = {{"present", true},
+                        {"used", b.used},
+                        {"longIndex", b.longIndex},
+                        {"nominalRatio", b.nominalRatio},
+                        {"measuredRatio", b.used && b.measuredRatio ? json(*b.measuredRatio) : json(nullptr)},
+                        {"ratioUsed", ifUsed(b.ratioUsed)},
+                        {"ratioSource", ifUsed(b.ratioSource)},
+                        {"longWeightFraction", ifUsed(b.longWeightFraction)},
+                        {"clippedFraction", ifUsed(b.clippedFraction)},
+                        {"motionRejectedFraction", ifUsed(b.motionRejectedFraction)},
+                        {"realigned", ifUsed(b.realigned)},
+                        {"alignPasses", ifUsed(b.alignPasses)},
+                        {"converged", ifUsed(b.converged)}};
+    }
+
     const StageTimings& t = r.timingsMs;
     j["timingsMs"] = {{"hotPixels", t.hotPixels},       {"reference", t.reference}, {"align", t.align},
                       {"merge", t.merge},               {"finishLinear", t.finishLinear}, {"toneMap", t.toneMap},
-                      {"finishOutput", t.finishOutput}, {"total", t.total}};
+                      {"finishOutput", t.finishOutput}, {"bracketAlign", t.bracketAlign},
+                      {"bracketFuse", t.bracketFuse},   {"total", t.total}};
     j["trackedPeakBytes"] = r.trackedPeakBytes;
     j["estimatedPeakBytes"] = r.estimatedPeakBytes;
     j["ignored"] = {"shading_NN.bin HAL maps: scene-dependent", "DNG OpcodeList3 warp", "orientation"};

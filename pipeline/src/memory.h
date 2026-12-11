@@ -133,7 +133,31 @@ size_t estimateStageABytes(int width, int height, int frames);
 // Stage B (finish): merged 4P, linear RGB 12P, Y 4P, two exposures and two weights 16P x 4/3,
 // 8-bit output 3 x (W - 16) x (H - 16), plus 2P of linear output when params.produceLinear.
 size_t estimateStageBBytes(int width, int height, const ModeParams& params);
+// Stage C (M3 spec 6.4, bracket fusion; 0 is never returned, the caller decides whether it applies). What runPipeline
+// tracks while bracketMerge runs, with F = (W/16 + 1)(H/16 + 1) x 8 the one offset field, R = pyramidBytes(W, H),
+// H2 = pyramidBuildExtraBytes(W, H), T = alignTransientBytes(W/2, H/2):
+//   throughout:       merged 4P + long frame 2P + F
+//   alignment pass:   + reference pyramid R + max(normalised long 2P + long pyramid while built R + H2, long pyramid R + T)
+//                     (passes run one at a time and free their buffers in between, so one pass is the peak of all 4)
+//   ratio measure:    + R + the ratio samples 8 x 4 x ceil(W/4) x ceil(H/4)
+//   fusion:           + fused 4P + per-row weight statistics 3 x (H/2) x 4 (both pyramids released after alignment)
+// The maximum of the three phases; at 4096x3072 fusion: 10P + F + S = 126,244,360 bytes.
+size_t estimateStageCBytes(int width, int height);
+// Tracked bytes of buildPyramid's four levels for a width x height Bayer frame (sizes rounded up as buildPyramid does).
+size_t pyramidBytes(int width, int height);
+// Bound on what buildPyramid holds beyond its four levels while it runs: the /2 intermediate inside L2.
+size_t pyramidBuildExtraBytes(int width, int height);
+// Bound on what alignFrame and residualStats allocate for one alternate frame beyond the output field (read from
+// align.cpp): per level at most the coarser field, three candidate fields (8 bytes per tile each), three uint64 distance
+// sums, the scored, start and result fields and one more sum array: under 96 bytes per tile of that level (at L0 the
+// zero-bias check adds a zero field and two sum arrays, 24 bytes, after the candidates are gone); plus the residual
+// ratios (8 bytes per L0 tile). greyWidth x greyHeight is pyramid level 0.
+size_t alignTransientBytes(int greyWidth, int greyHeight);
+// Bytes of measureExposureRatio's sample buffer (reserved once at its maximum): 8 x 4 x ceil(W/4) x ceil(H/4).
+size_t ratioSampleBytes(int width, int height);
 // Largest frame count whose estimatePeakBytes fits params.memoryBudgetBytes (0 if none; capped at 1024).
 int maxFramesWithinBudget(int width, int height, const ModeParams& params);
+// The same with longFrames long frames besides the base frames counted (M3): the largest base frame count that fits.
+int maxFramesWithinBudget(int width, int height, int longFrames, const ModeParams& params);
 
 }  // namespace edgecam

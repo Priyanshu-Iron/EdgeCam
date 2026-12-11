@@ -10,6 +10,12 @@
 // the third cached reference-candidate pyramid (0.67P) and the alignment temporaries (about 0.5P); during the merge
 // the pyramids (1.34P) are gone and the offsets copy takes the 4 bytes per tile and frame that the dropped distances
 // freed. Halide-internal temporaries remain untracked, as spec section 8 says.
+//
+// Bracket (M3 6.3, 6.4). A fused long frame is tracked (2P) from selection until bracketMerge returns, which stage A
+// counts as frame N + 1. The reference pyramid is kept through the base merge (stage A counts two pyramids; the merge
+// holds one). Stage C is bracketMerge after the merge: merged, long frame, the field, then per alignment pass l', the
+// long pyramid and the aligner's temporaries, then the fused image with both pyramids released (memory.h,
+// estimateStageCBytes).
 
 #include <algorithm>
 #include <chrono>
@@ -23,6 +29,7 @@
 #include <vector>
 
 #include "align.h"
+#include "bracket.h"
 #include "colour.h"
 #include "edgecam/params.h"
 #include "edgecam/pipeline.h"
@@ -75,28 +82,6 @@ private:
     size_t bytes_ = 0;
 };
 
-int ceilDiv(int a, int b) { return (a + b - 1) / b; }
-
-// Upper bound on what alignFrame and residualStats allocate for one alternate frame beyond the output field (read from
-// align.cpp): per level at most the coarser field, three candidate fields (8 bytes per tile each), three uint64 distance
-// sums, the scored, start and result fields and one more sum array: under 96 bytes per tile of that level (at L0 the
-// zero-bias check adds a zero field and two sum arrays, 24 bytes, after the candidates are gone); plus the residual
-// ratios (8 bytes per L0 tile).
-size_t alignTransientBytes(int greyWidth, int greyHeight) {
-    const size_t tiles0 = size_t(greyWidth / 8 + 1) * size_t(greyHeight / 8 + 1);
-    size_t tiles = tiles0;
-    int w = greyWidth, h = greyHeight;
-    for (int level = 1; level < 4; ++level) {
-        const int steps = level == 1 ? 1 : 2;   // L1 = L0 / 2, L2 = L1 / 4, L3 = L2 / 4
-        for (int s = 0; s < steps; ++s) {
-            w = ceilDiv(w, 2);
-            h = ceilDiv(h, 2);
-        }
-        tiles += size_t(ceilDiv(w, 8)) * size_t(ceilDiv(h, 8));
-    }
-    return 96 * tiles + 8 * tiles0;
-}
-
 double meanBlack(const FrameMetadata& m) {
     double b = 0;
     for (float v : m.blackLevel) b += double(v) / 4;
@@ -144,6 +129,7 @@ std::string formatG(double v) {
 struct Selection {
     std::vector<int> base;        // positions in burst.frames of the base frames used, ascending
     int longPos = -1;             // position of the long frame, -1 if none
+    bool fuse = false;            // a long frame is present and params.bracket.enabled: it is kept and fused
     std::vector<int> candidates;  // reference candidates: indices into base (so, after selection, into the kept frames)
 };
 
@@ -175,12 +161,13 @@ Status Run::checks(Selection* sel) {
     // Roles: base frames are merged; at most one long frame.
     std::vector<int> bases, longs;
     for (int n = 0; n < available; ++n) (burst.frames[size_t(n)].role == FrameRole::kLong ? longs : bases).push_back(n);
-    rep.framesAvailable = std::max(burst.framesAvailable, int(bases.size()));
+    rep.framesAvailable = std::max(burst.framesAvailable, int(bases.size()));   // base frames only (M3 5.1)
     if (longs.size() > 1)
         return invalid("at most one long frame (frames " + std::to_string(manifestIndexOf(burst, longs[0])) + " and " +
                        std::to_string(manifestIndexOf(burst, longs[1])) + " are long)");
     if (bases.empty()) return invalid("no base frames (only a long frame)");
     sel->longPos = longs.empty() ? -1 : longs.front();
+    sel->fuse = sel->longPos >= 0 && params.bracket.enabled;
 
     // Base selection: the first maxFrames, or with a shutter time those nearest it.
     const bool byShutter = burst.shutterTimestampNs != 0;
@@ -212,7 +199,16 @@ Status Run::checks(Selection* sel) {
 
     if (sel->longPos >= 0) {
         const FrameMetadata& l = burst.frames[size_t(sel->longPos)];
+        rep.bracket.present = true;
+        rep.bracket.longIndex = l.manifestIndex;
+        // A zero exposure or ISO makes the ratio inf or NaN; inf would pass minRatio.
+        if (l.exposureNs <= 0 || l.iso <= 0 || first.exposureNs <= 0 || first.iso <= 0)
+            return invalid("long frame ratio undefined: exposure and ISO must be positive (long frame " +
+                           std::to_string(l.manifestIndex) + ": " + std::to_string(l.exposureNs) + " ns at ISO " +
+                           std::to_string(l.iso) + ", base frame " + std::to_string(first.manifestIndex) + ": " +
+                           std::to_string(first.exposureNs) + " ns at ISO " + std::to_string(first.iso) + ")");
         const double ratio = (double(l.exposureNs) * double(l.iso)) / (double(first.exposureNs) * double(first.iso));
+        rep.bracket.nominalRatio = ratio;
         if (!(ratio >= params.bracket.minRatio))   // also refuses NaN
             return invalid("long frame ratio below " + formatG(params.bracket.minRatio) + " (nominal " + formatG(ratio) +
                            ", frame " + std::to_string(l.manifestIndex) + ")");
@@ -257,17 +253,24 @@ Status Run::checks(Selection* sel) {
             if (!m.halNoiseProfile)
                 return invalid("no calibration and no HAL noise profile (frame " + std::to_string(m.manifestIndex) + ")");
         }
+        // The long frame's noise comes from its own profile (fusion weights it by it).
+        if (sel->fuse && !burst.frames[size_t(sel->longPos)].halNoiseProfile)
+            return invalid("no calibration and no HAL noise profile (frame " +
+                           std::to_string(burst.frames[size_t(sel->longPos)].manifestIndex) + ")");
     }
 
-    const size_t estimate = estimatePeakBytes(w, h, used, params);
+    // A long frame that is not fused is dropped at selection and not counted.
+    const int longCount = sel->fuse ? 1 : 0;
+    const size_t estimate = estimatePeakBytes(w, h, used, longCount, params);
     rep.estimatedPeakBytes = estimate;
     if (estimate > params.memoryBudgetBytes) {
-        const int fit = std::min({maxFramesWithinBudget(w, h, params), params.maxFrames, available});
+        const int fit = std::min({maxFramesWithinBudget(w, h, longCount, params), params.maxFrames, int(bases.size())});
         return {StatusCode::kBudgetExceeded,
-                "estimated peak " + std::to_string(estimate) + " bytes for " + std::to_string(used) + " frames of " +
-                    std::to_string(w) + "x" + std::to_string(h) + " exceeds the memory budget of " +
-                    std::to_string(params.memoryBudgetBytes) + " bytes; the budget fits at most " + std::to_string(fit) +
-                    " frames"};
+                "estimated peak " + std::to_string(estimate) + " bytes for " + std::to_string(used) + " frames" +
+                    (longCount > 0 ? std::string(" and a long frame") : std::string()) + " of " + std::to_string(w) + "x" +
+                    std::to_string(h) + " exceeds the memory budget of " + std::to_string(params.memoryBudgetBytes) +
+                    " bytes; the budget fits at most " + std::to_string(fit) + " frames" +
+                    (longCount > 0 ? std::string(" with the long frame") : std::string())};
     }
     return {};
 }
@@ -276,7 +279,11 @@ Status Run::execute() {
     rep.folder = burst.sourceFolder;
     rep.cameraId = burst.cameraId;
     rep.model = burst.model;
-    rep.framesAvailable = std::max(burst.framesAvailable, int(burst.frames.size()));
+    rep.buildFingerprint = burst.buildFingerprint;
+    // framesAvailable counts base frames only (M3 5.1), also when a check fails before the roles are split.
+    int baseCount = 0;
+    for (const FrameMetadata& m : burst.frames) baseCount += m.role == FrameRole::kBase ? 1 : 0;
+    rep.framesAvailable = std::max(burst.framesAvailable, baseCount);
     // Report indices are manifest indices; a frame not from a folder is known by its position at entry.
     for (size_t n = 0; n < burst.frames.size(); ++n)
         if (burst.frames[n].manifestIndex < 0) burst.frames[n].manifestIndex = int(n);
@@ -286,31 +293,41 @@ Status Run::execute() {
 
     const int w = burst.width, h = burst.height, gw = w / 2, gh = h / 2;
     const size_t frameSize = size_t(w) * size_t(h);
-    // Only the frames used take part; the others are freed now, before anything is tracked. The long frame goes into a
-    // buffer of its own, so the merge sees base frames only.
+    // Only the frames used take part; the others are freed now, before anything is tracked. A long frame that is fused
+    // goes into a buffer of its own, so the merge sees base frames only; one that is not (bracket.enabled false) is
+    // freed with the dropped frames.
     detail::LongFrame longFrame;
-    detail::selectFrames(burst, sel.base, sel.longPos, &longFrame);
-    if (sel.longPos >= 0) {
-        // Bracket fusion is not built yet (M3 Task 3): the long frame is released unused.
-        std::vector<uint16_t>().swap(longFrame.pixels);
-        rep.warnings.push_back("long frame ignored: bracketing not built");
-    }
+    detail::selectFrames(burst, sel.base, sel.fuse ? sel.longPos : -1, &longFrame);
     Tracked frames(budget);
     if (!frames.add(burst.pixels.size() * sizeof(uint16_t))) return overBudget("frames", burst.pixels.size() * 2, budget);
+    Tracked longBytes(budget);
+    if (!longBytes.add(longFrame.pixels.size() * sizeof(uint16_t)))
+        return overBudget("long frame", longFrame.pixels.size() * 2, budget);
 
-    // Hot pixels (6.2), in place before anything else. Noise at the burst's ISO and exposure (frame 0; all frames
-    // agree within 1 %).
+    // The long frame's noise at its own ISO and exposure (its own HAL profile when uncalibrated): hot pixels and fusion.
+    PlaneNoise longNoise;
+    if (sel.fuse)
+        if (Status s = noiseFor(cal, longFrame.meta, &longNoise); !s.ok()) return s;
+
+    // Hot pixels (6.2; M3 6.3 step 3), in place before anything else. The base frames at the burst's ISO and exposure
+    // (frame 0; all agree within 1 %), the long frame at its own. hotPixelsCorrected sums the two counts.
     Clock::time_point t = Clock::now();
     if (cal != nullptr) {
         PlaneNoise n0;
         if (Status s = noiseFor(cal, burst.frames.front(), &n0); !s.ok()) return s;
         const std::vector<HotPixel> hot = activeHotPixels(*cal, n0, burst.frames.front().iso, burst.frames.front().exposureNs);
-        rep.hotPixelsCorrected = correctHotPixels(hot, w, h, used, burst.pixels.data());
+        int corrected = correctHotPixels(hot, w, h, used, burst.pixels.data());
+        if (sel.fuse) {
+            const std::vector<HotPixel> hotLong = activeHotPixels(*cal, longNoise, longFrame.meta.iso, longFrame.meta.exposureNs);
+            corrected += correctHotPixels(hotLong, w, h, 1, longFrame.pixels.data());
+        }
+        rep.hotPixelsCorrected = corrected;
     }
     rep.timingsMs.hotPixels = msSince(t);
 
     // Reference (6.3; M3 D8): grey (pyramid level 0) of the candidates, the first 3 base frames or the 3 nearest the
-    // shutter. Their pyramids are kept for alignment.
+    // shutter. Their pyramids are kept for alignment; the reference's is kept for bracket fusion too (built here for a
+    // single base frame).
     t = Clock::now();
     const std::vector<int> candidates = used > 1 ? sel.candidates : std::vector<int>{};
     std::vector<Pyramid> cached(static_cast<size_t>(used));
@@ -327,6 +344,8 @@ Status Run::execute() {
     const int ref = used > 1 ? candidates[size_t(best)] : 0;
     rep.referenceIndex = manifestIndexOf(burst, ref);
     const FrameMetadata& refMeta = burst.frames[size_t(ref)];
+    if (sel.fuse && used == 1)
+        if (Status s = buildPyramid(burst.pixels.data(), w, h, budget, &cached[0]); !s.ok()) return s;
     rep.timingsMs.reference = msSince(t);
 
     PlaneNoise noise;
@@ -385,6 +404,9 @@ Status Run::execute() {
             records.release(tiles * 4);
         }
     }
+    // The reference pyramid stays for bracket fusion (stage A counts two pyramids; the merge needs neither).
+    Pyramid refPyr;
+    if (sel.fuse) refPyr = std::move(cached[size_t(ref)]);
     cached.clear();
     rep.timingsMs.align = msSince(t);
 
@@ -408,6 +430,42 @@ Status Run::execute() {
     std::vector<uint16_t>().swap(burst.pixels);
     frames.releaseAll();
     rep.timingsMs.merge = msSince(t);
+
+    // Bracket fusion (M3 6.3 step 6): normalise, align against the reference pyramid, measure the ratio, fuse into merged
+    // (base units). bracketMerge releases the reference pyramid after alignment; the long frame goes right after.
+    if (sel.fuse) {
+        BracketInputs in;
+        in.merged = &merged;
+        in.longFrame = longFrame.pixels.data();
+        in.longMeta = &longFrame.meta;
+        in.refMeta = &refKept;
+        in.width = w;
+        in.height = h;
+        in.refPyramid = &refPyr;
+        in.baseNoise = &noise;
+        in.longNoise = &longNoise;
+        in.baseFrames = used;
+        BracketStats st;
+        if (Status s = bracketMerge(in, params.bracket, params.align, budget, &st); !s.ok()) return s;
+        refPyr = Pyramid{};
+        std::vector<uint16_t>().swap(longFrame.pixels);
+        longBytes.releaseAll();
+        BracketReport& br = rep.bracket;
+        br.used = true;
+        br.nominalRatio = st.nominalRatio;
+        br.measuredRatio = st.measuredRatio;
+        br.ratioUsed = st.ratioUsed;
+        br.ratioSource = st.ratioSource;
+        br.longWeightFraction = st.longWeightFraction;
+        br.clippedFraction = st.clippedFraction;
+        br.motionRejectedFraction = st.motionRejectedFraction;
+        br.realigned = st.realigned;
+        br.alignPasses = st.alignPasses;
+        br.converged = st.converged;
+        rep.timingsMs.bracketAlign = st.alignMs;
+        rep.timingsMs.bracketFuse = st.fuseMs;
+        for (const std::string& wmsg : st.warnings) rep.warnings.push_back(wmsg);
+    }
 
     // Linear output (6.7): DN above black over (white - black), scaled to 16 bits. The gain map is attached only once
     // the finish has applied it (below).
@@ -480,8 +538,10 @@ void selectFrames(BurstInput& burst, const std::vector<int>& positions, int long
     const size_t frameSize = size_t(burst.width) * size_t(burst.height);
     if (longPosition >= 0 && longOut != nullptr) {
         const auto begin = burst.pixels.begin() + std::ptrdiff_t(frameSize * size_t(longPosition));
-        longOut->meta = burst.frames[size_t(longPosition)];
-        longOut->pixels.assign(begin, begin + std::ptrdiff_t(frameSize));
+        // The frame shares burst.pixels with the base frames, so its pixels can only leave by a copy into an exactly
+        // sized buffer; the shared buffer is freed below, before this returns, so afterwards the frame exists once.
+        longOut->meta = std::move(burst.frames[size_t(longPosition)]);
+        std::vector<uint16_t>(begin, begin + std::ptrdiff_t(frameSize)).swap(longOut->pixels);
     }
     bool prefix = true;
     for (size_t k = 0; k < positions.size(); ++k) prefix = prefix && positions[k] == int(k);

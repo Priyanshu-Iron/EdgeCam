@@ -121,14 +121,6 @@ fun ProbeScreen() {
 }
 
 @Composable
-private fun LabeledValue(label: String, text: String) {
-    Column {
-        Text(label, style = MaterialTheme.typography.labelMedium)
-        Text(text, style = MaterialTheme.typography.bodySmall)
-    }
-}
-
-@Composable
 private fun ActiveTests(probe: ProbeViewModel) {
     val roles by probe.roles.collectAsStateWithLifecycle()
     val state by probe.state.collectAsStateWithLifecycle()
@@ -144,7 +136,8 @@ private fun ActiveTests(probe: ProbeViewModel) {
         needsReprobe = stale
     }
     val running by probe.running.collectAsStateWithLifecycle()
-    val busy = running || state is ProbeState.Running || state is ProbeState.AwaitingSetup || state == ProbeState.PausedThermal
+    val gateBusy by CameraGate.busy.collectAsStateWithLifecycle()
+    val busy = running || gateBusy || state is ProbeState.Running || state is ProbeState.AwaitingSetup || state == ProbeState.PausedThermal
 
     Text("Active tests", style = MaterialTheme.typography.titleMedium)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -163,16 +156,7 @@ private fun ActiveTests(probe: ProbeViewModel) {
             Button(enabled = !busy, onClick = { cameraId?.let { probe.start(it, resume = true) } }) { Text("Continue") }
         }
     }
-    when (val s = state) {
-        is ProbeState.Running -> Text("Running ${s.test} (${s.index} of ${s.total})")
-        ProbeState.PausedThermal -> Text("Paused: phone is hot")
-        is ProbeState.AwaitingSetup -> {
-            Text(s.instruction)
-            Button(onClick = { probe.confirmSetup() }) { Text("Ready") }
-        }
-        is ProbeState.Done -> Text("Done")
-        ProbeState.Idle -> Unit
-    }
+    RunProgress(state, onReady = { probe.confirmSetup() })
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     saved.forEach { (name, result) ->
         LabeledValue(name, "${result.verdict.name.lowercase()}${result.reason?.let { ": $it" }.orEmpty()}")

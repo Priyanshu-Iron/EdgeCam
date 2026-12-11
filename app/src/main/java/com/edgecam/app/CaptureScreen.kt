@@ -75,11 +75,11 @@ fun CaptureScreen() {
     val context = LocalContext.current
     val activity = LocalActivity.current
     val probe: ProbeViewModel = viewModel()
-    val probeRunning by probe.running.collectAsStateWithLifecycle()
+    val probeRunning by CameraGate.busy.collectAsStateWithLifecycle()
     DisposableEffect(activity) {
         activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        // A probe run keeps the screen on by itself; MainActivity clears the flag when it ends.
-        onDispose { if (!probe.running.value) activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        // A probe or calibration run keeps the screen on by itself; MainActivity clears the flag when it ends.
+        onDispose { if (!CameraGate.busy.value) activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
     val manager = remember { context.getSystemService(CameraManager::class.java) }
@@ -149,7 +149,7 @@ fun CaptureScreen() {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (probeRunning) {
-            Text("A probe run is in progress.", modifier = Modifier.align(Alignment.CenterHorizontally))
+            Text("A probe or calibration run is in progress.", modifier = Modifier.align(Alignment.CenterHorizontally))
         } else AndroidView(
             modifier = Modifier.fillMaxWidth(0.6f).aspectRatio(PREVIEW_HEIGHT.toFloat() / PREVIEW_WIDTH).align(Alignment.CenterHorizontally),
             factory = { viewContext ->

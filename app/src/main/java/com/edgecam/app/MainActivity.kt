@@ -23,21 +23,25 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    // Created here so each registers with CameraGate before any tab shows.
     private val probe: ProbeViewModel by viewModels()
+    private val calibration: CalibrationViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Creates the app-specific external files directory so adb can reach it.
         getExternalFilesDir(null)
+        // Touch both view models now so each has registered its cancel hook with CameraGate.
+        listOf<Any>(probe, calibration)
         // Observed here, not in a screen, so it holds whichever tab is showing. A backgrounded app loses the camera,
         // which would be recorded as a hardware verdict; a rotation keeps the run.
         lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_STOP && !isChangingConfigurations) probe.cancelRun()
+                if (event == Lifecycle.Event.ON_STOP && !isChangingConfigurations) CameraGate.cancelAll()
             },
         )
         lifecycleScope.launch {
-            probe.running.collect { running ->
+            CameraGate.busy.collect { running ->
                 if (running) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
@@ -57,7 +61,8 @@ class MainActivity : ComponentActivity() {
                         }
                         when (tab) {
                             0 -> ProbeScreen()
-                            else -> CaptureScreen()
+                            1 -> CaptureScreen()
+                            else -> CalibrationScreen()
                         }
                     }
                 }
@@ -66,6 +71,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
-        val TABS = listOf("Probe", "Capture")
+        val TABS = listOf("Probe", "Capture", "Calibrate")
     }
 }

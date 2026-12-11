@@ -63,13 +63,15 @@ class ProbeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val sequencer = RunSequencer<RunHandle>(viewModelScope)
 
-    /** Held by whoever has the camera open (a probe run, the Capture tab's preview or a burst), so the two never overlap. */
-    val cameraMutex = Mutex()
+    /** Held by whoever has the camera open (a probe or calibration run, the Capture tab's preview or a burst); see [CameraGate]. */
+    val cameraMutex: Mutex get() = CameraGate.mutex
 
     /** True from the moment a run is started until its cleanup has finished. */
     val running: StateFlow<Boolean> = sequencer.running
 
     init {
+        CameraGate.registerCancel(OWNER) { cancelRun() }
+        viewModelScope.launch { running.collect { CameraGate.setRunning(OWNER, it) } }
         viewModelScope.launch(Dispatchers.Default) {
             try {
                 _roles.value = CameraRoles.resolve(dumper)
@@ -141,7 +143,12 @@ class ProbeViewModel(application: Application) : AndroidViewModel(application) {
     private fun appVersion(): String = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
 
     override fun onCleared() {
+        CameraGate.unregister(OWNER)
         gyro.stop()
         thermal.stop()
+    }
+
+    private companion object {
+        const val OWNER = "probe"
     }
 }

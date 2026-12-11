@@ -1,0 +1,160 @@
+"""pull.sh calibration options, run against a fake adb (a Python script over a fake phone folder)."""
+import json
+import os
+import pathlib
+import shutil
+import stat
+import subprocess
+import sys
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+FIXTURE = ROOT / "testdata" / "calibration_v1" / "0"
+PHONE_FILES = "/sdcard/Android/data/com.edgecam.app/files"
+
+FAKE_ADB = r'''#!__PY__
+import os, shutil, subprocess, sys
+phone = os.environ["FAKE_PHONE"]
+root = os.path.join(phone, "files")
+with open(os.environ["FAKE_ADB_LOG"], "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+PFX = "__PFX__"
+
+def local(p):
+    return root + p[len(PFX):] if p.startswith(PFX) else p
+
+args = sys.argv[1:]
+if args[0] == "shell":
+    cmd = " ".join(args[1:]).replace(PFX, root)
+    if sys.platform == "darwin":
+        cmd = cmd.replace("stat -c %s", "stat -f %z")
+    sys.exit(subprocess.call(["sh", "-c", cmd]))
+if args[0] == "pull":
+    src, dest = local(args[1]), args[2]
+    os.makedirs(dest, exist_ok=True)
+    shutil.copytree(src, os.path.join(dest, os.path.basename(src.rstrip("/"))))
+    sys.exit(0)
+if args[0] == "push":
+    src, dest = args[1], local(args[2])
+    os.makedirs(dest, exist_ok=True)
+    if src.endswith("/."):
+        shutil.copytree(src[:-2], dest, dirs_exist_ok=True)
+    else:
+        shutil.copy(src, dest)
+    sys.exit(0)
+sys.exit("fake adb: unsupported " + " ".join(args))
+'''
+
+
+@pytest.fixture
+def rig(tmp_path):
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    adb = fakebin / "adb"
+    adb.write_text(FAKE_ADB.replace("__PY__", sys.executable).replace("__PFX__", PHONE_FILES))
+    adb.chmod(adb.stat().st_mode | stat.S_IEXEC)
+    py = fakebin / "python"  # a wrapper, not a symlink, so a venv interpreter keeps its site-packages
+    py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    py.chmod(py.stat().st_mode | stat.S_IEXEC)
+    phone = tmp_path / "phone"
+    (phone / "files").mkdir(parents=True)
+    data = tmp_path / "data"
+    data.mkdir()
+    log = tmp_path / "adb.log"
+    log.write_text("")
+    env = dict(os.environ, PATH=f"{fakebin}{os.pathsep}{os.environ['PATH']}", EDGECAM_DATA=str(data),
+               FAKE_PHONE=str(phone), FAKE_ADB_LOG=str(log))
+
+    class Rig:
+        pass
+
+    r = Rig()
+    r.phone, r.data, r.log, r.env = phone / "files", data, log, env
+    r.run = lambda *a: subprocess.run(["bash", str(ROOT / "tools" / "pull.sh"), *a], env=env, capture_output=True,
+                                      text=True, cwd=ROOT)
+    r.adb_calls = lambda verb: [ln for ln in log.read_text().splitlines() if ln.startswith(verb + " ")]
+    return r
+
+
+def make_run(base, run_id, files):
+    d = base / "calibration" / "runs" / run_id
+    for name, size in files.items():
+        p = d / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"x" * size)
+    return d
+
+
+def test_calibration_runs_copies_new_and_skips_present(rig):
+    make_run(rig.phone, "run-a", {"calibration_run.json": 10, "bursts/b1/f.raw": 100})
+    make_run(rig.phone, "run-b", {"calibration_run.json": 10})
+    make_run(rig.data, "run-c", {"calibration_run.json": 10})
+    make_run(rig.phone, "run-c", {"calibration_run.json": 10})
+    res = rig.run("--calibration-runs")
+    assert res.returncode == 0, res.stderr
+    assert (rig.data / "calibration/runs/run-a/bursts/b1/f.raw").stat().st_size == 100
+    assert (rig.data / "calibration/runs/run-b/calibration_run.json").is_file()
+    assert "skip run-c (present)" in res.stdout
+    assert len(rig.adb_calls("pull")) == 2
+
+
+def test_delete_pulled_runs_keeps_size_mismatch(rig):
+    make_run(rig.phone, "run-ok", {"calibration_run.json": 10, "bursts/f.raw": 50})
+    make_run(rig.phone, "run-bad", {"calibration_run.json": 10, "bursts/f.raw": 50})
+    make_run(rig.data, "run-bad", {"calibration_run.json": 10, "bursts/f.raw": 49})  # already local, differs
+    res = rig.run("--calibration-runs", "--delete-pulled-runs")
+    assert res.returncode == 0, res.stderr
+    assert not (rig.phone / "calibration/runs/run-ok").exists()
+    assert (rig.phone / "calibration/runs/run-bad").exists()
+    assert "deleted run-ok" in res.stdout
+    assert "kept run-bad: size differs" in res.stdout
+
+
+def test_delete_pulled_runs_keeps_file_count_mismatch(rig):
+    make_run(rig.phone, "run-x", {"a": 5, "b": 5})
+    make_run(rig.data, "run-x", {"a": 5, "c/d": 5})  # 2 files, 10 bytes
+    make_run(rig.data, "run-x", {"e": 0})  # now 3 files, 10 bytes
+    res = rig.run("--calibration-runs", "--delete-pulled-runs")
+    assert "kept run-x: size differs" in res.stdout
+    assert (rig.phone / "calibration/runs/run-x").exists()
+
+
+def test_delete_requires_calibration_runs(rig):
+    res = rig.run("--delete-pulled-runs")
+    assert res.returncode == 2
+
+
+def test_push_calibration_pushes_three_files(rig):
+    res = rig.run("--push-calibration", str(FIXTURE))
+    assert res.returncode == 0, res.stderr
+    pushed = sorted(p.name for p in (rig.phone / "calibration/incoming/0").iterdir())
+    assert pushed == ["calibration.json", "hotpixels.bin", "shading_gain.bin"]
+    assert len(rig.adb_calls("push")) == 1
+
+
+def test_push_calibration_rejects_schema_2(rig, tmp_path):
+    bad = tmp_path / "bad" / "0"
+    shutil.copytree(FIXTURE, bad)
+    doc = json.loads((bad / "calibration.json").read_text())
+    doc["schemaVersion"] = 2
+    (bad / "calibration.json").write_text(json.dumps(doc))
+    res = rig.run("--push-calibration", str(bad))
+    assert res.returncode == 2
+    assert "schemaVersion 2 is not supported" in res.stdout + res.stderr
+    assert rig.adb_calls("push") == []
+
+
+def test_pull_calibration_copies_store(rig):
+    store = rig.phone / "calibration/store/0"
+    store.mkdir(parents=True)
+    (store / "calibration.json").write_text("{}")
+    res = rig.run("--pull-calibration")
+    assert res.returncode == 0, res.stderr
+    assert (rig.data / "calibration/phone-store/0/calibration.json").is_file()
+
+
+def test_nothing_to_do_mentions_new_flags(rig):
+    res = rig.run()
+    assert res.returncode == 2
+    assert "--calibration-runs" in res.stderr and "--pull-calibration" in res.stderr

@@ -1,11 +1,16 @@
 # Pull EdgeCam data from the phone, or push profile overrides. Needs: . .\tools\env.ps1 (EDGECAM_DATA, adb on PATH).
 # Usage: .\tools\pull.ps1 [-Bursts] [-Profile] [-Stock <n>] [-PushOverrides <file>]
+#        [-CalibrationRuns [-DeletePulledRuns]] [-PushCalibration <dir>] [-PullCalibration]
 # Access mode comes from the "# ADB_FILES_ACCESS: direct|run-as" comment on the first line of tools\env.ps1.
 param(
     [switch]$Bursts,
     [switch]$Profile,
     [int]$Stock = 0,
-    [string]$PushOverrides = ''
+    [string]$PushOverrides = '',
+    [switch]$CalibrationRuns,
+    [switch]$DeletePulledRuns,
+    [string]$PushCalibration = '',
+    [switch]$PullCalibration
 )
 $ErrorActionPreference = 'Stop'
 if (-not $env:EDGECAM_DATA) { throw 'dot-source tools\env.ps1 first' }
@@ -14,7 +19,10 @@ $files = "/sdcard/Android/data/$pkg/files"
 $first = Get-Content (Join-Path $PSScriptRoot 'env.ps1') -TotalCount 1
 if ($first -notmatch '^#\s*ADB_FILES_ACCESS:\s*(direct|run-as)') { throw "tools\env.ps1 first line must be '# ADB_FILES_ACCESS: direct' or 'run-as'" }
 $mode = $Matches[1]
-if (-not ($Bursts -or $Profile -or $Stock -gt 0 -or $PushOverrides)) { throw 'nothing to do: use -Bursts, -Profile, -Stock <n> or -PushOverrides <file>' }
+if (-not ($Bursts -or $Profile -or $Stock -gt 0 -or $PushOverrides -or $CalibrationRuns -or $PushCalibration -or $PullCalibration)) {
+    throw 'nothing to do: use -Bursts, -Profile, -Stock <n>, -PushOverrides <file>, -CalibrationRuns, -PushCalibration <dir> or -PullCalibration'
+}
+if ($DeletePulledRuns -and -not $CalibrationRuns) { throw '-DeletePulledRuns needs -CalibrationRuns' }
 
 if ($Bursts) {
     $dest = Join-Path $env:EDGECAM_DATA 'bursts'
@@ -65,4 +73,78 @@ if ($PushOverrides) {
         adb shell rm /data/local/tmp/profile_overrides.json
     }
     Write-Host 'pushed overrides'
+}
+
+function Invoke-Phone([string]$cmd) {
+    if ($mode -eq 'direct') { adb shell $cmd } else { adb shell "run-as $pkg $cmd" }
+}
+function Get-PhonePath([string]$rel) { if ($mode -eq 'direct') { "$files/$rel" } else { "files/$rel" } }
+function Copy-PhoneDir([string]$rel, [string]$destDir) {
+    New-Item -ItemType Directory -Force $destDir | Out-Null
+    if ($mode -eq 'direct') {
+        adb pull "$files/$rel" "$destDir\" | Out-Null
+    } else {
+        $name = Split-Path $rel -Leaf
+        $parent = (Split-Path $rel -Parent).Replace('\', '/')
+        $tar = Join-Path $env:TEMP "$name.tar"
+        cmd /c "adb exec-out run-as $pkg tar -c -C files/$parent $name > `"$tar`""
+        tar -x -f $tar -C $destDir
+        Remove-Item $tar
+    }
+}
+function Get-LocalStats([string]$dir) {
+    $m = Get-ChildItem $dir -Recurse -File | Measure-Object -Property Length -Sum
+    @{ Count = [int]$m.Count; Bytes = [long]$m.Sum }
+}
+
+if ($CalibrationRuns) {
+    $dest = Join-Path $env:EDGECAM_DATA 'calibration\runs'
+    New-Item -ItemType Directory -Force $dest | Out-Null
+    $names = Invoke-Phone "ls $(Get-PhonePath 'calibration/runs')" | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+    foreach ($name in $names) {
+        $local = Join-Path $dest $name
+        if (Test-Path $local) { Write-Host "skip $name (present)" } else { Write-Host "pull $name"; Copy-PhoneDir "calibration/runs/$name" $dest }
+        if ($DeletePulledRuns) {
+            $phonePath = Get-PhonePath "calibration/runs/$name"
+            $pc = [int](Invoke-Phone "find $phonePath -type f | wc -l" | Select-Object -First 1).Trim()
+            $pb = [long](Invoke-Phone "find $phonePath -type f -exec stat -c %s {} +" | ForEach-Object { [long]$_.Trim() } | Measure-Object -Sum).Sum
+            $stats = Get-LocalStats $local
+            if ($pc -eq $stats.Count -and $pb -eq $stats.Bytes) {
+                Invoke-Phone "rm -r $phonePath" | Out-Null
+                Write-Host "deleted $name on the phone ($($stats.Count) files, $($stats.Bytes) bytes)"
+            } else {
+                Write-Host "kept ${name}: size differs (phone $pc files $pb bytes, local $($stats.Count) files $($stats.Bytes) bytes)"
+            }
+        }
+    }
+}
+
+if ($PullCalibration) {
+    $tmp = Join-Path $env:TEMP ("edgecam_store_" + [guid]::NewGuid())
+    Copy-PhoneDir 'calibration/store' $tmp
+    $target = Join-Path $env:EDGECAM_DATA 'calibration\phone-store'
+    if (Test-Path $target) { Remove-Item -Recurse -Force $target }
+    New-Item -ItemType Directory -Force (Split-Path $target) | Out-Null
+    Move-Item (Join-Path $tmp 'store') $target
+    Remove-Item $tmp
+    Write-Host "calibration store -> $target"
+}
+
+if ($PushCalibration) {
+    if (-not (Test-Path $PushCalibration)) { throw "no such folder: $PushCalibration" }
+    $py = 'import sys; sys.path.insert(0, sys.argv[1]); from edgecam_tools import calib_store; p = calib_store.validate(sys.argv[2]); print(chr(10).join(p)); sys.exit(1 if p else 0)'
+    $problems = python -c $py $PSScriptRoot $PushCalibration
+    if ($LASTEXITCODE -ne 0) { Write-Host "not pushing ${PushCalibration}:"; Write-Host ($problems -join "`n"); exit 2 }
+    $camId = (Get-Content (Join-Path $PushCalibration 'calibration.json') -Raw | ConvertFrom-Json).cameraId
+    if ($camId -notmatch '^[A-Za-z0-9_-]+$') { throw "bad cameraId '$camId' in calibration.json" }
+    if ($mode -eq 'direct') {
+        adb shell "mkdir -p $files/calibration/incoming/$camId"
+        adb push "$PushCalibration/." "$files/calibration/incoming/$camId/" | Out-Null
+    } else {
+        adb shell 'rm -rf /data/local/tmp/calib_incoming && mkdir -p /data/local/tmp/calib_incoming'
+        adb push "$PushCalibration/." /data/local/tmp/calib_incoming/ | Out-Null
+        adb shell "run-as $pkg mkdir -p files/calibration/incoming/$camId && run-as $pkg cp -r /data/local/tmp/calib_incoming/. files/calibration/incoming/$camId/"
+        adb shell 'rm -r /data/local/tmp/calib_incoming'
+    }
+    Write-Host "pushed calibration for camera $camId; open the Calibrate tab to import it"
 }

@@ -2,6 +2,7 @@
 # Pull EdgeCam data from the phone, or push profile overrides. Needs: source tools/env.sh (EDGECAM_DATA, adb on PATH).
 # Usage: tools/pull.sh [--bursts] [--profile] [--stock N] [--push-overrides FILE]
 #                      [--calibration-runs [--delete-pulled-runs]] [--push-calibration DIR] [--pull-calibration]
+#                      [--jobs] [--photos]
 # Access mode comes from the "# ADB_FILES_ACCESS: direct|run-as" comment on the first line of tools/env.sh.
 set -euo pipefail
 
@@ -12,7 +13,7 @@ FILES=/sdcard/Android/data/$PKG/files
 MODE="$(head -n 1 "$HERE/env.sh" | sed -n 's/^# ADB_FILES_ACCESS: *\([a-z-]*\).*/\1/p')"
 case "$MODE" in direct|run-as) ;; *) echo "tools/env.sh first line must be '# ADB_FILES_ACCESS: direct' or 'run-as'" >&2; exit 2 ;; esac
 
-BURSTS=0 PROFILE=0 STOCK=0 OVERRIDES="" CALRUNS=0 DELPULLED=0 PUSHCAL="" PULLCAL=0
+BURSTS=0 PROFILE=0 STOCK=0 OVERRIDES="" CALRUNS=0 DELPULLED=0 PUSHCAL="" PULLCAL=0 JOBS=0 PHOTOS=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --bursts) BURSTS=1 ;;
@@ -23,12 +24,14 @@ while [ $# -gt 0 ]; do
     --delete-pulled-runs) DELPULLED=1 ;;
     --push-calibration) PUSHCAL="${2:?--push-calibration needs a store camera folder}"; shift ;;
     --pull-calibration) PULLCAL=1 ;;
+    --jobs) JOBS=1 ;;
+    --photos) PHOTOS=1 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
   shift
 done
-if [ "$BURSTS" = 0 ] && [ "$PROFILE" = 0 ] && [ "$STOCK" = 0 ] && [ -z "$OVERRIDES" ] && [ "$CALRUNS" = 0 ] && [ -z "$PUSHCAL" ] && [ "$PULLCAL" = 0 ]; then
-  echo "nothing to do: use --bursts, --profile, --stock N, --push-overrides FILE, --calibration-runs, --push-calibration DIR or --pull-calibration" >&2
+if [ "$BURSTS" = 0 ] && [ "$PROFILE" = 0 ] && [ "$STOCK" = 0 ] && [ -z "$OVERRIDES" ] && [ "$CALRUNS" = 0 ] && [ -z "$PUSHCAL" ] && [ "$PULLCAL" = 0 ] && [ "$JOBS" = 0 ] && [ "$PHOTOS" = 0 ]; then
+  echo "nothing to do: use --bursts, --profile, --stock N, --push-overrides FILE, --calibration-runs, --push-calibration DIR, --pull-calibration, --jobs or --photos" >&2
   exit 2
 fi
 [ "$DELPULLED" = 1 ] && [ "$CALRUNS" = 0 ] && { echo "--delete-pulled-runs needs --calibration-runs" >&2; exit 2; }
@@ -174,4 +177,29 @@ print("\n".join(probs)); sys.exit(1 if probs else 0)' "$PYTOOLS" "$PUSHCAL")"; t
     adb shell rm -r /data/local/tmp/calib_incoming
   fi
   echo "pushed calibration for camera $CAMID; open the Calibrate tab to import it"
+fi
+
+if [ "$JOBS" = 1 ]; then
+  mkdir -p "$EDGECAM_DATA/jobs"
+  # Assigned first so an adb failure stops the script instead of looking like "no jobs".
+  NAMES="$(phone_sh "ls $(rel jobs)")"
+  for name in $NAMES; do
+    case "$name" in *.json) ;; *) continue ;; esac
+    if [ -f "$EDGECAM_DATA/jobs/$name" ]; then echo "skip $name (present)"; continue; fi
+    echo "pull $name"
+    if [ "$MODE" = direct ]; then
+      adb pull "$FILES/jobs/$name" "$EDGECAM_DATA/jobs/.$name.partial" >/dev/null
+    else
+      adb exec-out "run-as $PKG cat files/jobs/$name" > "$EDGECAM_DATA/jobs/.$name.partial"
+    fi
+    mv "$EDGECAM_DATA/jobs/.$name.partial" "$EDGECAM_DATA/jobs/$name"
+  done
+fi
+
+if [ "$PHOTOS" = 1 ]; then
+  # EDGECAM_PICTURES only exists so tests can point the pull at a local folder.
+  PICS="${EDGECAM_PICTURES:-/sdcard/Pictures/EdgeCam}"
+  mkdir -p "$EDGECAM_DATA/photos"
+  adb pull "$PICS" "$EDGECAM_DATA/photos/" >/dev/null
+  echo "photos -> $EDGECAM_DATA/photos/$(basename "$PICS")"
 fi

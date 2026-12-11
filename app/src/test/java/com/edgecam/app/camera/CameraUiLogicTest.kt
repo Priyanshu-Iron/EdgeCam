@@ -155,6 +155,8 @@ class CameraUiLogicTest {
         logic.on(CameraEvent.ShutterReady(true))
         assertEquals(ShutterState.Unavailable("This camera has no RAW stream"), logic.state.shutter)
         logic.on(CameraEvent.Opened(calibrated = true))
+        assertEquals(ShutterState.Blocked(CameraUiLogic.OPENING), logic.state.shutter, "the ring is still filling")
+        logic.on(CameraEvent.ShutterReady(true))
         assertEquals(ShutterState.Ready, logic.state.shutter)
     }
 
@@ -196,6 +198,38 @@ class CameraUiLogicTest {
     }
 
     @Test
+    fun calibratedOpenSetsABaseline_olderUncalibratedJobsNoLongerShowTheChip() {
+        // Final review T13: the user calibrates after an uncalibrated photo; the next calibrated open clears the chip.
+        fun rec(id: String, at: Long, calibration: String?) = JobRecord(
+            jobId = id, createdAtMs = at, state = JobState.DONE, cameraId = "0", input = JobInput("memory"),
+            hotPath = "memory", paramsJson = "{}", rotationDegrees = 90, keepRaw = false, keepInputBurst = false,
+            calibrationDir = null, calibration = calibration,
+        )
+        val old = listOf(rec("a", 1_000, "none"))
+        assertEquals("none", CameraUiLogic.calibrationOutcome(old, "0"), "no baseline: the newest job decides")
+
+        // Loaded at open: the baseline is the open time (or a newer job's createdAt); older jobs are ignored.
+        val baseline = CameraUiLogic.calibrationBaseline(old, openMs = 2_000, loaded = true)
+        assertEquals(2_000L, baseline)
+        assertEquals(null, CameraUiLogic.calibrationOutcome(old, "0", baseline))
+        val logic = CameraUiLogic()
+        logic.on(CameraEvent.Opened(calibrated = true))
+        logic.on(CameraEvent.CalibrationOutcome(CameraUiLogic.calibrationOutcome(old, "0", baseline)))
+        assertEquals(emptyList(), logic.state.chips)
+
+        // A job after the baseline counts again, refused or not; one at the baseline does not.
+        assertEquals(null, CameraUiLogic.calibrationOutcome(listOf(rec("b", 2_000, "none")) + old, "0", baseline))
+        val refused = listOf(rec("c", 2_001, "refused: schema 2; processed uncalibrated")) + old
+        assertEquals("refused: schema 2; processed uncalibrated", CameraUiLogic.calibrationOutcome(refused, "0", baseline))
+
+        // A job clock ahead of the open time: the newest job's createdAt is the baseline.
+        assertEquals(5_000L, CameraUiLogic.calibrationBaseline(listOf(rec("d", 5_000, "none")), openMs = 2_000, loaded = true))
+        // The store did not load: no baseline, and the open itself shows the chip.
+        assertEquals(null, CameraUiLogic.calibrationBaseline(old, openMs = 2_000, loaded = false))
+        assertEquals("none", CameraUiLogic.calibrationOutcome(old, "0", null))
+    }
+
+    @Test
     fun closedSessionIsNotReady() {
         val logic = CameraUiLogic()
         logic.on(CameraEvent.Opened(calibrated = false))
@@ -208,7 +242,26 @@ class CameraUiLogicTest {
         assertEquals(ShutterState.Blocked(CameraUiLogic.OPENING), logic.state.shutter)
         assertFalse(logic.on(CameraEvent.ShutterPressed))
         logic.on(CameraEvent.Opened(calibrated = true))
+        assertEquals(ShutterState.Blocked(CameraUiLogic.OPENING), logic.state.shutter, "an old session's readiness does not carry over")
+        logic.on(CameraEvent.ShutterReady(true))
         assertEquals(ShutterState.Ready, logic.state.shutter)
+    }
+
+    @Test
+    fun afterOpen_notReadyUntilTheRingHasFrames() {
+        // Final review m3: right after open the ring is empty; a press would only fail with "no frames".
+        val logic = CameraUiLogic()
+        logic.on(CameraEvent.Closed)
+        logic.on(CameraEvent.Opened(calibrated = true))
+        assertEquals(ShutterState.Blocked(CameraUiLogic.OPENING), logic.state.shutter)
+        assertFalse(logic.on(CameraEvent.ShutterPressed))
+        logic.on(CameraEvent.ShutterReady(false)) // the camera's first value: ring still empty
+        assertEquals(ShutterState.Blocked(CameraUiLogic.OPENING), logic.state.shutter)
+        logic.on(CameraEvent.ShutterReady(true))
+        assertEquals(ShutterState.Ready, logic.state.shutter)
+        // Later, a pool shortage is the usual "Processing previous photo".
+        logic.on(CameraEvent.ShutterReady(false))
+        assertEquals(ShutterState.Blocked(CameraUiLogic.PROCESSING_PREVIOUS), logic.state.shutter)
     }
 
     @Test
@@ -217,6 +270,7 @@ class CameraUiLogicTest {
         assertTrue(logic.on(CameraEvent.ShutterPressed))
         logic.on(CameraEvent.Opened(calibrated = true))
         assertEquals(ShutterState.Capturing, logic.state.shutter)
+        logic.on(CameraEvent.ShutterReady(true))
         logic.on(CameraEvent.ShotCaptured)
         assertEquals(ShutterState.Ready, logic.state.shutter)
     }

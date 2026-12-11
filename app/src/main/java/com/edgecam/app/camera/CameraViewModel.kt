@@ -100,6 +100,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile private var opened = false
     private var holdsGate = false
     @Volatile private var calibrationDir: String? = null
+    /** Jobs created at or before this are ignored by the chip (set at a calibrated open, else null; T13). */
+    @Volatile private var calibrationBaselineMs: Long? = null
     @Volatile private var cameraId: String? = null
     private var sessionJobs: List<Job> = emptyList()
 
@@ -179,7 +181,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** D19: the newest finished job of the camera in use says whether its photo was processed uncalibrated. */
     private fun sendCalibrationOutcome() {
-        send(CameraEvent.CalibrationOutcome(CameraUiLogic.calibrationOutcome(latestJobs, cameraId)))
+        send(CameraEvent.CalibrationOutcome(CameraUiLogic.calibrationOutcome(latestJobs, cameraId, calibrationBaselineMs)))
     }
 
     /** True when a shutter press would start a capture now (the volume keys pass through otherwise). */
@@ -313,6 +315,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             val load = withContext(Dispatchers.IO) { calibrationStore.load(id) }
             calibrationDir = if (load is CalibrationLoad.Loaded) File(filesDir, "calibration/store/$id").path else null
+            calibrationBaselineMs = CameraUiLogic.calibrationBaseline(
+                latestJobs, System.currentTimeMillis(), loaded = load is CalibrationLoad.Loaded,
+            )
 
             val preview = ZslHdrCamera.previewSize(c)
             t.setDefaultBufferSize(preview.width, preview.height)
@@ -408,8 +413,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         send(CameraEvent.ShotCaptured)
+        // Ownership of the shot's pooled buffers is single-path (final review m4): submit releases them on a failure
+        // before the hand-over, and after it the hub (memory) or the burst writer (folder) does. Nothing here
+        // releases the shot once the job is queued.
+        val jobId = try {
+            submit(shot, s, dir)
+        } catch (e: CancellationException) {
+            send(CameraEvent.ShotFailed("cancelled"))
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "submit failed", e)
+            send(CameraEvent.ShotFailed(e.message ?: e.javaClass.simpleName))
+            return
+        }
         try {
-            val jobId = submit(shot, s, dir)
             // Spec 7 shutterReadyNs: when the pool can cover another shot after this one.
             if (cam.shutterReady.value && readySinceNs >= shot.shutterNs) {
                 hub?.recordShutterReady(jobId, readySinceNs)
@@ -419,50 +436,58 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     hub?.recordShutterReady(it, SystemClock.elapsedRealtimeNanos())
                 }
             }
-        } catch (e: CancellationException) {
-            shot.release()
-            throw e
         } catch (e: Exception) {
-            Log.w(TAG, "submit failed", e)
-            shot.release()
-            send(CameraEvent.ShotFailed(e.message ?: e.javaClass.simpleName))
+            // The job is queued and owns the frames; a timing that could not be written is only a missing field.
+            Log.w(TAG, "shutterReadyNs not recorded", e)
         }
     }
 
-    /** Builds the job record and hands the shot to processing (memory or burst folder). Returns the job id. */
+    /**
+     * Builds the job record and hands the shot to processing (memory or burst folder). Returns the job id.
+     * Buffer ownership: any failure before the hand-over releases [shot] here; [ProcessingHub.submitMemory] releases
+     * the input if enqueueing fails, and the folder path releases it in the writer's finally.
+     */
     private suspend fun submit(shot: Shot, s: HdrSettings, dir: String?): String {
-        val h = hub ?: withContext(Dispatchers.IO) { ProcessingHub.get(context) }.also { hub = it }
-        val nowMs = System.currentTimeMillis()
         val folderPath = s.hotPath == HotPath.FOLDER || s.keepInputBurst
-        val newestBase = shot.frames.lastOrNull { it.payload.entry.bracketRole != "long" } ?: shot.frames.last()
-        val result = newestBase.payload.result
-        var record = JobRecord(
-            jobId = withContext(Dispatchers.IO) { jobIds.newJobId(nowMs) },
-            createdAtMs = nowMs,
-            state = JobState.QUEUED,
-            cameraId = shot.cameraId,
-            input = JobInput("memory"),
-            hotPath = if (folderPath) "folder" else "memory",
-            paramsJson = HdrParams.paramsJson(s, s.keepRaw, gainMapSupported = Build.VERSION.SDK_INT >= 34),
-            rotationDegrees = shot.rotationDegrees,
-            keepRaw = s.keepRaw,
-            keepInputBurst = s.keepInputBurst,
-            calibrationDir = dir,
-            fNumber = result.get(CaptureResult.LENS_APERTURE)?.toDouble(),
-            focalLengthMm = result.get(CaptureResult.LENS_FOCAL_LENGTH)?.toDouble(),
-            ringFps = shot.ringFps,
-            warnings = shot.warnings,
-            timings = JobTimings(shutterNs = shot.shutterNs, longFrameNs = shot.longFrameNs, framesReadyNs = shot.framesReadyNs),
-        )
-        if (!folderPath) {
-            val input = ShotInput(
+        val h: ProcessingHub
+        var record: JobRecord
+        val input: ShotInput?
+        try {
+            h = hub ?: withContext(Dispatchers.IO) { ProcessingHub.get(context) }.also { hub = it }
+            val nowMs = System.currentTimeMillis()
+            val newestBase = shot.frames.lastOrNull { it.payload.entry.bracketRole != "long" } ?: shot.frames.last()
+            val result = newestBase.payload.result
+            record = JobRecord(
+                jobId = withContext(Dispatchers.IO) { jobIds.newJobId(nowMs) },
+                createdAtMs = nowMs,
+                state = JobState.QUEUED,
+                cameraId = shot.cameraId,
+                input = JobInput("memory"),
+                hotPath = if (folderPath) "folder" else "memory",
+                paramsJson = HdrParams.paramsJson(s, s.keepRaw, gainMapSupported = Build.VERSION.SDK_INT >= 34),
+                rotationDegrees = shot.rotationDegrees,
+                keepRaw = s.keepRaw,
+                keepInputBurst = s.keepInputBurst,
+                calibrationDir = dir,
+                fNumber = result.get(CaptureResult.LENS_APERTURE)?.toDouble(),
+                focalLengthMm = result.get(CaptureResult.LENS_FOCAL_LENGTH)?.toDouble(),
+                ringFps = shot.ringFps,
+                warnings = shot.warnings,
+                timings = JobTimings(shutterNs = shot.shutterNs, longFrameNs = shot.longFrameNs, framesReadyNs = shot.framesReadyNs),
+            )
+            input = if (folderPath) null else ShotInput(
                 manifestJson = BurstManifestJson.encode(shot.manifest),
                 colorJson = DngColor.toJson(shot.color),
                 frames = shot.frames.map { it.buffer },
                 shutterNs = shot.shutterNs,
                 releaseFrames = shot::release,
             )
-            h.submitMemory(input, record)
+        } catch (t: Throwable) {
+            shot.release()
+            throw t
+        }
+        if (input != null) {
+            h.submitMemory(input, record) // from here the hub owns the frames (released by it if enqueueing fails)
         } else {
             val folder = withContext(Dispatchers.IO) {
                 try {

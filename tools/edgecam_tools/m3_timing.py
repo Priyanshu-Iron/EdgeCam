@@ -84,6 +84,12 @@ def queue_context(jobs: list) -> dict:
     return out
 
 
+def is_uncalibrated(calibration) -> bool:
+    """The record's calibration says the photo was processed uncalibrated: "none", or a refused store
+    ("refused: <msg>; processed uncalibrated"). Same rule as the app's CameraUiLogic.isUncalibrated."""
+    return isinstance(calibration, str) and (calibration == "none" or calibration.startswith("refused"))
+
+
 def summarise(jobs: list, hot_path: str, context=None) -> dict:
     """Medians and p90 cover terminal DONE records only. Failed and non-terminal records are counted separately;
     peak RSS is the maximum over every record that has one (a failed job may hold the highest value)."""
@@ -111,7 +117,7 @@ def summarise(jobs: list, hot_path: str, context=None) -> dict:
         "peak_rss_max": max(rss) if rss else None,
         "ultra_hdr_count": sum(1 for j in done if j.get("ultraHdr") is True),
         "non_ultra_hdr_count": sum(1 for j in done if j.get("ultraHdr") is False),
-        "uncalibrated_count": sum(1 for j in done if j.get("calibration") == "none"),
+        "uncalibrated_count": sum(1 for j in done if is_uncalibrated(j.get("calibration"))),
         "failed_count": len(failed),
         "nonTerminal": len(nonterm), "nonTerminalJobs": [(j.get("jobId"), j.get("state")) for j in nonterm],
         "retriedJobs": [j.get("jobId") for j in jobs if isinstance(j.get("attempts"), int) and j["attempts"] > 1],

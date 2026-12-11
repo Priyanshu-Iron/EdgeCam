@@ -60,6 +60,50 @@ for d in platform-tools platforms/android-36 "build-tools/${bt#build-tools;}"; d
   [[ -d "$SDK/$d" ]] || { echo "SDK package missing after install: $d (licence not accepted? rerun with --accept-licenses or in a terminal)" >&2; exit 1; }
 done
 
+# ---- NDK and SDK CMake (C++ pipeline) -----------------------------------------
+# Skipped when any version is already installed (e.g. ndk;30.0.16248370, cmake;4.1.2).
+# Otherwise installs the newest stable package listed by sdkmanager. SDK CMake
+# includes Ninja; CMake 3.31 or later is required.
+if compgen -G "$SDK/ndk/*/build/cmake/android.toolchain.cmake" >/dev/null; then
+  echo "ndk: $(ls "$SDK/ndk" | sort -V | tail -1) already installed, skipping"
+else
+  ndk="$("$SDKMANAGER" --sdk_root="$SDK" --list 2>/dev/null \
+    | grep -Eo 'ndk;[0-9]+\.[0-9]+\.[0-9]+ ' | sed 's/ $//' | sort -t';' -k2 -V -u | tail -1)"
+  [[ -n "$ndk" ]] || { echo "no stable ndk found in sdkmanager --list" >&2; exit 1; }
+  echo "Installing $ndk"
+  "$SDKMANAGER" --sdk_root="$SDK" "$ndk"
+  [[ -d "$SDK/ndk/${ndk#ndk;}" ]] || { echo "SDK package missing after install: $ndk" >&2; exit 1; }
+fi
+sdk_cmake_ok=0
+for c in "$SDK"/cmake/*/bin/cmake; do
+  [[ -x "$c" ]] || continue
+  v="$(basename "$(dirname "$(dirname "$c")")")"
+  if [[ "$(printf '%s\n%s\n' 3.31.0 "$v" | sort -V | head -1)" == "3.31.0" ]]; then sdk_cmake_ok=1; fi
+done
+if (( sdk_cmake_ok )); then
+  echo "sdk cmake: $(ls "$SDK/cmake" | sort -V | tail -1) already installed, skipping"
+else
+  cm="$("$SDKMANAGER" --sdk_root="$SDK" --list 2>/dev/null \
+    | grep -Eo 'cmake;[0-9]+\.[0-9]+\.[0-9]+ ' | sed 's/ $//' | sort -t';' -k2 -V -u | tail -1)"
+  [[ -n "$cm" ]] || { echo "no cmake package found in sdkmanager --list" >&2; exit 1; }
+  [[ "$(printf '%s\n%s\n' 3.31.0 "${cm#cmake;}" | sort -V | head -1)" == "3.31.0" ]] \
+    || { echo "newest SDK $cm is older than 3.31" >&2; exit 1; }
+  echo "Installing $cm"
+  "$SDKMANAGER" --sdk_root="$SDK" "$cm"
+  [[ -x "$SDK/cmake/${cm#cmake;}/bin/cmake" ]] || { echo "SDK package missing after install: $cm" >&2; exit 1; }
+fi
+
+# ---- Halide, cmake, ninja (Homebrew) ------------------------------------------
+for f in halide cmake ninja; do
+  if brew list --versions "$f" >/dev/null 2>&1; then
+    echo "$f: $(brew list --versions "$f") already installed, skipping"
+  else
+    brew install "$f"
+  fi
+done
+[[ -f "$(brew --prefix halide)/lib/cmake/Halide/HalideConfig.cmake" ]] \
+  || { echo "Halide CMake package not found under $(brew --prefix halide)" >&2; exit 1; }
+
 # ---- Python venv --------------------------------------------------------------
 if [[ -x "$VENV/bin/python" ]]; then
   echo "venv: already created, skipping"

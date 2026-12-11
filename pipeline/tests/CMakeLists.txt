@@ -1,0 +1,29 @@
+include(GoogleTest)
+
+# One GoogleTest executable for every pipeline test. Suites named RealData* read
+# $EDGECAM_DATA and get the ctest label `realdata`; every other suite is `unit`.
+add_executable(pipeline_tests
+  calibration_test.cpp
+)
+target_link_libraries(pipeline_tests PRIVATE
+  edgecam_pipeline
+  nlohmann_json::nlohmann_json
+  GTest::gtest_main
+)
+# Compile-time default; tests read it through testdataDir() (tests/testdata.h),
+# which prefers the EDGECAM_TESTDATA environment variable at run time.
+target_compile_definitions(pipeline_tests PRIVATE EDGECAM_TESTDATA="${EDGECAM_TESTDATA_DIR}")
+edgecam_warnings(pipeline_tests)
+
+# PRE_TEST discovery: listing tests at build time would run the binary, which
+# breaks cross builds (Android arm64).
+gtest_discover_tests(pipeline_tests
+  DISCOVERY_MODE PRE_TEST
+  TEST_FILTER "RealData*"
+  PROPERTIES LABELS realdata
+)
+gtest_discover_tests(pipeline_tests
+  DISCOVERY_MODE PRE_TEST
+  TEST_FILTER "-RealData*"
+  PROPERTIES LABELS unit
+)

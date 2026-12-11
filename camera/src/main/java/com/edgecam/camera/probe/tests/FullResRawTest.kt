@@ -137,7 +137,7 @@ class FullResRawTest(private val env: ProbeEnvironment) : ProbeTest {
             maximumResolution = route.maximumResolution,
             allowUnadvertisedSize = true,
         )
-        val fullFolder = env.capturer.capture(fullSettings).folder ?: throw ProbeFailure(null, "full-resolution burst not saved")
+        val fullFolder = env.capturer.capture(fullSettings).folder ?: error("full-resolution burst not saved")
         val binnedSettings = CaptureSettings(
             cameraId = cameraId,
             frameCount = FRAMES,
@@ -149,7 +149,7 @@ class FullResRawTest(private val env: ProbeEnvironment) : ProbeTest {
             withPreview = false,
             persist = true,
         )
-        val binnedFolder = env.capturer.capture(binnedSettings).folder ?: throw ProbeFailure(null, "binned burst not saved")
+        val binnedFolder = env.capturer.capture(binnedSettings).folder ?: error("binned burst not saved")
         return BurstFolders(fullFolder.name, binnedFolder.name)
     }
 

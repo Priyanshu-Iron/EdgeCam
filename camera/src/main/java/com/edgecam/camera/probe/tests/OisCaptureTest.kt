@@ -8,7 +8,6 @@ import com.edgecam.camera.CaptureSettings
 import com.edgecam.camera.probe.ProbeEnvironment
 import com.edgecam.core.ProbeTestNames
 import com.edgecam.core.TestResult
-import com.edgecam.core.probe.ProbeFailure
 import com.edgecam.core.probe.ProbeTest
 
 /**
@@ -65,7 +64,7 @@ class OisCaptureTest(private val env: ProbeEnvironment) : ProbeTest {
             },
             extraTagsForManifest = mapOf(CONFIG_TAG to config),
         )
-        val folder = env.capturer.capture(settings).folder ?: throw ProbeFailure(null, "burst not saved")
+        val folder = env.capturer.capture(settings).folder ?: error("burst not saved")
         Log.i(TAG, "ois $config: ${folder.name}")
         return folder.name
     }

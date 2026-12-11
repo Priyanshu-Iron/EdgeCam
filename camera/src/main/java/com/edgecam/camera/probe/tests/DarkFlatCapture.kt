@@ -5,7 +5,6 @@ import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import com.edgecam.camera.CaptureSettings
 import com.edgecam.camera.probe.ProbeEnvironment
-import com.edgecam.core.probe.ProbeFailure
 import com.edgecam.core.stats.Plane
 import com.edgecam.core.stats.RawFrame
 import com.edgecam.core.stats.RawStats
@@ -27,8 +26,9 @@ internal const val PATCH_PIXELS = 512
 /**
  * Saves [frames] RAW frames at [exposureNs] and [iso] (frame duration equal to the exposure, no preview, HAL noise
  * reduction, edge enhancement and hot pixel correction off) as a burst and reads the centre patch of each. Black
- * levels, white level and noise profile come from the first frame's result. A missing result throws ProbeFailure
- * "frame metadata missing"; camera failures propagate as CameraFailure.
+ * levels, white level and noise profile come from the first frame's result. A missing result or an unsaved burst throws
+ * IllegalStateException (the runner records inconclusive: it says nothing about the camera's processing); camera failures
+ * propagate as CameraFailure.
  */
 internal suspend fun captureSavedSet(
     env: ProbeEnvironment,
@@ -64,8 +64,8 @@ internal suspend fun captureSavedSet(
         }
     }
     val first = results[0]
-    if (first == null || planes.any { it == null }) throw ProbeFailure(null, "frame metadata missing")
-    val folder = burst.folder ?: throw ProbeFailure(null, "burst not saved")
+    if (first == null || planes.any { it == null }) error("frame metadata missing")
+    val folder = burst.folder ?: error("burst not saved")
     return CapturedSet(
         frames = planes.map { checkNotNull(it) },
         blackLevels = meter.blackLevels(characteristics, first),

@@ -8,7 +8,6 @@ import com.edgecam.camera.CaptureSettings
 import com.edgecam.camera.probe.ProbeEnvironment
 import com.edgecam.core.ProbeTestNames
 import com.edgecam.core.TestResult
-import com.edgecam.core.probe.ProbeFailure
 import com.edgecam.core.probe.ProbeTest
 import com.edgecam.core.verdicts.HotPixelVerdict
 import java.util.concurrent.ConcurrentHashMap
@@ -82,8 +81,8 @@ class HotPixelTest(private val env: ProbeEnvironment) : ProbeTest {
                 signals[index] = sum.toDouble() / samples.size - black
             }
         }
-        if (frames.any { it == null } || signals.size < FRAMES) throw ProbeFailure(null, "frame metadata missing")
-        val folder = burst.folder ?: throw ProbeFailure(null, "burst not saved")
+        if (frames.any { it == null } || signals.size < FRAMES) error("frame metadata missing")
+        val folder = burst.folder ?: error("burst not saved")
         Log.i(TAG, "halHotPixelCorrection mode $hotPixelMode: ${folder.name}, extras ${recorder.accepted} accepted ${recorder.rejected} rejected")
         // Counted here so this burst's full frames are garbage before the next burst is captured.
         val count = hotPixelCountOfFrames(frames.map { checkNotNull(it) }, width, height)

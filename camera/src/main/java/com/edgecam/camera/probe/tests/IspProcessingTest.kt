@@ -5,7 +5,7 @@ import android.util.Log
 import com.edgecam.camera.probe.ProbeEnvironment
 import com.edgecam.core.ProbeTestNames
 import com.edgecam.core.TestResult
-import com.edgecam.core.probe.ProbeFailure
+import com.edgecam.core.Verdict
 import com.edgecam.core.probe.ProbeTest
 import com.edgecam.core.verdicts.IsoPlaneMeasurement
 import com.edgecam.core.verdicts.IspVerdict
@@ -27,7 +27,9 @@ class IspProcessingTest(private val env: ProbeEnvironment) : ProbeTest {
         val exposureRange = checkNotNull(characteristics.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)) { "no exposure range" }
         val isoRange = checkNotNull(characteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)) { "no ISO range" }
         val isos = ispIsos(isoRange.lower, isoRange.upper)
-        if (isos.isEmpty()) throw ProbeFailure(null, "none of the ISOs ${ISP_ISOS.joinToString()} is within the advertised range $isoRange")
+        if (isos.isEmpty()) {
+            return TestResult(Verdict.INCONCLUSIVE, reason = "none of the ISOs ${ISP_ISOS.joinToString()} is within the advertised range $isoRange")
+        }
         val meter = PatchMeter(env, cameraId)
 
         awaitSetup(DARK_INSTRUCTION)

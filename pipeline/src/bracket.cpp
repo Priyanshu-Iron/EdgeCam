@@ -115,7 +115,7 @@ std::optional<double> measureExposureRatio(const Image<float>& merged, const uin
         lMax[p] = 0.8 * (double(longMeta.whiteLevel) - longMeta.blackLevel[size_t(p)]);
     }
     std::vector<double> ratios;
-    ratios.reserve(size_t(qw / 2 + 1) * size_t(qh / 2 + 1));
+    ratios.reserve(ratioSampleBytes(w, h) / sizeof(double));   // the most samples there can be; counted by the caller
     const float* m = merged.data();
     for (int v = 0; v < qh; v += 2)
         for (int u = 0; u < qw; u += 2) {
@@ -169,6 +169,14 @@ Status bracketMerge(const BracketInputs& in, const BracketParams& params, const 
     AlignmentField field;
     const size_t tiles = size_t(w / 16 + 1) * size_t(h / 16 + 1);
     if (!fieldBytes.add(tiles * 8)) return overBudget("alignment field", tiles * 8, budget);
+    const size_t transientBytes = alignTransientBytes(w / 2, h / 2), sampleBytes = ratioSampleBytes(w, h);
+    // One measurement, its sample buffer counted while it runs.
+    auto measure = [&](size_t* samples, std::optional<double>* ratio) -> Status {
+        Reservation sampleRes(budget);
+        if (!sampleRes.add(sampleBytes)) return overBudget("ratio samples", sampleBytes, budget);
+        *ratio = measureExposureRatio(*in.merged, in.longFrame, field, lm, rm, samples);
+        return {};
+    };
     auto alignWith = [&](double r) -> Status {
         const Clock::time_point t0 = Clock::now();
         field = AlignmentField{};
@@ -177,6 +185,8 @@ Status bracketMerge(const BracketInputs& in, const BracketParams& params, const 
         Pyramid longPyr;
         if (Status s = buildPyramid(norm.data(), w, h, budget, &longPyr); !s.ok()) return s;
         norm.reset();
+        Reservation transient(budget);   // alignFrame's own temporaries, freed with this pass
+        if (!transient.add(transientBytes)) return overBudget("alignment temporaries", transientBytes, budget);
         if (Status s = alignFrame(*in.refPyramid, longPyr, align, *in.baseNoise, meanBlack(rm), &field); !s.ok()) return s;
         std::vector<float>().swap(field.distance);
         st.alignMs += msSince(t0);
@@ -196,7 +206,7 @@ Status bracketMerge(const BracketInputs& in, const BracketParams& params, const 
     st.alignPasses = 1;
     Clock::time_point t = Clock::now();
     double measureMs = 0;
-    st.measuredRatio = measureExposureRatio(*in.merged, in.longFrame, field, lm, rm, &st.ratioSamples);
+    if (Status s = measure(&st.ratioSamples, &st.measuredRatio); !s.ok()) return s;
     measureMs += msSince(t);
     while (st.measuredRatio && std::fabs(*st.measuredRatio / normRatio - 1) > kRealignTolerance &&
            st.alignPasses <= kMaxRealigns) {
@@ -207,12 +217,19 @@ Status bracketMerge(const BracketInputs& in, const BracketParams& params, const 
         t = Clock::now();
         size_t samples = 0;
         // Too few samples after a re-alignment (not expected: about the same pixels qualify) keeps the last measurement.
-        std::optional<double> again = measureExposureRatio(*in.merged, in.longFrame, field, lm, rm, &samples);
+        std::optional<double> again;
+        if (Status s = measure(&samples, &again); !s.ok()) return s;
         measureMs += msSince(t);
         if (!again) break;
         st.measuredRatio = again;
         st.ratioSamples = samples;
     }
+    // Both pyramids are done with: the long one went with its pass, the reference goes now (before the fused image).
+    for (auto& level : in.refPyramid->levels) level.reset();
+    st.converged = !st.measuredRatio || std::fabs(*st.measuredRatio / normRatio - 1) <= kRealignTolerance;
+    if (!st.converged)
+        st.warnings.push_back("exposure ratio did not converge: measured " + formatG(*st.measuredRatio) + " after " +
+                              std::to_string(st.alignPasses) + " alignment passes, aligned with " + formatG(normRatio));
     if (st.measuredRatio && std::fabs(*st.measuredRatio / nominal - 1) > params.ratioTolerance)
         st.warnings.push_back("exposure ratio measured " + formatG(*st.measuredRatio) + ", nominal " + formatG(nominal));
     if (st.measuredRatio) {

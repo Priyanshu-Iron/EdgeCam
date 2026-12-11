@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <thread>
 #include <utility>
@@ -125,4 +126,37 @@ TEST(Memory, EstimateMatchesSpec) {
     ModeParams tiny;
     tiny.memoryBudgetBytes = 1000;
     EXPECT_EQ(maxFramesWithinBudget(4096, 3072, tiny), 0);
+}
+
+// M3 spec 6.4: stages A, B and C with a long frame. Stage C counts what runPipeline holds during bracketMerge:
+// merged 4P, long frame 2P and one offset field F = 257 x 193 x 8 throughout; during an alignment pass the reference
+// pyramid R plus the larger of (normalised long 2P + the long pyramid while it is built, R + its /2 intermediate H) and
+// (long pyramid R + alignment temporaries T); during fusion (both pyramids released) the fused image 4P and the per-row
+// weight statistics S = 3 x (H / 2) x 4. At 4096x3072 fusion is the peak: 10P + F + S = 126,244,360.
+TEST(Memory, StagesMainCamera) {
+    ModeParams p;
+    p.gainMap.enabled = false;
+    const size_t P = size_t(4096) * 3072;
+    const PeakStages s = estimatePeakStages(4096, 3072, 8, 1, p);
+    EXPECT_EQ(s.c, 126'244'360u);
+    EXPECT_EQ(s.c, 10 * P + size_t(257) * 193 * 8 + size_t(3) * 1536 * 4);
+    EXPECT_EQ(s.a, estimatePeakStages(4096, 3072, 9, 0, p).a);
+    EXPECT_NEAR(double(s.a), 296332872.0, 1e6);
+    EXPECT_EQ(s.b, estimateStageBBytes(4096, 3072, p));
+    EXPECT_EQ(estimatePeakBytes(4096, 3072, 8, 1, p), std::max({s.a, s.b, s.c}));
+    EXPECT_EQ(estimatePeakStages(4096, 3072, 8, 0, p).c, 0u);
+    ModeParams off = p;
+    off.bracket.enabled = false;
+    EXPECT_EQ(estimatePeakStages(4096, 3072, 8, 1, off).c, 0u);
+    // M2's estimate is the overload without a long frame.
+    for (int n : {1, 8, 15, 30}) EXPECT_EQ(estimatePeakBytes(4096, 3072, n, p), estimatePeakBytes(4096, 3072, n, 0, p)) << n;
+    // The align pass, for the record: 6P + R + F + 2P + R + H.
+    const size_t R = 2 * (P / 4 + P / 16 + P / 256 + P / 4096), H = P / 32;
+    EXPECT_EQ(pyramidBytes(4096, 3072), R);
+    EXPECT_LT(6 * P + R + size_t(257) * 193 * 8 + 2 * P + R + H, s.c);
+}
+
+TEST(Memory, AlignTransientBytes) {
+    // 96 bytes per tile over the four levels (49,601 + 12,288 + 768 + 48 tiles) plus 8 per L0 tile.
+    EXPECT_EQ(alignTransientBytes(2048, 1536), size_t(96) * 62'705 + size_t(8) * 49'601);
 }

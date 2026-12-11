@@ -23,12 +23,15 @@ struct BracketStats {
     std::string ratioSource;                         // "measured" or "nominal"
     bool realigned = false;                          // re-normalised and re-aligned with a measured ratio
     int alignPasses = 0;                             // alignments run (1 + re-alignments, at most 4)
+    bool converged = true;                           // the last measurement is within 2% of the ratio l' was last
+                                                     // normalised with (false only when the pass cap stopped the loop)
     double longWeightFraction = 0;                   // pixels with long weight w > 0.5
     double clippedFraction = 0;                      // quads whose long raw values reach the clip level
     double motionRejectedFraction = 0;               // unclipped quads with motion confidence c < 1
     std::vector<std::string> warnings;
     double alignMs = 0;                              // normalise + pyramid + align, every pass
-    double fuseMs = 0;                               // ratio measurement(s) + hl_bracket_fuse
+    double fuseMs = 0;                               // ratio measurement(s) + hl_bracket_fuse: the measurements are
+                                                     // timed here, not in alignMs (report timingsMs.bracketFuse)
 };
 
 /** l'(x, y) = clamp(round((l - longBlack_p) / ratio + refBlack_p), 0, 65535), p the CFA position of (x, y), into *out
@@ -51,7 +54,7 @@ struct BracketInputs {
     const FrameMetadata* longMeta = nullptr;
     const FrameMetadata* refMeta = nullptr;
     int width = 0, height = 0;
-    const Pyramid* refPyramid = nullptr;
+    Pyramid* refPyramid = nullptr;                   // released (levels reset) after the last alignment pass
     const PlaneNoise* baseNoise = nullptr;           // one base frame at the reference's ISO and exposure; also the
                                                      // noise alignFrame gets for l' (see bracketMerge)
     const PlaneNoise* longNoise = nullptr;           // the long frame at its ISO and exposure
@@ -64,12 +67,17 @@ struct BracketInputs {
  *  normalisation ratio. So while the measured ratio differs from the ratio l' was normalised with by more than 2%, the
  *  long frame is normalised again with the measured ratio, aligned again and the ratio measured again (at most 3 times;
  *  stats->realigned, stats->alignPasses), and the last measurement is used for fusion. The warning
- *  "exposure ratio measured <m>, nominal <n>" names that measurement when |m / n - 1| > params.ratioTolerance. alignFrame gets *baseNoise (one base frame) for l', whose noise
+ *  "exposure ratio measured <m>, nominal <n>" names that measurement when |m / n - 1| > params.ratioTolerance; when the
+ *  pass cap stops the loop with the last measurement still more than 2% from the ratio l' was normalised with,
+ *  stats->converged is false and the warning "exposure ratio did not converge: measured <m> after <k> alignment passes,
+ *  aligned with <r>" is added. alignFrame gets *baseNoise (one base frame) for l', whose noise
  *  (a s / r + b / r^2 in base units) is lower: the zero-bias threshold is then larger than l' needs, which is
  *  conservative (small shifts on weak texture stay at zero rather than follow noise). The normalised long frame and its pyramid are released right after
- *  alignment; the fused image (tracked) replaces *merged. Peak tracked memory beyond the inputs: the normalised long frame
- *  2P and its pyramid during alignment, then the fused image 4P, the alignment field and the per-row statistics (no
- *  weight plane: the weight statistics are reductions inside hl_bracket_fuse).
+ *  each alignment, the reference pyramid (*in.refPyramid) after the last one; the fused image (tracked) replaces *merged.
+ *  Tracked memory beyond the inputs (memory.h, estimateStageCBytes): the alignment field throughout; per alignment pass
+ *  the normalised long frame 2P and its pyramid (with buildPyramid's intermediate), then the pyramid and alignFrame's
+ *  temporaries (alignTransientBytes); per measurement the ratio samples (ratioSampleBytes); then the fused image 4P and
+ *  the per-row statistics (no weight plane: the weight statistics are reductions inside hl_bracket_fuse).
  *  kInvalidInput for missing inputs, odd or mismatched sizes, baseFrames < 1, a nominal ratio that is not finite and > 0,
  *  or a white level not above the black; kBudgetExceeded when a buffer does not fit (*merged unchanged); kInternal if a
  *  Halide stage fails. stats is filled on success. */

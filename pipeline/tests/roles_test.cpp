@@ -153,13 +153,15 @@ TEST(Roles, Checks) {
     EXPECT_TRUE(contains(out.status.message, "long frame ratio below 1.5")) << out.status.message;
     EXPECT_EQ(reportOf(out)["error"]["code"], "invalidInput");
 
-    // A long frame does not count as a mixed exposure among the base frames, and is left out of the merge for now.
+    // A long frame does not count as a mixed exposure among the base frames; it is fused after the base merge (Task 3).
     SyntheticBurst good = makeSyntheticBurst(spec);
     appendLongFrame(good, spec, LongFrameSpec{});
     out = runPipeline(std::move(good.input), nullptr, quickParams());
     ASSERT_TRUE(out.status.ok()) << out.status.message;
     const json r = reportOf(out);
-    EXPECT_TRUE(hasWarning(r, "long frame ignored: bracketing not built")) << r["warnings"];
+    EXPECT_FALSE(hasWarning(r, "long frame ignored: bracketing not built")) << r["warnings"];
+    EXPECT_EQ(r["bracket"]["used"], true);
+    EXPECT_EQ(r["bracket"]["longIndex"], 8);
     EXPECT_EQ(r["framesUsed"], json({0, 1, 2, 3, 4, 5, 6, 7}));
     EXPECT_EQ(r["framesMerged"], 8);
     EXPECT_EQ(r["burst"]["framesAvailable"], 8);
@@ -227,7 +229,8 @@ TEST(Roles, NearestShutterSelection) {
     ASSERT_TRUE(out.status.ok()) << out.status.message;
     r = reportOf(out);
     EXPECT_EQ(r["framesUsed"], json({4, 5, 6, 7, 8, 9}));
-    EXPECT_TRUE(hasWarning(r, "long frame ignored: bracketing not built"));
+    EXPECT_EQ(r["bracket"]["used"], true);
+    EXPECT_EQ(r["bracket"]["longIndex"], 10);
 }
 
 TEST(Roles, ReferenceNearestShutter) {

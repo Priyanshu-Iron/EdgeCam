@@ -38,22 +38,40 @@ struct AlignmentReport {
  *  - finishLinear: spec 6.6 steps 1 to 5 (finishLinear).
  *  - toneMap: spec 6.6 steps 6 to 10 (toneAndOutput: brightness, exposure fusion, sRGB and global tone, sharpening,
  *    crop and 8-bit quantisation); one call, not split further.
+ *  - bracketAlign: bracket fusion's normalise, pyramid and alignFrame of the long frame, every pass (M3 spec 6.3 step 6).
+ *  - bracketFuse: bracket fusion's exposure ratio measurements (every pass; timed here, not in bracketAlign) and
+ *    hl_bracket_fuse with its statistics. Both 0 when there is no long frame or bracketing is off.
  *  - total: the whole runPipeline call. */
 struct StageTimings {
     double hotPixels = 0, reference = 0, align = 0, merge = 0, finishLinear = 0, toneMap = 0, finishOutput = 0, total = 0;
+    double bracketAlign = 0, bracketFuse = 0;
+};
+
+/** report.json "bracket" (M3 spec 5.1): only {"present": false} without a long frame. With one: longIndex (manifest
+ *  index) and nominalRatio, and when fusion ran (used) its results; those are null when it did not. */
+struct BracketReport {
+    bool present = false, used = false;
+    int longIndex = -1;
+    double nominalRatio = 0;
+    std::optional<double> measuredRatio;
+    double ratioUsed = 0;
+    std::string ratioSource;
+    double longWeightFraction = 0, clippedFraction = 0, motionRejectedFraction = 0;
+    bool realigned = false, converged = true;
+    int alignPasses = 0;
 };
 
 /** Everything report.json says. Optional members are written as null until the stage that sets them has run. */
 struct ReportData {
     // burst
-    std::string folder, cameraId, model;
-    int framesAvailable = 0;
+    std::string folder, cameraId, model, buildFingerprint;
+    int framesAvailable = 0;              // base frames only (a long frame is not counted)
     std::vector<int> framesUsed;          // manifest indices (burst.json "frames" entries) of the frames used
     int iso = 0;
     int64_t exposureNs = 0;
 
     std::optional<int> referenceIndex;
-    std::string referenceRule = "first3";   // "first3" or "nearestShutter3" (M3)
+    std::optional<std::string> referenceRule;   // "first3" or "nearestShutter3" (M3); null until decided
     int framesMerged = 0;
 
     // calibration: none when calibrated is false
@@ -77,6 +95,7 @@ struct ReportData {
     std::optional<double> brightnessGain;
 
     std::vector<AlignmentReport> alignment;
+    BracketReport bracket;
     StageTimings timingsMs;
     size_t trackedPeakBytes = 0, estimatedPeakBytes = 0;
     std::vector<std::string> warnings;

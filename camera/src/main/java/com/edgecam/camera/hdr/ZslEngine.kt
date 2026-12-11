@@ -18,8 +18,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  * commits them to [ring], and collects a shot's frames.
  *
  * Buffer rule: every buffer from [ZslRing.bufferForNext] is committed or abandoned exactly once, on every path
- * (copy or describe failure, a capture failure, too many unpaired images, [close]). Long frames are committed and
- * detached in one critical section, so they never stay in the ring; a long frame no shot is waiting for is released.
+ * (copy or describe failure, a capture failure, an orphaned image, a repeated timestamp, [close]). Long frames are
+ * committed and detached in one critical section, so they never stay in the ring; a long frame no shot is waiting for
+ * is released.
+ *
+ * Orphans: results arrive in frame order, so a waiting image whose result has not come is abandoned once it is older
+ * than the newest paired frame by more than 2 x [frameDurationNs] (the current plan's), or older than the
+ * [maxPendingImages] most recent results; and at most [maxPendingImages] images wait. A failed capture's image is
+ * abandoned whether it is already waiting or arrives later.
  *
  * [onImage], [onResult] and [onFailed] are called on the camera thread; [collect] from a coroutine.
  * [describe] runs on the camera thread outside the engine's lock, before the commit (metering goes there).
@@ -28,6 +34,7 @@ class ZslEngine<R, P>(
     private val ring: ZslRing<P>,
     private val describe: (timestampNs: Long, result: R, buffer: ByteBuffer) -> Described<P>,
     private val clockNs: () -> Long,
+    private val frameDurationNs: () -> Long,
     private val maxPendingImages: Int = 4,
     private val maxPendingResults: Int = 8,
     private val onChange: () -> Unit = {},
@@ -68,14 +75,22 @@ class ZslEngine<R, P>(
     private val lock = Any()
     private val pendingImages = ArrayList<Pair<Long, ByteBuffer>>()
     private val pendingResults = ArrayList<Pair<Long, R>>()
+    private val recentResults = ArrayDeque<Long>()
+    private val failedStamps = LinkedHashSet<Long>()
+    private var newestPairedNs = Long.MIN_VALUE
     private val recentBase = ArrayDeque<Long>()
     private var shot: ShotState<P>? = null
     private var closed = false
     private val version = MutableStateFlow(0L)
 
-    /** Copies one image into a ring buffer ([copy] fills it). False if the image was dropped (no buffer, or closed). */
+    /**
+     * Copies one image into a ring buffer ([copy] fills it). False if the image was dropped (no buffer, closed, or its
+     * capture already failed).
+     */
     fun onImage(timestampNs: Long, copy: (ByteBuffer) -> Unit): Boolean {
-        val buffer = synchronized(lock) { if (closed) null else ring.bufferForNext() } ?: return false
+        val buffer = synchronized(lock) {
+            if (closed || failedStamps.remove(timestampNs)) null else ring.bufferForNext()
+        } ?: return false
         try {
             copy(buffer)
         } catch (t: Throwable) {
@@ -83,16 +98,14 @@ class ZslEngine<R, P>(
             throw t
         }
         val paired = synchronized(lock) {
-            if (closed) {
+            if (closed || failedStamps.remove(timestampNs)) {
                 ring.abandon(buffer)
                 return false
             }
             pendingImages += timestampNs to buffer
-            val pairs = takePairs()
-            while (pendingImages.size > maxPendingImages) ring.abandon(pendingImages.removeAt(0).second)
-            pairs
+            takePairs().also { ageOut() }
         }
-        paired.forEach { finish(it) }
+        finishAll(paired)
         return true
     }
 
@@ -100,32 +113,81 @@ class ZslEngine<R, P>(
         val paired = synchronized(lock) {
             if (closed) return
             pendingResults += timestampNs to result
+            recentResults.addLast(timestampNs)
+            while (recentResults.size > maxPendingImages) recentResults.removeFirst()
             val pairs = takePairs()
             while (pendingResults.size > maxPendingResults) pendingResults.removeAt(0)
+            ageOut()
             pairs
         }
-        paired.forEach { finish(it) }
+        finishAll(paired)
     }
 
-    /** The capture at [timestampNs] failed: its image, if one is waiting, is abandoned. */
+    /** The capture at [timestampNs] failed: its image is abandoned, now if it is waiting, else when it arrives. */
     fun onFailed(timestampNs: Long) {
         synchronized(lock) {
             val i = pendingImages.indexOfFirst { it.first == timestampNs }
-            if (i >= 0) ring.abandon(pendingImages.removeAt(i).second)
+            if (i >= 0) {
+                ring.abandon(pendingImages.removeAt(i).second)
+            } else {
+                failedStamps += timestampNs
+                while (failedStamps.size > FAILED_KEPT) failedStamps.remove(failedStamps.first())
+            }
             pendingResults.removeAll { it.first == timestampNs }
         }
+        changed()
     }
 
     private class Pair3<R>(val ts: Long, val buffer: ByteBuffer, val result: R)
 
-    /** Under the lock: removes and returns the complete image/result pairs (FramePairing), ascending. */
+    /**
+     * Under the lock: removes and returns the complete image/result pairs (FramePairing: the first image or result of a
+     * timestamp wins), ascending. A second image with the same timestamp is abandoned.
+     */
     private fun takePairs(): List<Pair3<R>> {
         val complete = FramePairing.pair(pendingImages, pendingResults).filter { it.complete }
         if (complete.isEmpty()) return emptyList()
         val stamps = complete.map { it.timestampNs }.toSet()
-        pendingImages.removeAll { it.first in stamps }
+        val seen = HashSet<Long>()
+        val it = pendingImages.iterator()
+        while (it.hasNext()) {
+            val (ts, buffer) = it.next()
+            if (ts !in stamps) continue
+            it.remove()
+            if (!seen.add(ts)) ring.abandon(buffer) // FramePairing kept the first one
+        }
         pendingResults.removeAll { it.first in stamps }
+        newestPairedNs = maxOf(newestPairedNs, complete.last().timestampNs)
         return complete.map { Pair3(it.timestampNs, it.frame!!, it.result!!) }
+    }
+
+    /** Under the lock: abandons orphaned images (see the class comment). */
+    private fun ageOut() {
+        val window = 2 * frameDurationNs()
+        val byTime = if (newestPairedNs == Long.MIN_VALUE) Long.MIN_VALUE else newestPairedNs - window
+        val byCount = if (recentResults.size >= maxPendingImages) recentResults.min() else Long.MIN_VALUE
+        val it = pendingImages.iterator()
+        while (it.hasNext()) {
+            val (ts, buffer) = it.next()
+            if (ts < byTime || ts < byCount) {
+                it.remove()
+                ring.abandon(buffer)
+            }
+        }
+        while (pendingImages.size > maxPendingImages) ring.abandon(pendingImages.removeAt(0).second)
+    }
+
+    /** Finishes every pair even if one fails; the first failure is rethrown afterwards. */
+    private fun finishAll(pairs: List<Pair3<R>>) {
+        var failure: Throwable? = null
+        for (p in pairs) {
+            try {
+                finish(p)
+            } catch (t: Throwable) {
+                if (failure == null) failure = t
+            }
+        }
+        failure?.let { throw it }
     }
 
     private fun finish(p: Pair3<R>) {
@@ -188,8 +250,8 @@ class ZslEngine<R, P>(
             val s = when (val sel = res.selection) {
                 Selection.Empty -> throw CameraFailure(null, "no frames")
                 is Selection.Ready -> {
-                    val first = res.frames.last().entry
-                    ShotState<P>(shutterNs, first.exposureNs, first.iso, minFrames, longId, acceptingBase = false)
+                    val newest = res.frames.last().entry
+                    ShotState<P>(shutterNs, newest.exposureNs, newest.iso, minFrames, longId, acceptingBase = false)
                 }
                 is Selection.Wait -> ShotState(shutterNs, sel.exposureNs, sel.iso, minFrames, longId, acceptingBase = true)
             }
@@ -273,5 +335,6 @@ class ZslEngine<R, P>(
         const val LONG_MISSING = "long frame did not arrive"
         private const val TOLERANCE = 0.01
         private const val RATE_FRAMES = 30
+        private const val FAILED_KEPT = 16
     }
 }

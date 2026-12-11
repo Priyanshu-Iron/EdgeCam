@@ -10,7 +10,9 @@ import com.edgecam.core.hdr.DetachedFrame
 import com.edgecam.core.hdr.HdrPlan
 import com.edgecam.core.hdr.HdrSettings
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 
 sealed interface HdrCameraState {
     data object Closed : HdrCameraState
@@ -68,5 +70,12 @@ interface HdrCamera {
     /** [xNorm], [yNorm] in 0..1 of the sensor's active array. */
     suspend fun focusAt(xNorm: Float, yNorm: Float)
 
+    /**
+     * Releases the camera and returns the ring's buffers to the pool. Blocking: it waits (up to about 5 s) for the
+     * camera thread to close the session, so do not call it on the main thread; use [closeAsync] there.
+     */
     fun close()
+
+    /** [close] on Dispatchers.IO; the main-thread-safe way to close (e.g. from a ViewModel or lifecycle callback). */
+    suspend fun closeAsync() = withContext(Dispatchers.IO) { close() }
 }

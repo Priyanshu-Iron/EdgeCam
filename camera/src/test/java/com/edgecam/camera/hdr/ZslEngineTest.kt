@@ -25,13 +25,14 @@ class ZslEngineTest {
     private val pool = FramePool(2 * baseFrames + 1, 16)
     private val ring = ZslRing<Long>(baseFrames, pool)
 
-    private fun TestScope.engine(maxPendingImages: Int = 4) = ZslEngine<Res, Long>(
+    private fun TestScope.engine(maxPendingImages: Int = 4, frameDurationNs: Long = 100) = ZslEngine<Res, Long>(
         ring = ring,
         describe = { ts, r, buf ->
             assertEquals(ts.toByte(), buf.get(0), "describe sees the copied pixels")
             ZslEngine.Described(RingEntry(ts, r.exposureNs, r.iso, true), ts, r.longId)
         },
         clockNs = { testScheduler.currentTime * 1_000_000 },
+        frameDurationNs = { frameDurationNs },
         maxPendingImages = maxPendingImages,
     )
 
@@ -82,9 +83,69 @@ class ZslEngineTest {
 
     @Test
     fun describeFailure_abandonsTheBuffer() = runTest {
-        val e = ZslEngine<Res, Long>(ring, { _, _, _ -> error("no exposure") }, { 0L })
+        val e = ZslEngine<Res, Long>(ring, { _, _, _ -> error("no exposure") }, { 0L }, { 100L })
         e.onImage(1) { }
         assertFailsWith<IllegalStateException> { e.onResult(1, Res()) }
+        assertEquals(pool.capacity, pool.free)
+    }
+
+    @Test
+    fun failureBeforeImage_abandonsTheImageOnArrival() = runTest {
+        val e = engine()
+        e.onFailed(1)
+        assertEquals(false, e.onImage(1) { })
+        assertEquals(pool.capacity, pool.free)
+        e.frame(2)
+        assertEquals(listOf(2L), stamps())
+    }
+
+    @Test
+    fun loneOrphan_isFreedOnceTwoFrameDurationsOlderThanTheNewestPair_andTheShutterRecovers() = runTest {
+        val e = engine(frameDurationNs = 100)
+        for (ts in 1L..4L) e.frame(ts * 100)
+        e.onImage(500) { } // its result never comes
+        e.frame(600)
+        e.frame(700)
+        assertEquals(pool.capacity - 4 - 1, pool.free, "still within 2 frame durations of 700")
+        assertEquals(false, e.canShoot(baseFrames + 1))
+        e.frame(800)
+        assertEquals(pool.capacity - ring.entries().size, pool.free)
+        assertTrue(e.canShoot(baseFrames + 1))
+        e.close()
+        assertEquals(pool.capacity, pool.free)
+    }
+
+    @Test
+    fun loneOrphan_isFreedAfterFourNewerResults_whateverTheFrameDuration() = runTest {
+        val e = engine(frameDurationNs = 1_000_000_000_000)
+        e.onImage(100) { }
+        for (ts in 2L..4L) e.frame(ts * 100)
+        assertEquals(pool.capacity - 4, pool.free)
+        e.frame(500)
+        assertEquals(pool.capacity - 4, pool.free, "orphan freed, ring holds 4")
+        assertEquals(listOf(200L, 300L, 400L, 500L), stamps())
+        e.close()
+        assertEquals(pool.capacity, pool.free)
+    }
+
+    @Test
+    fun resultThatComesBeforeItsImage_isNotAgedOut() = runTest {
+        val e = engine(frameDurationNs = 100)
+        e.onResult(100, Res())
+        e.onResult(200, Res())
+        e.onImage(100) { it.put(0, 100.toByte()) }
+        e.onImage(200) { it.put(0, 200.toByte()) }
+        assertEquals(listOf(100L, 200L), stamps())
+    }
+
+    @Test
+    fun secondImageWithTheSameTimestamp_isAbandoned() = runTest {
+        val e = engine()
+        e.onImage(1) { it.put(0, 1) }
+        e.onImage(1) { it.put(0, 1) }
+        e.onResult(1, Res())
+        assertEquals(listOf(1L), stamps())
+        e.close()
         assertEquals(pool.capacity, pool.free)
     }
 

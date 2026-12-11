@@ -2,6 +2,7 @@ include(GoogleTest)
 
 # Test-only AOT Halide libraries (linked into pipeline_tests, never into edgecam_pipeline).
 edgecam_halide_library(hl_hello GENERATOR hl_hello TEST_ONLY)
+edgecam_halide_library(hl_test_dft16 GENERATOR hl_test_dft16 TEST_ONLY)
 
 # One GoogleTest executable for every pipeline test. Suites named RealData* read
 # $EDGECAM_DATA and get the ctest label `realdata`; every other suite is `unit`.
@@ -14,6 +15,7 @@ add_executable(pipeline_tests
   memory_test.cpp
   pyramid_test.cpp
   align_test.cpp
+  merge_test.cpp
   reference_test.cpp
   synthetic.cpp
   halide_smoke_test.cpp
@@ -21,6 +23,7 @@ add_executable(pipeline_tests
 target_link_libraries(pipeline_tests PRIVATE
   edgecam_pipeline
   hl_hello
+  hl_test_dft16
   nlohmann_json::nlohmann_json
   GTest::gtest_main
 )

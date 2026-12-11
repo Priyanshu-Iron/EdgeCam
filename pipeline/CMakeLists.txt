@@ -4,8 +4,11 @@ project(edgecam_pipeline LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# The static libraries are linked into the shared libedgecam_jni (M3 Task 5, ruling P14).
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(EDGECAM_BUILD_TESTS "Build the pipeline_tests GoogleTest executable" ON)
+option(EDGECAM_BUILD_JNI "Build libedgecam_jni (needs a JDK on the host: JAVA_HOME)" ON)
 
 # Repository-level test data (the shared calibration store fixture lives in testdata/).
 cmake_path(GET PROJECT_SOURCE_DIR PARENT_PATH EDGECAM_REPO_DIR)
@@ -68,6 +71,8 @@ edgecam_halide_library(hl_finish_output GENERATOR hl_finish_output)
 edgecam_halide_library(hl_gain_map GENERATOR hl_gain_map)
 
 add_subdirectory(cli)
+# edgecam_bridge (always; the tests link it) and, with EDGECAM_BUILD_JNI, the shared edgecam_jni.
+add_subdirectory(jni)
 
 if(EDGECAM_BUILD_TESTS)
   enable_testing()

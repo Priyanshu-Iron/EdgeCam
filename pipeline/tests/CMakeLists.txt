@@ -29,12 +29,14 @@ add_executable(pipeline_tests
   bracket_pipeline_test.cpp
   gain_map_test.cpp
   output_test.cpp
+  bridge_test.cpp
   realdata_test.cpp
   synthetic.cpp
   halide_smoke_test.cpp
 )
 target_link_libraries(pipeline_tests PRIVATE
   edgecam_pipeline
+  edgecam_bridge
   hl_hello
   hl_test_dft16
   nlohmann_json::nlohmann_json

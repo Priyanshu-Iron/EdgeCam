@@ -39,4 +39,14 @@ class BurstManifestTest {
         val text = BurstManifestJson.encode(sample()).replaceFirst("{", "{\"futureField\": 1,")
         assertEquals(sample(), BurstManifestJson.decode(text))
     }
+
+    @Test
+    fun bracketRole_roundTripsAndDefaultsNull() {
+        val m = sample()
+        val withRole = m.copy(frames = m.frames.map { it.copy(bracketRole = "long") })
+        assertEquals(withRole, BurstManifestJson.decode(BurstManifestJson.encode(withRole)))
+        val old = BurstManifestJson.encode(m).replace(Regex(",\\s*\"bracketRole\": null"), "")
+        assertTrue("bracketRole" !in old)
+        assertEquals(null, BurstManifestJson.decode(old).frames[0].bracketRole)
+    }
 }

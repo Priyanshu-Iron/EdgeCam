@@ -21,11 +21,14 @@ struct BracketStats {
     std::optional<double> measuredRatio;
     size_t ratioSamples = 0;
     std::string ratioSource;                         // "measured" or "nominal"
+    bool realigned = false;                          // re-normalised and re-aligned with a measured ratio
+    int alignPasses = 0;                             // alignments run (1 + re-alignments, at most 4)
     double longWeightFraction = 0;                   // pixels with long weight w > 0.5
     double clippedFraction = 0;                      // quads whose long raw values reach the clip level
     double motionRejectedFraction = 0;               // unclipped quads with motion confidence c < 1
     std::vector<std::string> warnings;
-    double alignMs = 0, fuseMs = 0;
+    double alignMs = 0;                              // normalise + pyramid + align, every pass
+    double fuseMs = 0;                               // ratio measurement(s) + hl_bracket_fuse
 };
 
 /** l'(x, y) = clamp(round((l - longBlack_p) / ratio + refBlack_p), 0, 65535), p the CFA position of (x, y), into *out
@@ -49,13 +52,21 @@ struct BracketInputs {
     const FrameMetadata* refMeta = nullptr;
     int width = 0, height = 0;
     const Pyramid* refPyramid = nullptr;
-    const PlaneNoise* baseNoise = nullptr;           // one base frame at the reference's ISO and exposure
+    const PlaneNoise* baseNoise = nullptr;           // one base frame at the reference's ISO and exposure; also the
+                                                     // noise alignFrame gets for l' (see bracketMerge)
     const PlaneNoise* longNoise = nullptr;           // the long frame at its ISO and exposure
     int baseFrames = 0;                              // frames merged into *merged
 };
 
 /** normalise (nominal ratio) -> buildPyramid + alignFrame against refPyramid -> measureExposureRatio -> hl_bracket_fuse.
- *  The nominal ratio is (t_l iso_l) / (t_ref iso_ref). The normalised long frame and its pyramid are released right after
+ *  The nominal ratio is (t_l iso_l) / (t_ref iso_ref). A l' normalised with the wrong ratio is uniformly darker or
+ *  brighter than the reference, which moves tiles along the local gradient and pulls the measured median towards the
+ *  normalisation ratio. So while the measured ratio differs from the ratio l' was normalised with by more than 2%, the
+ *  long frame is normalised again with the measured ratio, aligned again and the ratio measured again (at most 3 times;
+ *  stats->realigned, stats->alignPasses), and the last measurement is used for fusion. The warning
+ *  "exposure ratio measured <m>, nominal <n>" names that measurement when |m / n - 1| > params.ratioTolerance. alignFrame gets *baseNoise (one base frame) for l', whose noise
+ *  (a s / r + b / r^2 in base units) is lower: the zero-bias threshold is then larger than l' needs, which is
+ *  conservative (small shifts on weak texture stay at zero rather than follow noise). The normalised long frame and its pyramid are released right after
  *  alignment; the fused image (tracked) replaces *merged. Peak tracked memory beyond the inputs: the normalised long frame
  *  2P and its pyramid during alignment, then the fused image 4P, the alignment field and the per-row statistics (no
  *  weight plane: the weight statistics are reductions inside hl_bracket_fuse).

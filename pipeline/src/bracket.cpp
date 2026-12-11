@@ -163,37 +163,68 @@ Status bracketMerge(const BracketInputs& in, const BracketParams& params, const 
     BracketStats st;
     st.nominalRatio = nominal;
 
-    // Normalise with the nominal ratio, align against the reference, release l' and its pyramid.
-    Clock::time_point t = Clock::now();
-    AlignmentField field;
+    // Normalise with ratio r, align against the reference into field, release l' and its pyramid. alignFrame gets the
+    // base frame's noise (bracket.h). Adds to alignMs.
     Reservation fieldBytes(budget);
-    {
-        const size_t tiles = size_t(w / 16 + 1) * size_t(h / 16 + 1);
-        if (!fieldBytes.add(tiles * 8)) return overBudget("alignment field", tiles * 8, budget);
+    AlignmentField field;
+    const size_t tiles = size_t(w / 16 + 1) * size_t(h / 16 + 1);
+    if (!fieldBytes.add(tiles * 8)) return overBudget("alignment field", tiles * 8, budget);
+    auto alignWith = [&](double r) -> Status {
+        const Clock::time_point t0 = Clock::now();
+        field = AlignmentField{};
         Image<uint16_t> norm;
-        if (Status s = normaliseLong(in.longFrame, w, h, lm, rm, nominal, budget, &norm); !s.ok()) return s;
+        if (Status s = normaliseLong(in.longFrame, w, h, lm, rm, r, budget, &norm); !s.ok()) return s;
         Pyramid longPyr;
         if (Status s = buildPyramid(norm.data(), w, h, budget, &longPyr); !s.ok()) return s;
         norm.reset();
         if (Status s = alignFrame(*in.refPyramid, longPyr, align, *in.baseNoise, meanBlack(rm), &field); !s.ok()) return s;
-    }
-    std::vector<float>().swap(field.distance);
-    st.alignMs = msSince(t);
+        std::vector<float>().swap(field.distance);
+        st.alignMs += msSince(t0);
+        return {};
+    };
 
-    // Exposure ratio (spec D3).
-    t = Clock::now();
+    // Spec 6.3 steps 6.1 to 6.3 with the M3 Task 2 amendment: nominal normalise, align, measure (spec D3). A l' that is
+    // uniformly darker or brighter than the reference makes the aligner move tiles along the local gradient, which pulls
+    // the measured median towards the normalisation ratio (3.4 actual against 4 nominal reads 3.60 on the smooth
+    // synthetic scene, inside a 10% tolerance). So while the measurement differs from the ratio l' was normalised with by
+    // more than kRealignTolerance, normalise again with the measurement, align again and measure again (at most
+    // kMaxRealigns times).
+    constexpr double kRealignTolerance = 0.02;
+    constexpr int kMaxRealigns = 3;
+    double normRatio = nominal;
+    if (Status s = alignWith(normRatio); !s.ok()) return s;
+    st.alignPasses = 1;
+    Clock::time_point t = Clock::now();
+    double measureMs = 0;
     st.measuredRatio = measureExposureRatio(*in.merged, in.longFrame, field, lm, rm, &st.ratioSamples);
+    measureMs += msSince(t);
+    while (st.measuredRatio && std::fabs(*st.measuredRatio / normRatio - 1) > kRealignTolerance &&
+           st.alignPasses <= kMaxRealigns) {
+        normRatio = *st.measuredRatio;
+        if (Status s = alignWith(normRatio); !s.ok()) return s;
+        ++st.alignPasses;
+        st.realigned = true;
+        t = Clock::now();
+        size_t samples = 0;
+        // Too few samples after a re-alignment (not expected: about the same pixels qualify) keeps the last measurement.
+        std::optional<double> again = measureExposureRatio(*in.merged, in.longFrame, field, lm, rm, &samples);
+        measureMs += msSince(t);
+        if (!again) break;
+        st.measuredRatio = again;
+        st.ratioSamples = samples;
+    }
+    if (st.measuredRatio && std::fabs(*st.measuredRatio / nominal - 1) > params.ratioTolerance)
+        st.warnings.push_back("exposure ratio measured " + formatG(*st.measuredRatio) + ", nominal " + formatG(nominal));
     if (st.measuredRatio) {
         st.ratioUsed = *st.measuredRatio;
         st.ratioSource = "measured";
-        if (std::fabs(*st.measuredRatio / nominal - 1) > params.ratioTolerance)
-            st.warnings.push_back("exposure ratio measured " + formatG(*st.measuredRatio) + ", nominal " + formatG(nominal));
     } else {
         st.ratioUsed = nominal;
         st.ratioSource = "nominal";
         st.warnings.push_back("too few pixels to measure the exposure ratio");
     }
 
+    t = Clock::now();
     // Fuse.
     const int qw = w / 2, qh = h / 2;
     std::optional<Image<float>> fusedOpt = Image<float>::allocate(budget, w, h, 1);
@@ -228,7 +259,7 @@ Status bracketMerge(const BracketInputs& in, const BracketParams& params, const 
     st.clippedFraction = double(clipped) / quads;
     st.motionRejectedFraction = quads > double(clipped) ? double(rejected) / (quads - double(clipped)) : 0.0;
     *in.merged = std::move(fused);
-    st.fuseMs = msSince(t);
+    st.fuseMs = measureMs + msSince(t);
     *stats = std::move(st);
     return {};
 }

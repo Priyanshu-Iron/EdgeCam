@@ -112,6 +112,7 @@ TEST(Memory, ConcurrentReserveNeverExceedsLimit) {
 
 TEST(Memory, EstimateMatchesSpec) {
     ModeParams p;
+    p.gainMap.enabled = false;   // M2's figures (M3 adds the gain map to stage B: Memory.StageBWithGainMap)
     const double MB = 1e6;
     EXPECT_NEAR(double(estimatePeakBytes(4096, 3072, 15, p)), 582664960.0, MB);
     EXPECT_EQ(estimatePeakBytes(4096, 3072, 15, p), estimateStageBBytes(4096, 3072, p));
@@ -154,6 +155,26 @@ TEST(Memory, StagesMainCamera) {
     const size_t R = 2 * (P / 4 + P / 16 + P / 256 + P / 4096), H = P / 32;
     EXPECT_EQ(pyramidBytes(4096, 3072), R);
     EXPECT_LT(6 * P + R + size_t(257) * 193 * 8 + 2 * P + R + H, s.c);
+}
+
+// M3 spec 6.4: stage B grows by the gain map, ceil(cropW / d) x ceil(cropH / d) bytes with the estimate's crop
+// (W - 16) x (H - 16): 1020 x 764 = 779,280 at 4096x3072. Stages A and C do not change.
+TEST(Memory, StageBWithGainMap) {
+    ModeParams on;
+    ModeParams off = on;
+    off.gainMap.enabled = false;
+    const PeakStages a = estimatePeakStages(4096, 3072, 15, 0, on), b = estimatePeakStages(4096, 3072, 15, 0, off);
+    EXPECT_EQ(a.b, b.b + 779'280u);
+    EXPECT_EQ(a.b, 583'444'240u);
+    EXPECT_EQ(b.b, 582'664'960u);
+    EXPECT_EQ(a.a, b.a);
+    EXPECT_EQ(estimatePeakStages(4096, 3072, 8, 1, on).c, estimatePeakStages(4096, 3072, 8, 1, off).c);
+    // A coarser downscale: ceil(4080 / 3) x ceil(3056 / 3) = 1360 x 1019.
+    ModeParams three = on;
+    three.gainMap.downscale = 3;
+    EXPECT_EQ(estimatePeakStages(4096, 3072, 15, 0, three).b, b.b + size_t(1360) * 1019);
+    // Small images round the crop up per axis: 512x384 -> 496x368 -> 124 x 92.
+    EXPECT_EQ(estimateStageBBytes(512, 384, on), estimateStageBBytes(512, 384, off) + size_t(124) * 92);
 }
 
 TEST(Memory, AlignTransientBytes) {

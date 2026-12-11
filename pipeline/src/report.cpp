@@ -92,11 +92,20 @@ json build(const ReportData& r) {
                         {"converged", ifUsed(b.converged)}};
     }
 
+    const GainMapReport& g = r.gainMap;
+    auto orNull = [](const auto& v) { return v ? json(*v) : json(nullptr); };
+    j["gainMap"] = {{"enabled", g.enabled},
+                    {"width", orNull(g.width)},
+                    {"height", orNull(g.height)},
+                    {"maxBoost", g.enabled ? json(g.maxBoost) : json(nullptr)},
+                    {"fractionBoosted", orNull(g.fractionBoosted)}};
+
     const StageTimings& t = r.timingsMs;
     j["timingsMs"] = {{"hotPixels", t.hotPixels},       {"reference", t.reference}, {"align", t.align},
                       {"merge", t.merge},               {"finishLinear", t.finishLinear}, {"toneMap", t.toneMap},
                       {"finishOutput", t.finishOutput}, {"bracketAlign", t.bracketAlign},
-                      {"bracketFuse", t.bracketFuse},   {"total", t.total}};
+                      {"bracketFuse", t.bracketFuse},   {"gainMap", t.gainMap},
+                      {"total", t.total}};
     j["trackedPeakBytes"] = r.trackedPeakBytes;
     j["estimatedPeakBytes"] = r.estimatedPeakBytes;
     j["ignored"] = {"shading_NN.bin HAL maps: scene-dependent", "DNG OpcodeList3 warp", "orientation"};

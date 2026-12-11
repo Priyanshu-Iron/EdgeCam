@@ -41,10 +41,21 @@ struct AlignmentReport {
  *  - bracketAlign: bracket fusion's normalise, pyramid and alignFrame of the long frame, every pass (M3 spec 6.3 step 6).
  *  - bracketFuse: bracket fusion's exposure ratio measurements (every pass; timed here, not in bracketAlign) and
  *    hl_bracket_fuse with its statistics. Both 0 when there is no long frame or bracketing is off.
+ *  - gainMap: computeGainMap (M3 spec 6.5), inside toneAndOutput but not counted in toneMap; 0 when the gain map is
+ *    disabled or no finished image is produced.
  *  - total: the whole runPipeline call. */
 struct StageTimings {
     double hotPixels = 0, reference = 0, align = 0, merge = 0, finishLinear = 0, toneMap = 0, finishOutput = 0, total = 0;
-    double bracketAlign = 0, bracketFuse = 0;
+    double bracketAlign = 0, bracketFuse = 0, gainMap = 0;
+};
+
+/** report.json "gainMap" (M3 spec 5.1): enabled is params.gainMap.enabled; maxBoost its value (null when disabled);
+ *  width, height and fractionBoosted (blocks with a value above 0) are null until a gain map was produced. */
+struct GainMapReport {
+    bool enabled = false;
+    double maxBoost = 0;
+    std::optional<int> width, height;
+    std::optional<double> fractionBoosted;
 };
 
 /** report.json "bracket" (M3 spec 5.1): only {"present": false} without a long frame. With one: longIndex (manifest
@@ -97,6 +108,7 @@ struct ReportData {
 
     std::vector<AlignmentReport> alignment;
     BracketReport bracket;
+    GainMapReport gainMap;
     StageTimings timingsMs;
     size_t trackedPeakBytes = 0, estimatedPeakBytes = 0;
     std::vector<std::string> warnings;

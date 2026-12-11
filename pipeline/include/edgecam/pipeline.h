@@ -95,7 +95,8 @@ struct PipelineOutput {
     Status status;
     std::optional<LinearOutput> linear;
     std::optional<FinishedOutput> finished;
-    std::optional<GainMapOutput> gainMap;                   // M3; not produced yet
+    std::optional<GainMapOutput> gainMap;                   // M3 spec 6.5: with gainMap.enabled and a finished image;
+                                                            // the finished image's crop, not rotated
     std::string reportJson;                                 // section 6.8; present even on failure (with the error)
 };
 
@@ -132,7 +133,7 @@ const char* statusCodeName(StatusCode code);
 size_t estimatePeakBytes(int width, int height, int frames, const ModeParams& params);
 
 /** Peak tracked bytes per stage (M3 spec 6.4): a, align and merge (M2's stage A with baseFrames + longFrames frames);
- *  b, finish (M2's stage B); c, bracket fusion (0 when longFrames is 0 or params.bracket.enabled is false). */
+ *  b, finish (M2's stage B plus the gain map when params.gainMap.enabled); c, bracket fusion (0 when longFrames is 0 or params.bracket.enabled is false). */
 struct PeakStages { size_t a = 0, b = 0, c = 0; };
 PeakStages estimatePeakStages(int width, int height, int baseFrames, int longFrames, const ModeParams& params);
 /** The maximum of estimatePeakStages. */

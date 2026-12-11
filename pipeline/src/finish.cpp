@@ -4,11 +4,13 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "gain_map.h"
 #include "hl_collapse_level.h"
 #include "hl_finish_linear.h"
 #include "hl_finish_output.h"
@@ -294,6 +296,19 @@ Status toneAndOutput(Image<float>&& rgbIn, const DngColorInfo& dng, const Finish
                      FinishedOutput* out, double* gainUsed) {
     Image<float> rgb = std::move(rgbIn);   // owned here: released on every return
     if (out == nullptr || gainUsed == nullptr) return toneInvalid("no output");
+    GainMapParams none;
+    none.enabled = false;
+    ToneOutput o;
+    if (Status s = toneAndOutput(std::move(rgb), dng, params, none, budget, &o); !s.ok()) return s;
+    *out = std::move(o.finished);
+    *gainUsed = o.gainUsed;
+    return {};
+}
+
+Status toneAndOutput(Image<float>&& rgbIn, const DngColorInfo& dng, const FinishParams& params, const GainMapParams& gainMap,
+                     MemoryBudget& budget, ToneOutput* result) {
+    Image<float> rgb = std::move(rgbIn);   // owned here: released on every return
+    if (result == nullptr) return toneInvalid("no output");
     const int w = rgb.width(), h = rgb.height();
     if (rgb.channels() != 3 || w < 1 || h < 1)
         return toneInvalid("linear RGB is " + std::to_string(w) + "x" + std::to_string(h) + "x" + std::to_string(rgb.channels()) +
@@ -357,14 +372,30 @@ Status toneAndOutput(Image<float>&& rgbIn, const DngColorInfo& dng, const Finish
                                    float(params.sharpenAmount), kernel, cx, cy, cw, ch, outBuf);
         err != 0)
         return halideFailed("hl_finish_output", err);
-
     rgb.reset();
-    y.reset();
     fused.reset();
-    out->width = cw;
-    out->height = ch;
-    out->rgb = std::move(pixels);
-    *gainUsed = gain;
+
+    FinishedOutput finished;
+    finished.width = cw;
+    finished.height = ch;
+    finished.rgb = std::move(pixels);
+
+    // M3 spec 6.5: the gain map, while Y and the 8-bit output are alive.
+    std::optional<GainMapOutput> map;
+    double gainMapMs = 0;
+    if (gainMap.enabled) {
+        const auto t = std::chrono::steady_clock::now();
+        GainMapOutput m;
+        if (Status s = computeGainMap(y, gain, cx, cy, finished, gainMap, budget, &m); !s.ok()) return s;
+        map = std::move(m);
+        gainMapMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+    }
+    y.reset();
+
+    result->finished = std::move(finished);
+    result->gainUsed = gain;
+    result->gainMap = std::move(map);
+    result->gainMapMs = gainMapMs;
     return {};
 }
 

@@ -297,6 +297,7 @@ TEST(Pipeline, BudgetRefusal) {
     ModeParams params;
     params.maxFrames = 30;
     params.memoryBudgetBytes = 9'500'000;
+    params.gainMap.enabled = false;   // M2's stage B (M3 adds 124 x 92 bytes of gain map: Memory.StageBWithGainMap)
     for (int n : {1, 21, 22, 30}) EXPECT_EQ(estimateStageABytes(512, 384, n), size_t(399'816) * n + 1'035'456) << n;
     EXPECT_EQ(estimateStageBBytes(512, 384, params), 9'067'264u);
     EXPECT_EQ(estimatePeakBytes(512, 384, 30, params), 13'029'936u);

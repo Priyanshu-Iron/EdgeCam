@@ -210,7 +210,7 @@ TEST(BracketPipeline, StageCTracked) {
     EXPECT_GE(double(tracked), 0.99 * double(st.c));
 }
 
-// The brief's 10 MB on 8 + 1 frames fits (estimate 9,067,264 bytes, stage B), so the refusal is checked on 30 + 1 frames
+// The brief's 10 MB on 8 + 1 frames fits (estimate 9,078,672 bytes, stage B with the gain map), so the refusal is checked on 30 + 1 frames
 // against 9,500,000 bytes: A(31) = 399,816 x 31 + 1,035,456 = 13,429,752; with the long frame at most 20 base frames fit
 // (A(21) = 9,431,592), without it 21 (Pipeline.BudgetRefusal).
 TEST(BracketPipeline, BudgetMessage) {

@@ -2,6 +2,7 @@
 // Tone part: steps 6 to 10 (brightness, exposure fusion, sRGB and global tone, sharpening, crop and quantisation).
 #pragma once
 
+#include <optional>
 #include <string>
 
 #include "colour.h"
@@ -40,5 +41,21 @@ double autoGain(const Image<float>& rgb, double maxAutoGain);
  *  (kBudgetExceeded if one does not fit) and released before returning; out is only written on success. */
 Status toneAndOutput(Image<float>&& rgb, const DngColorInfo& dng, const FinishParams& params, MemoryBudget& budget,
                      FinishedOutput* out, double* gainUsed);
+
+/** What the toneAndOutput overload with gain map parameters returns. */
+struct ToneOutput {
+    FinishedOutput finished;
+    double gainUsed = 0;
+    std::optional<GainMapOutput> gainMap;   // when gainMap.enabled (M3 spec 6.5)
+    double gainMapMs = 0;                   // wall time of computeGainMap; 0 when disabled
+};
+
+/** The M2 toneAndOutput plus, when gainMap.enabled, the gain map (computeGainMap, gain_map.h) of the 8-bit output, from
+ *  the full-size pre-gain Y with the gain used and the crop (ruling P4). It runs after hl_finish_output, once the linear
+ *  RGB and the collapsed fusion are released, while Y and the 8-bit output are alive; the map's bytes are counted in the
+ *  budget while it is computed. The 8-bit output is the same as without the gain map. out is only written on success.
+ *  The M2 signature above is this with gainMap.enabled = false. */
+Status toneAndOutput(Image<float>&& rgb, const DngColorInfo& dng, const FinishParams& params, const GainMapParams& gainMap,
+                     MemoryBudget& budget, ToneOutput* out);
 
 }  // namespace edgecam

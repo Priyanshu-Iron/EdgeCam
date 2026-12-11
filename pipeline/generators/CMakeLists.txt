@@ -11,6 +11,7 @@ add_halide_generator(edgecam_generators
     finish_linear_generator.cpp
     tone_generators.cpp
     output_generator.cpp
+    gain_map_generator.cpp
     dft_test_generator.cpp
   PACKAGE_NAME EdgeCamHalideGenerators
 )

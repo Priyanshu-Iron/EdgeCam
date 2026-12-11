@@ -520,12 +520,21 @@ Status Run::execute() {
         }
 
         t = Clock::now();
-        FinishedOutput fin;
-        double gain = 0;
-        if (Status s = toneAndOutput(std::move(rgb), burst.color, params.finish, budget, &fin, &gain); !s.ok()) return s;
-        rep.brightnessGain = gain;
-        out.finished = std::move(fin);
-        rep.timingsMs.toneMap = msSince(t);
+        ToneOutput tone;
+        if (Status s = toneAndOutput(std::move(rgb), burst.color, params.finish, params.gainMap, budget, &tone); !s.ok())
+            return s;
+        rep.brightnessGain = tone.gainUsed;
+        out.finished = std::move(tone.finished);
+        rep.timingsMs.toneMap = msSince(t) - tone.gainMapMs;   // the gain map is timed on its own
+        rep.timingsMs.gainMap = tone.gainMapMs;
+        if (tone.gainMap) {
+            size_t boosted = 0;
+            for (uint8_t v : tone.gainMap->values) boosted += v > 0;
+            rep.gainMap.width = tone.gainMap->width;
+            rep.gainMap.height = tone.gainMap->height;
+            rep.gainMap.fractionBoosted = tone.gainMap->values.empty() ? 0.0 : double(boosted) / double(tone.gainMap->values.size());
+            out.gainMap = std::move(tone.gainMap);
+        }
     }
     out.linear = std::move(linear);
     return {};
@@ -595,6 +604,8 @@ PipelineOutput runPipeline(BurstInput&& burstIn, const Calibration* calibration,
     ReportData rep;
     const Clock::time_point t0 = Clock::now();
     MemoryBudget budget(params.memoryBudgetBytes);
+    rep.gainMap.enabled = params.gainMap.enabled;
+    rep.gainMap.maxBoost = params.gainMap.maxBoost;
     try {
         BurstInput burst = std::move(burstIn);   // owned here; unused frames freed at once, used ones after the merge
         Run run{burst, calibration, params, budget, rep, out};
@@ -609,6 +620,7 @@ PipelineOutput runPipeline(BurstInput&& burstIn, const Calibration* calibration,
     if (!out.status.ok()) {
         out.linear.reset();
         out.finished.reset();
+        out.gainMap.reset();
     }
     try {
         if (!out.status.ok()) rep.error = out.status;

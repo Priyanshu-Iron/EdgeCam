@@ -324,6 +324,8 @@ Examples (`maxBoost` 4, `e` 1/64): `L + e = 1`, `S + e = 0.25` gives 255; `L + e
 
 The platform applies `HDR = (SDR + e) x 2^(log2(maxBoost) x value / 255 x weight) - e` per channel, so where the boost is not clamped and the display has full headroom, the HDR luminance equals `L`.
 
+Implementation notes (M3 Task 4, rulings P3 and P4): `hl_gain_map` reads the finish's full-size `Y` from before the brightness gain, with the gain and the crop origin as inputs, so no cropped copy of `Y` is made; `toneAndOutput` gains an overload taking `GainMapParams` that computes the map after `hl_finish_output`, once the linear RGB and the collapsed fusion are released, while `Y` and the 8-bit output are alive (the M2 signature stays, with the gain map off). The map's bytes are tracked while it is computed. `srgb_inverse` is a 256-entry table; the block sums are in float. Report `gainMap`: `enabled` is the parameter, `maxBoost` null when disabled, `width`, `height` and `fractionBoosted` null until a map is produced (none without a finished image). `timingsMs.gainMap` is not part of `timingsMs.toneMap`.
+
 ### 6.6 Orientation
 
 `Orientation.roundToQuadrant(d)`: `OrientationEventListener` degrees to the nearest multiple of 90 (45 rounds up; unknown gives 0). Output rotation for a back camera `(sensorOrientation + device) mod 360`, front `(sensorOrientation - device + 360) mod 360` (Android's documented JPEG rotation formula); `SENSOR_ORIENTATION` is read from the characteristics. Icons rotate by `(360 - device) mod 360`.

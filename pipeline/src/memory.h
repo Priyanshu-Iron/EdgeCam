@@ -131,7 +131,8 @@ private:
 // N offset/distance records of 8 bytes per tile, merged Bayer 4P.
 size_t estimateStageABytes(int width, int height, int frames);
 // Stage B (finish): merged 4P, linear RGB 12P, Y 4P, two exposures and two weights 16P x 4/3,
-// 8-bit output 3 x (W - 16) x (H - 16), plus 2P of linear output when params.produceLinear.
+// 8-bit output 3 x (W - 16) x (H - 16), plus 2P of linear output when params.produceLinear, plus the gain map
+// ceil((W - 16) / d) x ceil((H - 16) / d) bytes when params.gainMap.enabled (M3 spec 6.4; d = gainMap.downscale).
 size_t estimateStageBBytes(int width, int height, const ModeParams& params);
 // Stage C (M3 spec 6.4, bracket fusion; 0 is never returned, the caller decides whether it applies). What runPipeline
 // tracks while bracketMerge runs, with F = (W/16 + 1)(H/16 + 1) x 8 the one offset field, R = pyramidBytes(W, H),

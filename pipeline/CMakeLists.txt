@@ -32,6 +32,8 @@ add_library(edgecam_pipeline STATIC
   src/bracket.cpp
   src/colour.cpp
   src/finish.cpp
+  src/gain_map.cpp
+  src/output.cpp
   src/image_out.cpp
   src/report.cpp
   src/pipeline.cpp
@@ -63,6 +65,7 @@ edgecam_halide_library(hl_pyr_up_f32 GENERATOR hl_pyr_up_f32)
 edgecam_halide_library(hl_fusion_level GENERATOR hl_fusion_level)
 edgecam_halide_library(hl_collapse_level GENERATOR hl_collapse_level)
 edgecam_halide_library(hl_finish_output GENERATOR hl_finish_output)
+edgecam_halide_library(hl_gain_map GENERATOR hl_gain_map)
 
 add_subdirectory(cli)
 

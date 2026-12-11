@@ -1,0 +1,185 @@
+#include "edgecam/io.h"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <limits>
+#include <new>
+#include <numeric>
+
+#include <nlohmann/json.hpp>
+
+#include "tiff.h"
+
+namespace fs = std::filesystem;
+using nlohmann::json;
+
+namespace edgecam {
+namespace {
+
+struct ManifestError {
+    std::string message;
+};
+
+[[noreturn]] void fail(const std::string& msg) { throw ManifestError{msg}; }
+
+const json& need(const json& obj, const char* key, const std::string& where) {
+    if (!obj.is_object()) fail(where + " is not an object");
+    const auto it = obj.find(key);
+    if (it == obj.end() || it->is_null()) fail(where + ": missing \"" + key + "\"");
+    return *it;
+}
+
+int64_t asInt(const json& v, const std::string& what) {
+    if (v.is_number_integer()) return v.get<int64_t>();
+    fail(what + " is not an integer");
+}
+
+double asNumber(const json& v, const std::string& what) {
+    if (v.is_number()) return v.get<double>();
+    fail(what + " is not a number");
+}
+
+template <size_t N, typename T>
+std::array<T, N> asArray(const json& v, const std::string& what) {
+    if (!v.is_array() || v.size() != N) fail(what + " must be an array of " + std::to_string(N) + " numbers");
+    std::array<T, N> out{};
+    for (size_t i = 0; i < N; ++i) out[i] = static_cast<T>(asNumber(v[i], what));
+    return out;
+}
+
+Cfa parseCfa(const std::string& s) {
+    if (s == "RGGB") return Cfa::kRGGB;
+    if (s == "GRBG") return Cfa::kGRBG;
+    if (s == "GBRG") return Cfa::kGBRG;
+    if (s == "BGGR") return Cfa::kBGGR;
+    fail("unknown cfa \"" + s + "\"");
+}
+
+struct Candidate {
+    const json* frame;
+    std::string file;
+    int64_t timestampNs;
+};
+
+bool flag(const json& f, const char* key, bool dflt) {
+    const auto it = f.find(key);
+    return it != f.end() && it->is_boolean() ? it->get<bool>() : dflt;
+}
+
+FrameMetadata parseFrame(const json& f, const std::string& where) {
+    FrameMetadata m;
+    m.timestampNs = asInt(need(f, "sensorTimestampNs", where), where + ".sensorTimestampNs");
+    m.exposureNs = asInt(need(f, "exposureTimeNs", where), where + ".exposureTimeNs");
+    const int64_t iso = asInt(need(f, "iso", where), where + ".iso");
+    if (iso < 0 || iso > std::numeric_limits<int>::max()) fail(where + ".iso out of range");
+    m.iso = static_cast<int>(iso);
+    const char* blackKey = f.contains("dynamicBlackLevel") && !f["dynamicBlackLevel"].is_null() ? "dynamicBlackLevel" : "blackLevel";
+    m.blackLevel = asArray<4, float>(need(f, blackKey, where), where + "." + blackKey);
+    const char* whiteKey = f.contains("dynamicWhiteLevel") && !f["dynamicWhiteLevel"].is_null() ? "dynamicWhiteLevel" : "whiteLevel";
+    const int64_t white = asInt(need(f, whiteKey, where), where + "." + whiteKey);
+    if (white <= 0 || white > 65535) fail(where + "." + whiteKey + " out of range");
+    m.whiteLevel = static_cast<int>(white);
+    if (f.contains("noiseProfile") && !f["noiseProfile"].is_null())
+        m.halNoiseProfile = asArray<8, double>(f["noiseProfile"], where + ".noiseProfile");
+    m.neutral = asArray<3, float>(need(f, "neutralPoint", where), where + ".neutralPoint");
+    if (f.contains("colorTransform") && !f["colorTransform"].is_null())
+        m.colorTransform = asArray<9, float>(f["colorTransform"], where + ".colorTransform");
+    return m;
+}
+
+Status invalid(const std::string& msg) { return {StatusCode::kInvalidInput, msg}; }
+
+Status load(const std::string& folder, int maxFrames, BurstInput* out) {
+    if (out == nullptr) return {StatusCode::kInternal, "loadBurstFolder: out is null"};
+    if (maxFrames < 1) return invalid("maxFrames must be at least 1");
+    const fs::path manifestPath = fs::path(folder) / "burst.json";
+    const std::string manifestName = manifestPath.string();
+
+    std::ifstream in(manifestPath, std::ios::binary);
+    if (!in) return invalid("cannot open " + manifestName);
+    json doc = json::parse(in, nullptr, false);
+    if (doc.is_discarded()) return invalid(manifestName + " is not valid JSON");
+
+    BurstInput burst;
+    std::vector<FrameMetadata> metas;
+    std::vector<std::string> files;
+    try {
+        if (!doc.is_object()) fail("top level is not an object");
+        burst.cameraId = need(doc, "cameraId", "burst.json").get<std::string>();
+        burst.model = need(doc, "model", "burst.json").get<std::string>();
+        burst.buildFingerprint = need(doc, "buildFingerprint", "burst.json").get<std::string>();
+        const int64_t w = asInt(need(doc, "width", "burst.json"), "width");
+        const int64_t h = asInt(need(doc, "height", "burst.json"), "height");
+        if (w < 2 || h < 2 || w > 16384 || h > 16384 || (w & 1) || (h & 1)) fail("width/height out of range or odd");
+        burst.width = static_cast<int>(w);
+        burst.height = static_cast<int>(h);
+        burst.cfa = parseCfa(need(doc, "cfa", "burst.json").get<std::string>());
+        const json& frames = need(doc, "frames", "burst.json");
+        if (!frames.is_array()) fail("frames is not an array");
+
+        std::vector<Candidate> cands;
+        for (size_t i = 0; i < frames.size(); ++i) {
+            const json& f = frames[i];
+            const std::string where = "frames[" + std::to_string(i) + "]";
+            if (!f.is_object()) fail(where + " is not an object");
+            if (flag(f, "dropped", false) || !flag(f, "complete", true)) continue;
+            const auto file = f.find("file");
+            if (file == f.end() || file->is_null()) continue;
+            if (!file->is_string()) fail(where + ".file is not a string");
+            const std::string name = file->get<std::string>();
+            if (name.empty() || name != fs::path(name).filename().string() || name == "." || name == "..")
+                fail(where + ".file \"" + name + "\" is not a plain file name");
+            cands.push_back({&f, name, asInt(need(f, "sensorTimestampNs", where), where + ".sensorTimestampNs")});
+        }
+        if (cands.empty()) return invalid(manifestName + ": no complete frames");
+        std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) { return a.timestampNs < b.timestampNs; });
+        if (static_cast<int>(cands.size()) > maxFrames) cands.resize(static_cast<size_t>(maxFrames));
+        for (const Candidate& c : cands) {
+            metas.push_back(parseFrame(*c.frame, "frame " + c.file));
+            files.push_back(c.file);
+        }
+    } catch (const ManifestError& e) {
+        return invalid(manifestName + ": " + e.message);
+    } catch (const json::exception& e) {
+        return invalid(manifestName + ": " + e.what());
+    }
+
+    const size_t frameSize = static_cast<size_t>(burst.width) * static_cast<size_t>(burst.height);
+    burst.pixels.resize(frameSize * files.size());
+    for (size_t i = 0; i < files.size(); ++i) {
+        const std::string path = (fs::path(folder) / files[i]).string();
+        tiff::DngHeader header;
+        Status s = tiff::readDngHeader(path, &header);
+        if (!s.ok()) return invalid(path + ": " + s.message);
+        if (header.width != burst.width || header.height != burst.height)
+            return invalid(path + ": size " + std::to_string(header.width) + "x" + std::to_string(header.height) +
+                           " does not match burst.json " + std::to_string(burst.width) + "x" + std::to_string(burst.height));
+        if (header.bitsPerSample != 16) return invalid(path + ": not a 16-bit image");
+        const auto cfa = tiff::cfaFromPattern(header.cfaPattern);
+        if (!cfa || *cfa != burst.cfa) return invalid(path + ": CFA pattern does not match burst.json");
+        s = tiff::readDngPixels(path, header, burst.pixels.data() + frameSize * i);
+        if (!s.ok()) return invalid(path + ": " + s.message);
+        if (i == 0) burst.color = header.color;
+    }
+    burst.frames = std::move(metas);
+    burst.sourceFolder = folder;
+    *out = std::move(burst);
+    return {};
+}
+
+}  // namespace
+
+Status loadBurstFolder(const std::string& folder, int maxFrames, BurstInput* out) {
+    try {
+        return load(folder, maxFrames, out);
+    } catch (const std::bad_alloc&) {
+        return {StatusCode::kInternal, "out of memory loading " + folder};
+    } catch (const std::exception& e) {
+        return {StatusCode::kInternal, std::string("loadBurstFolder: ") + e.what()};
+    } catch (...) {
+        return {StatusCode::kInternal, "loadBurstFolder: unknown error"};
+    }
+}
+
+}  // namespace edgecam

@@ -21,6 +21,7 @@ endfunction()
 add_library(edgecam_pipeline STATIC
   src/calibration.cpp
   src/tiff.cpp
+  src/io.cpp
 )
 target_include_directories(edgecam_pipeline PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_link_libraries(edgecam_pipeline PRIVATE nlohmann_json::nlohmann_json)

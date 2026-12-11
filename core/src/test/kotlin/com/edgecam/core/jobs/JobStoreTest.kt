@@ -57,4 +57,23 @@ class JobStoreTest {
         store.delete("a")
         assertEquals(emptyList(), store.all())
     }
+
+    @Test fun nightPlanRoundTrips() {
+        val plan = com.edgecam.core.night.NightPlan(
+            frame = com.edgecam.core.hdr.ExposurePart(120_000_000, 5_333), frames = 12, frameDurationNs = 120_000_000,
+            captureNs = 1_440_000_000, tripod = false, motionLimited = true, exposureLimited = false, deficit = 2.0, autoProduct = 1e9,
+            motion = com.edgecam.core.night.MotionEstimate(25.0, com.edgecam.core.night.MotionSource.FLOW, false, 25.0, 25.0, null, 1.0),
+            viewfinder = com.edgecam.core.hdr.ExposurePart(33_333_333, 25_600), viewfinderFrameDurationNs = 33_333_333,
+            previewBoost = 150, viewfinderDarker = false,
+        )
+        val store = JobStore(dir)
+        val r = sampleJob("n1").copy(mode = "night", nightPlan = kotlinx.serialization.json.Json.encodeToJsonElement(
+            com.edgecam.core.night.NightPlan.serializer(), plan))
+        store.write(r)
+        val back = store.all().first { it.jobId == "n1" }
+        assertEquals(r, back)
+        assertEquals(plan, kotlinx.serialization.json.Json.decodeFromJsonElement(
+            com.edgecam.core.night.NightPlan.serializer(), back.nightPlan!!))
+        assertEquals(null, sampleJob("o").nightPlan)
+    }
 }

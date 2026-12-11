@@ -36,4 +36,5 @@ data class JobRecord(
     val peakRssBytes: Long? = null, val thermalStatus: Int? = null,
     val warnings: List<String> = emptyList(), val error: String? = null,
     val timings: JobTimings = JobTimings(), val pipelineReport: JsonElement? = null,
+    val nightPlan: JsonElement? = null,
 )

@@ -49,4 +49,14 @@ class BurstManifestTest {
         assertTrue("bracketRole" !in old)
         assertEquals(null, BurstManifestJson.decode(old).frames[0].bracketRole)
     }
+
+    @Test
+    fun lensAperture_roundTripsAndDefaultsNull() {
+        val m = sample()
+        val with = m.copy(frames = m.frames.map { it.copy(lensAperture = 1.8f) })
+        assertEquals(with, BurstManifestJson.decode(BurstManifestJson.encode(with)))
+        val old = BurstManifestJson.encode(m).replace(Regex(",\\s*\"lensAperture\": null"), "")
+        assertTrue("lensAperture" !in old)
+        assertEquals(null, BurstManifestJson.decode(old).frames[0].lensAperture)
+    }
 }

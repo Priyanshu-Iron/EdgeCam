@@ -3,6 +3,11 @@ package com.edgecam.pipelinejni
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Random
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -10,6 +15,9 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -101,7 +109,7 @@ class NativePipelineHostTest {
         val handle = NativePipeline.prepareMemory(manifestJson, colorJson, small, 0L)
         try {
             assertTrue(handle != 0L)
-            val status = Json.parseToJsonElement(NativePipeline.resultJson(handle)).jsonObject["status"]!!.jsonObject
+            val status = Json.parseToJsonElement(NativePipeline.resultJson(handle)!!).jsonObject["status"]!!.jsonObject
             assertEquals("invalidInput", status["code"]!!.jsonPrimitive.content)
             val message = status["message"]!!.jsonPrimitive.content
             assertTrue("expected 98304" in message, message)
@@ -126,5 +134,85 @@ class NativePipelineHostTest {
         job.close()
         assertFailsWith<IllegalStateException> { job.result() }
         assertFailsWith<IllegalStateException> { job.run(null, "{}", 0) }
+    }
+
+    @Test
+    fun resultKeepsReportFields() {
+        prepare().use { job ->
+            job.run(null, "{}", 0)
+            val report = assertNotNull(job.result().report).jsonObject
+            assertEquals(JsonPrimitive("none"), report["calibration"], "uncalibrated run")
+            assertTrue(report["warnings"] is JsonArray)
+            assertFalse(report["bracket"]!!.jsonObject["present"]!!.jsonPrimitive.boolean)
+        }
+    }
+
+    @Test
+    fun refusedRunParsesAndCanRunAgain() {
+        prepare().use { job ->
+            job.run(null, "{}", 45)
+            val refused = job.result()
+            assertFalse(refused.ok)
+            assertEquals("invalidInput", refused.status.code)
+            assertNull(refused.finished)
+            assertNull(refused.gainMap)
+            assertFalse(job.copyRgba(ByteBuffer.allocateDirect(240 * 176 * 4), 240 * 4))
+            job.run(null, "{}", 0)
+            assertTrue(job.result().ok)
+        }
+    }
+
+    @Test
+    fun copyFailsIntoSmallBuffer() {
+        prepare().use { job ->
+            job.run(null, "{}", 0)
+            assertFalse(job.copyRgba(ByteBuffer.allocateDirect(240 * 176 * 4 - 1), 240 * 4))
+            assertFalse(job.copyGainMap(ByteBuffer.allocateDirect(10), 60))
+            assertTrue(job.copyGainMap(ByteBuffer.allocateDirect(60 * 44), 60))
+        }
+    }
+
+    @Test
+    fun prepareFolderReportsMissingFolder() {
+        PipelineJobs.prepareFolder("/nonexistent/edgecam-burst", 0L).use { job ->
+            val result = job.result()
+            assertEquals("invalidInput", result.status.code)
+            assertNull(result.finished)
+            job.run(null, "{}", 0)   // a failed prepare: run does nothing
+            assertEquals("invalidInput", job.result().status.code)
+        }
+    }
+
+    @Test
+    fun rejectsBigEndianBuffers() {
+        val big = frames().toMutableList().also { it[3] = ByteBuffer.allocateDirect(width * height * 2) }  // BIG_ENDIAN
+        val error = assertFailsWith<IllegalArgumentException> { PipelineJobs.prepareMemory(manifestJson, colorJson, big, 0L) }
+        assertTrue("little-endian" in error.message.orEmpty(), error.message)
+    }
+
+    @Test
+    fun closeWhileRunning() {
+        val job = prepare()
+        val started = CountDownLatch(1)
+        var failure: Throwable? = null
+        val worker = Thread {
+            started.countDown()
+            try {
+                job.run(null, "{}", 0)
+            } catch (e: IllegalStateException) {
+                // close() won the lock first: allowed
+            } catch (e: Throwable) {
+                failure = e
+            }
+        }
+        worker.start()
+        assertTrue(started.await(10, TimeUnit.SECONDS))
+        job.close()
+        worker.join(60_000)
+        assertFalse(worker.isAlive)
+        assertNull(failure)
+        assertFailsWith<IllegalStateException> { job.result() }
+        assertFailsWith<IllegalStateException> { job.copyRgba(ByteBuffer.allocateDirect(4), 4) }
+        job.close()
     }
 }

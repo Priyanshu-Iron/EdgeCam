@@ -8,14 +8,14 @@ using nlohmann::json;
 
 const char* statusCodeName(StatusCode code) {
     switch (code) {
-        case StatusCode::kOk: return "kOk";
-        case StatusCode::kInvalidInput: return "kInvalidInput";
-        case StatusCode::kUnsupportedCalibrationSchema: return "kUnsupportedCalibrationSchema";
-        case StatusCode::kCalibrationMismatch: return "kCalibrationMismatch";
-        case StatusCode::kBudgetExceeded: return "kBudgetExceeded";
-        case StatusCode::kInternal: return "kInternal";
+        case StatusCode::kOk: return "ok";
+        case StatusCode::kInvalidInput: return "invalidInput";
+        case StatusCode::kUnsupportedCalibrationSchema: return "unsupportedCalibrationSchema";
+        case StatusCode::kCalibrationMismatch: return "calibrationMismatch";
+        case StatusCode::kBudgetExceeded: return "budgetExceeded";
+        case StatusCode::kInternal: return "internal";
     }
-    return "kInternal";
+    return "internal";
 }
 
 namespace {

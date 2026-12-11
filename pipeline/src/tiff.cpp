@@ -659,7 +659,7 @@ Status writeDng(const std::string& path, const DngWriteSpec& s) {
 
         const std::string tmp = path + ".tmp";
         std::unique_ptr<FILE, FileCloser> fp(std::fopen(tmp.c_str(), "wb"));
-        if (!fp) return fail("cannot create " + tmp);
+        if (!fp) return internalFail("cannot create " + tmp);
         bool ok = std::fwrite(f.b.data(), 1, f.b.size(), fp.get()) == f.b.size();
         std::vector<uint8_t> row;
         for (uint32_t i = 0; ok && i < nStrips; ++i) {
@@ -671,7 +671,7 @@ Status writeDng(const std::string& path, const DngWriteSpec& s) {
         }
         if (std::fclose(fp.release()) != 0) ok = false;
         if (ok && std::rename(tmp.c_str(), path.c_str()) != 0) ok = false;
-        if (!ok) { std::remove(tmp.c_str()); return fail("write failed: " + path); }
+        if (!ok) { std::remove(tmp.c_str()); return internalFail("write failed: " + path); }
         return {};
     } catch (const std::exception& ex) {
         return internalFail(std::string("writeDng: ") + ex.what());

@@ -127,3 +127,23 @@ TEST(NoiseModel, IdentityChecks) {
     EXPECT_TRUE(checkCalibrationIdentity(c, fp, &warnings).ok());
     EXPECT_EQ(warnings.size(), 1u);
 }
+
+// noiseShape and spatialCorrelationFactor feed divisions in the merge (A = |D|^2 / (|D|^2 + c N)); a zero, negative or
+// non-finite value would put A outside [0, 1]. They must be finite and > 0 in every ISO entry (kInvalidInput).
+TEST(NoiseModel, RejectsBadShapeOrFactor) {
+    const double nan = std::nan(""), inf = HUGE_VAL;
+    for (double bad : {0.0, -1.0, nan, inf}) {
+        Calibration c = fixture();
+        c.noise.back().noiseShape[3] = bad;
+        PlaneNoise n;
+        const Status s = noiseFor(&c, frame(1600), &n);
+        EXPECT_EQ(s.code, StatusCode::kInvalidInput) << bad;
+        EXPECT_NE(s.message.find("noiseShape"), std::string::npos) << s.message;
+
+        c = fixture();
+        c.noise.front().spatialCorrelationFactor = bad;
+        const Status f = noiseFor(&c, frame(1600), &n);
+        EXPECT_EQ(f.code, StatusCode::kInvalidInput) << bad;
+        EXPECT_NE(f.message.find("spatialCorrelationFactor"), std::string::npos) << f.message;
+    }
+}

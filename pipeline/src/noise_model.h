@@ -24,7 +24,9 @@ struct PlaneNoise {
  *  a different build fingerprint is only a warning (appended to warnings when non-null). */
 Status checkCalibrationIdentity(const Calibration& cal, const BurstInput& burst, std::vector<std::string>* warnings);
 
-/** Noise model at the reference frame's ISO and exposure. Null calibration: conversion of the HAL noise profile. */
+/** Noise model at the reference frame's ISO and exposure. Null calibration: conversion of the HAL noise profile.
+ *  kInvalidInput when the calibration has no noise entries, or any entry's noiseShape value or spatialCorrelationFactor
+ *  is not finite and > 0. */
 Status noiseFor(const Calibration* cal, const FrameMetadata& ref, PlaneNoise* out);
 
 double pixelVariance(const PlaneNoise& n, int p, double signalDn);

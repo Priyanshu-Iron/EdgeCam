@@ -92,7 +92,36 @@ TEST(Cli, ParamsFileAndMaxFrames) {
     EXPECT_EQ(json::parse(slurp(fs::path(f.out) / "report.json"))["framesUsed"].size(), 3u);
     Fixture g("mf");
     EXPECT_EQ(run(g.base() + "--calibration \"" + g.cal + "\" --max-frames 2", "mf").code, 0);
-    EXPECT_EQ(json::parse(slurp(fs::path(g.out) / "report.json"))["framesUsed"].size(), 2u);
+    const json rg = json::parse(slurp(fs::path(g.out) / "report.json"));
+    EXPECT_EQ(rg["framesUsed"].size(), 2u);
+    EXPECT_EQ(rg["burst"]["framesAvailable"], 4);   // frames in the burst, not the 2 loaded (spec 6.8)
+}
+
+// Spec 6.7: final.jpg at quality 95 by default (the output is deterministic, so the bytes match an explicit 95).
+TEST(Cli, DefaultJpegQualityIs95) {
+    Fixture f("q");
+    ASSERT_EQ(run(f.base() + "--no-calibration --no-dng", "q").code, 0);
+    const std::string dflt = slurp(fs::path(f.out) / "final.jpg");
+    const std::string out95 = (fs::path(makeTempDir("cli_out_q95")) / "o").string();
+    ASSERT_EQ(run("\"" + f.folder + "\" --out \"" + out95 + "\" --no-calibration --no-dng --jpeg-quality 95", "q95").code, 0);
+    const std::string out94 = (fs::path(makeTempDir("cli_out_q94")) / "o").string();
+    ASSERT_EQ(run("\"" + f.folder + "\" --out \"" + out94 + "\" --no-calibration --no-dng --jpeg-quality 94", "q94").code, 0);
+    ASSERT_FALSE(dflt.empty());
+    EXPECT_EQ(dflt, slurp(fs::path(out95) / "final.jpg"));
+    EXPECT_NE(dflt, slurp(fs::path(out94) / "final.jpg"));
+}
+
+// Spec 9: a failure to write an output is "anything else", exit 1 (not 3, which is an invalid burst); report.json
+// carries the error.
+TEST(Cli, OutputWriteFailureIsExit1) {
+    Fixture f("wfail");
+    fs::create_directories(fs::path(f.out) / "merged.dng");   // a directory where the DNG must go
+    const Result r = run(f.base() + "--no-calibration", "wfail");
+    EXPECT_EQ(r.code, 1) << r.err;
+    EXPECT_NE(r.err.find("merged.dng"), std::string::npos) << r.err;
+    const json rep = json::parse(slurp(fs::path(f.out) / "report.json"), nullptr, false);
+    ASSERT_FALSE(rep.is_discarded());
+    EXPECT_EQ(rep["error"]["code"], "internal");
 }
 
 TEST(Cli, NoArgumentsIsUsageError) {
@@ -123,6 +152,21 @@ TEST(Cli, Schema2CalibrationIsExit4) {
     const Result r = run(f.base() + "--calibration \"" + cal.string() + "\"", "s2");
     EXPECT_EQ(r.code, 4);
     EXPECT_NE(r.err.find("calibration schema 2 is not supported (expected 1)"), std::string::npos) << r.err;
+    EXPECT_EQ(json::parse(slurp(fs::path(f.out) / "report.json"))["error"]["code"], "unsupportedCalibrationSchema");
+}
+
+// A calibration that cannot be loaded is refused (exit 4) and report.json names the real cause.
+TEST(Cli, CalibrationLoadFailuresNameTheCause) {
+    Fixture f("calmiss");
+    const Result miss = run(f.base() + "--calibration \"/no/such/calibration/0\"", "calmiss");
+    EXPECT_EQ(miss.code, 4) << miss.err;
+    EXPECT_EQ(json::parse(slurp(fs::path(f.out) / "report.json"))["error"]["code"], "calibrationMissing");
+
+    Fixture g("calbad");
+    std::ofstream(fs::path(g.cal) / "calibration.json", std::ios::trunc) << "{ not json";
+    const Result bad = run(g.base() + "--calibration \"" + g.cal + "\"", "calbad");
+    EXPECT_EQ(bad.code, 4) << bad.err;
+    EXPECT_EQ(json::parse(slurp(fs::path(g.out) / "report.json"))["error"]["code"], "calibrationCorrupt");
 }
 
 TEST(Cli, CalibrationForAnotherSensorIsExit4) {
@@ -137,11 +181,13 @@ TEST(Cli, BudgetExceededIsExit5) {
     EXPECT_EQ(r.code, 5) << r.err;
     const json rep = json::parse(slurp(fs::path(f.out) / "report.json"));
     EXPECT_TRUE(rep.contains("error"));
+    EXPECT_EQ(rep["error"]["code"], "budgetExceeded");   // the library's report: one vocabulary with the CLI's
 }
 
 TEST(Cli, MissingFolderIsExit3) {
     const std::string out = (fs::path(makeTempDir("cli_out_missing")) / "o").string();
     EXPECT_EQ(run("\"/no/such/folder\" --out \"" + out + "\" --no-calibration", "missing").code, 3);
+    EXPECT_EQ(json::parse(slurp(fs::path(out) / "report.json"))["error"]["code"], "invalidInput");
 }
 
 TEST(Cli, UnknownParamFieldIsUsageErrorNamingIt) {

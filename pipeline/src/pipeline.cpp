@@ -203,7 +203,7 @@ Status Run::execute() {
     rep.folder = burst.sourceFolder;
     rep.cameraId = burst.cameraId;
     rep.model = burst.model;
-    rep.framesAvailable = int(burst.frames.size());
+    rep.framesAvailable = std::max(burst.framesAvailable, int(burst.frames.size()));
     int used = 0;
     if (Status s = checks(&used); !s.ok()) return s;
 
@@ -253,9 +253,10 @@ Status Run::execute() {
         rep.warnings.push_back(msg);
     }
 
+    // The gain map is applied by the finish only; without it the report must not claim shading.
     const ShadingDecision shading = shadingFor(cal);
-    rep.shadingApplied = shading.apply;
-    rep.shadingReason = shading.reason;
+    rep.shadingApplied = shading.apply && params.produceFinished;
+    rep.shadingReason = params.produceFinished ? shading.reason : "finish not run";
     ColourSetup colour;
     if (params.produceFinished) {
         if (Status s = colourFor(refMeta, burst.color, burst.cfa, &colour); !s.ok()) return s;

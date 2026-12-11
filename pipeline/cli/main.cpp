@@ -142,15 +142,18 @@ int exitCodeFor(StatusCode c) {
     }
 }
 
-const char* codeName(StatusCode c) {
-    switch (c) {
-        case StatusCode::kOk: return "ok";
-        case StatusCode::kInvalidInput: return "invalidInput";
-        case StatusCode::kUnsupportedCalibrationSchema: return "unsupportedCalibrationSchema";
-        case StatusCode::kCalibrationMismatch: return "calibrationMismatch";
-        case StatusCode::kBudgetExceeded: return "budgetExceeded";
-        default: return "internal";
+// report.json error.code of a calibration the loader refused (exit 4), naming the real cause. Same spelling as the
+// library's codes (statusCodeName): lowerCamel, no k prefix.
+const char* calibrationCodeName(CalibrationError e) {
+    switch (e) {
+        case CalibrationError::kUnsupportedSchema: return "unsupportedCalibrationSchema";
+        case CalibrationError::kNotFound:
+        case CalibrationError::kMissingFile: return "calibrationMissing";
+        case CalibrationError::kMalformed:
+        case CalibrationError::kBadBinary:
+        case CalibrationError::kNone: break;
     }
+    return "calibrationCorrupt";
 }
 
 bool writeText(const fs::path& p, const std::string& s) {
@@ -160,25 +163,25 @@ bool writeText(const fs::path& p, const std::string& s) {
 }
 
 // A report for failures that happen before runPipeline (loader errors): only the error and the load time.
-std::string earlyReport(const Status& st, double loadMs) {
+std::string earlyReport(const std::string& code, const std::string& message, double loadMs) {
     json r;
-    r["error"] = {{"code", codeName(st.code)}, {"message", st.message}};
+    r["error"] = {{"code", code}, {"message", message}};
     r["timingsMs"] = {{"load", loadMs}};
     return r.dump(2) + "\n";
 }
 
-int fail(const fs::path& outDir, const Status& st, double loadMs, int code) {
-    std::cerr << "pipeline-cli: " << st.message << "\n";
+int fail(const fs::path& outDir, const std::string& code, const std::string& message, double loadMs, int exitCode) {
+    std::cerr << "pipeline-cli: " << message << "\n";
     std::error_code ec;
-    if (fs::exists(outDir, ec)) writeText(outDir / "report.json", earlyReport(st, loadMs));
-    return code;
+    if (fs::exists(outDir, ec)) writeText(outDir / "report.json", earlyReport(code, message, loadMs));
+    return exitCode;
 }
 
 int run(int argc, char** argv) {
     std::string folder, outDir, calDir, paramsArg;
     bool noCal = false, noDng = false, noFinish = false;
     std::optional<int> maxFrames;
-    int jpegQuality = 92;
+    int jpegQuality = 95;   // spec 6.7
     auto needValue = [&](int& i, const std::string& opt) -> std::string {
         if (i + 1 >= argc) throw UsageError{opt + " needs a value"};
         return argv[++i];
@@ -226,9 +229,8 @@ int run(int argc, char** argv) {
     std::optional<Calibration> calibration;
     if (!noCal) {
         CalibrationLoad cl = loadCalibration(calDir);
-        if (cl.error != CalibrationError::kNone || !cl.calibration) {
-            return fail(out, Status{StatusCode::kUnsupportedCalibrationSchema, cl.message}, 0, kExitCalibration);
-        }
+        if (cl.error != CalibrationError::kNone || !cl.calibration)
+            return fail(out, calibrationCodeName(cl.error), cl.message, 0, kExitCalibration);
         calibration = std::move(cl.calibration);
     }
 
@@ -237,7 +239,7 @@ int run(int argc, char** argv) {
     BurstInput burst;
     const Status ls = loadBurstFolder(folder, params.maxFrames, &burst);
     const double loadMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-    if (!ls.ok()) return fail(out, ls, loadMs, exitCodeFor(ls.code) == 0 ? kExitInvalid : exitCodeFor(ls.code));
+    if (!ls.ok()) return fail(out, statusCodeName(ls.code), ls.message, loadMs, exitCodeFor(ls.code) == 0 ? kExitInvalid : exitCodeFor(ls.code));
 
     // runPipeline consumes the burst; keep its metadata (no pixels) for the DNG writer.
     std::vector<uint16_t> pixels = std::move(burst.pixels);
@@ -271,8 +273,14 @@ int run(int argc, char** argv) {
     if (ws.ok() && po.finished) ws = writePng((out / "final.png").string(), *po.finished);
     if (ws.ok() && po.finished) ws = writeJpeg((out / "final.jpg").string(), *po.finished, jpegQuality);
     if (!ws.ok()) {
+        // Spec 9: an output that cannot be written is "anything else" (exit 1), whatever the writer's code; the report
+        // written above gains the error. Outputs written before the failure are left in place.
         std::cerr << "pipeline-cli: " << ws.message << "\n";
-        return exitCodeFor(ws.code) == 0 ? kExitOther : exitCodeFor(ws.code);
+        if (!rep.is_discarded() && rep.is_object()) {
+            rep["error"] = {{"code", statusCodeName(ws.code == StatusCode::kOk ? StatusCode::kInternal : ws.code)}, {"message", ws.message}};
+            writeText(out / "report.json", rep.dump(2) + "\n");
+        }
+        return kExitOther;
     }
     return 0;
 }

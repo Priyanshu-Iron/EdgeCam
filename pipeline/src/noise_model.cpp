@@ -101,6 +101,19 @@ Status noiseFor(const Calibration* cal, const FrameMetadata& ref, PlaneNoise* ou
     }
     if (cal->noise.empty()) return {StatusCode::kInvalidInput, "calibration has no noise entries"};
     const std::vector<NoiseIsoEntry>& e = cal->noise;
+    // Both feed the merge's shrinkage A = |D|^2 / (|D|^2 + c N): zero, negative or non-finite values put A outside [0, 1].
+    auto positive = [](double v) { return std::isfinite(v) && v > 0; };
+    for (const NoiseIsoEntry& entry : e) {
+        for (int j = 0; j < 8; ++j)
+            if (!positive(entry.noiseShape[size_t(j)]))
+                return {StatusCode::kInvalidInput, "calibration noise entry ISO " + std::to_string(entry.iso) + ": noiseShape[" +
+                                                       std::to_string(j) + "] " + std::to_string(entry.noiseShape[size_t(j)]) +
+                                                       " must be finite and > 0"};
+        if (!positive(entry.spatialCorrelationFactor))
+            return {StatusCode::kInvalidInput, "calibration noise entry ISO " + std::to_string(entry.iso) +
+                                                   ": spatialCorrelationFactor " + std::to_string(entry.spatialCorrelationFactor) +
+                                                   " must be finite and > 0"};
+    }
     n.source = "calibration";
     auto take = [&](const NoiseIsoEntry& s) {
         n.a = s.a; n.b = s.b; n.shape = s.noiseShape; n.correlationFactor = s.spatialCorrelationFactor; n.isoUsed = s.iso;

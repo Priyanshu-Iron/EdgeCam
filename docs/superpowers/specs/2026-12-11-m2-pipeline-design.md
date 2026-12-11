@@ -47,7 +47,7 @@ Not in M2: exposure bracketing or HDR merging of different exposures (M3), motio
 | D10 | White balance from the reference frame's `neutralPoint` (equal to the DNG `AsShotNeutral`); colour correction from the reference frame's `colorTransform` (the HAL's per-scene camera-to-linear-sRGB matrix). Fallback when `colorTransform` is absent: the DNG `ForwardMatrix1/2` interpolated by the neutral's correlated colour temperature, then the standard XYZ (D50) to linear sRGB matrix | The HAL matrix is per-scene and already matched to its own AWB; the DNG route is the documented fallback |
 | D11 | The merged DNG holds the merged Bayer data before shading correction, scaled to 16 bits (black 0, white 65535); when the finish applied shading, the DNG carries the same gains as a standard `GainMap` opcode in `OpcodeList2` | Lossless for editors, and they reproduce the same shading correction |
 | D12 | Without a calibration the CLI must be told so (`--no-calibration`); then the HAL `NOISE_PROFILE` is converted to `a`, `b` with a flat `noiseShape`, no hot pixel map and no shading, and the report marks the result uncalibrated. A calibration is never picked up implicitly | Umbrella: never guess, fall back and say so. M2 must run before the user's M1 session, on the provisional store or on nothing |
-| D13 | Memory: tracked buffers have a budget of 1.2 GiB (default `memoryBudgetBytes`), leaving 0.3 GiB of the umbrella's 1.5 GB for Halide temporaries, code and the caller. The pipeline estimates its peak before starting and refuses with `kBudgetExceeded` rather than run out | The phone limit is binding from M3; designing for it now avoids a rewrite |
+| D13 | Memory: tracked buffers have a budget of 1.2 GiB (default `memoryBudgetBytes`), leaving 0.3 GiB of the umbrella's 1.5 GB for Halide temporaries, code and the caller. The pipeline estimates its peak before starting and refuses with `kBudgetExceeded` rather than run out. Amendment (final review): the 0.3 GiB margin is not yet demonstrated. On the host, peak RSS minus the tracked peak measured 0.35–0.56 GB (section 14) | The phone limit is binding from M3; designing for it now avoids a rewrite |
 | D14 | Frames: at most `maxFrames` (default 15) complete frames, the first ones in timestamp order; reference = the sharpest of the first 3; all frames must share exposure and ISO within 1% | HDR+ selects its reference from the first three frames; 15 frames x 25.2 MB fit the budget with room for the finish; mixed exposures are M3 |
 | D15 | No global state in our code: no mutable statics, no singletons, all state in objects passed explicitly. The Halide runtime's process-wide thread pool is the one exception, documented and never configured from the library | Umbrella section 5; the phone and PC builds then behave the same, and two pipelines can run in one process |
 | D16 | The library never throws across `runPipeline`; errors are `Status` values | JNI in M3 needs no exception translation |
@@ -177,6 +177,12 @@ Status writeJpeg(const std::string& path, const FinishedOutput& image, int quali
 
 `loadBurstFolder` keeps the frame metadata and `DngColorInfo` but not `pixels` of frames it skipped; `BurstInput` after `runPipeline` is moved-from.
 
+Amendment (final fix wave):
+- `BurstInput` gains `int framesAvailable = 0`: the number of usable frames in the source burst, which `loadBurstFolder` sets. 0 means `frames.size()`. It is reported as `burst.framesAvailable` (section 6.8).
+- `loadBurstFolder` checks the first DNG's header against `burst.json` before it allocates the frame buffer.
+- `statusCodeName(StatusCode)` is public, so the CLI and the library spell `error.code` the same way.
+- `alignFrame` takes the noise model and the reference's mean black, which the zero-bias of section 6.4 needs.
+
 ## 6. Algorithms
 
 Notation: frame `n`, raw pixel `(x, y)`, CFA position `p = 2 (y mod 2) + (x mod 2)`, plane coordinates `(u, v) = (x div 2, y div 2)`, plane size `W/2 x H/2` (2048x1536 on the main camera). The grey image `g(u, v)` is the mean of the four raw pixels of quad `(2u, 2v)` and has the plane size.
@@ -230,6 +236,14 @@ On the four CFA planes. For merge tile `(i, j)` (the L0 grid) and plane `p`:
 5. Spatial: `M' = M |M|^2 / (|M|^2 + k_s f(k) N(k) / N)` with `k_s = spatialStrength` and `f(k) = |k| / 8` (0 at DC, 1 at the Nyquist frequency along an axis). This is our own simple frequency weighting; HDR+ describes the idea, not this formula. `k_s = 0` disables it.
 6. Inverse DFT, divided by 256; the real part is the windowed merged patch; patches are summed into the output plane (overlap-add). The output is `float32`, DN above black, interleaved back into a `W x H` Bayer image.
 
+**Amendment (Task 8, final review).** Step 2 becomes: "For each frame `n`, the 16x16 plane patch at the tile's origin plus that frame's offset (zero for the reference), minus the frame's black for `p`, edges clamped. `m_n` is the patch's plain (unwindowed) mean; it is removed before the window, as in M1 section 6.5, so that the bins of `noiseShape` mean the same here as where they were measured. `T_n = DFT(w * (patch - m_n))`, unnormalised, frequencies `k = (kx, ky)` in `-8..7`."
+Step 4 gains: "Tile means are merged with the same pairwise rule as scalars: `d_n = m_ref - m_n`, `a_n = d_n^2 / (d_n^2 + c sigma^2 S(0) / 256)`, `m = (1 / N) sum_n (m_n + a_n d_n)` (`a_n = 0` when numerator and denominator are both 0, likewise for `A`). `sigma^2 S(0) / 256` approximates the variance of one frame's tile mean; because bin 0 of `noiseShape` is measured after mean removal it underestimates the noise power at DC for correlated noise (about 17 % on the provisional store), so means are rejected slightly more readily than the other frequencies. This replaces the DFT-domain DC merge of HDR+."
+Step 5 gains: "The spatial step acts on `M` only; the tile mean `m` is not shrunk."
+Step 6 becomes: "Inverse DFT of `M'`, divided by 256, plus `w(u) w(v) m`: the windowed merged patch. Patches are summed into the output plane (overlap-add) …" (rest unchanged).
+Step 3's signal `s` is unchanged: the windowed mean `sum w w patch_ref / 64` of the reference patch before mean removal, clamped at 0.
+
+Amendment (final fix wave): `noiseShape` values and `spatialCorrelationFactor` must be finite and greater than 0 in every ISO entry of the calibration. Otherwise `A` could fall outside [0, 1], so the run is refused with `kInvalidInput`.
+
 The merge reads all frames of a tile at once from the frame-major input buffer; its Halide schedule computes tiles in rows in parallel and holds only per-tile spectra, never per-frame full-size intermediates.
 
 ### 6.6 Finish
@@ -258,6 +272,12 @@ Pyramids use the same `[1 4 6 4 1] / 16` blur for down and up sampling.
 ### 6.8 Report
 
 `report.json` keys: `pipelineVersion`, `burst` (folder, `cameraId`, model, frames available, frames used with their indices, ISO, exposure), `referenceIndex`, `calibration` (`"none"` or `{source, createdAt, schemaVersion, warnings}`), `noiseModel` (`source`: `calibration` or `hal-noise-profile (uncalibrated)`, `isoUsed`, `clamped`), `hotPixels` (`corrected` count or `"no calibration"`), `shading` (`applied` bool, `reason`), `colour` (white balance gains, matrix source `colorTransform` or `dng-forward-matrix`), `brightnessGain`, `alignment` (per alternate frame: `medianResidualRatio`, `p90ResidualRatio`, `meanOffsetPx`, `maxOffsetPx`), `timingsMs` (load is the CLI's; `hotPixels`, `reference`, `align`, `merge`, `finishLinear`, `toneMap`, `finishOutput`, `total`), `trackedPeakBytes`, `estimatedPeakBytes`, `ignored` (`["shading_NN.bin HAL maps: scene-dependent", "DNG OpcodeList3 warp", "orientation"]`), `warnings`, and on failure `error` (`code`, `message`).
+
+Amendment (final fix wave):
+- **Units of the alignment offsets.** `meanOffsetPx` and `maxOffsetPx` are lengths `|offset|` in grey (plane) pixels, each 2 raw pixels. The search limit of section 14, ±340 raw, is ±170 grey px per axis.
+- **`burst.framesAvailable`.** This is the number of usable frames in the burst: complete, not dropped, and with a file. `loadBurstFolder` records it in `BurstInput::framesAvailable` even when it loads fewer frames (`maxFrames`). `framesUsed` lists the frames actually used.
+- **Shading without the finish.** When `produceFinished` is false (CLI `--no-finish`), `shading` is `{applied: false, reason: "finish not run"}`, because only the finish applies the gain map.
+- **`error.code`.** It uses one vocabulary in the library and in `pipeline-cli`: lowerCamel, no `k` prefix (`invalidInput`, `unsupportedCalibrationSchema`, `calibrationMismatch`, `budgetExceeded`, `internal`). When the calibration loader refuses a store before the pipeline runs, the CLI reports the real cause: `calibrationMissing` (the folder or a file is absent), `calibrationCorrupt` (malformed JSON or binary) or `unsupportedCalibrationSchema`.
 
 ## 7. Using the calibration
 
@@ -295,7 +315,9 @@ pipeline-cli <burst folder> --out <dir> (--calibration <camera folder> | --no-ca
              [--max-frames N] [--no-dng] [--no-finish] [--jpeg-quality Q] [--params <json file>]
 ```
 
-`--params` overrides any `ModeParams` field by name (for example `{"merge": {"spatialStrength": 0}}`). Outputs `merged.dng`, `final.png`, `final.jpg` and `report.json` in `<dir>` (created). The CLI times its folder loading and adds it to the report. Exit codes: 0 success; 2 usage; 3 invalid burst (`kInvalidInput`, unreadable folder or DNG); 4 calibration refused (`kUnsupportedCalibrationSchema`, `kCalibrationMismatch`, or the loader's errors); 5 `kBudgetExceeded`; 1 anything else. The error message goes to standard error and into `report.json`.
+`--params` overrides any `ModeParams` field by name (for example `{"merge": {"spatialStrength": 0}}`). Outputs `merged.dng`, `final.png`, `final.jpg` and `report.json` in `<dir>` (created). The CLI times its folder loading and adds it to the report. Exit codes: 0 success; 2 usage; 3 invalid burst (`kInvalidInput`, unreadable folder or DNG); 4 calibration refused (`kUnsupportedCalibrationSchema`, `kCalibrationMismatch`, or the loader's errors); 5 `kBudgetExceeded`; 1 anything else. The error message goes to standard error and into `report.json`. `--jpeg-quality` defaults to 95 (section 6.7).
+
+Amendment (final fix wave): a failure to write an output file (`merged.dng`, `final.png`, `final.jpg`) exits 1 and adds the error to `report.json`. The writers return `kInternal` when a file cannot be created or written, and `kInvalidInput` only for a malformed image. Outputs written before the failure are left in place. The `error.code` spellings are those of section 6.8.
 
 ## 10. Evaluation (`tools/evaluate_pipeline.py`)
 
@@ -361,3 +383,5 @@ Work then stops for review before M3.
 - **The shading decision.** If M1's user session says the RAW is already shaded, the provisional store (which says it is not) would have over-corrected corners in M2's test outputs. The report records which store and decision were used, so the M2 evaluation can be regenerated after M1.
 - **Colour.** The HAL's `colorTransform` reflects its own tuning; without a ColorChecker no colour accuracy is claimed in M2.
 - **Large offsets.** Four levels with radius 4 cover about ±340 raw pixels; faster hand motion fails gracefully (the shrinkage keeps the reference content) rather than ghosting.
+- **Untracked memory (final review).** On the host, peak resident memory minus `trackedPeakBytes` measured 0.35–0.56 GB, and two runs of the same burst differed by up to 0.2 GB. D13 leaves only 0.3 GiB (322 MB) for everything untracked. At the default 1.2 GiB budget with tracked memory near the limit (30 frames, 833 MB tracked), the process would reach about 1.4 GB, close to the umbrella's 1.5 GB. No Halide `compute_root` intermediate is large enough to explain the gap. The suspects are allocator retention across the per-alternate pyramid allocate/free cycles, the Halide thread pool's stacks and per-thread tiles, and stb's in-memory PNG encode after `runPipeline` returns. **M3 must measure this on the phone and attribute it** (on the host with `footprint` or malloc zone statistics; on the phone with `dumpsys meminfo` or `/proc/self/status`). It must then either lower `memoryBudgetBytes` or remove the retention. Acceptance item 3 (the night burst under 1.5 GB) is still met on the host.
+- **Linear DNG black level (final review, for M4).** The linear DNG has `BlackLevel 0` and clamps negative values at 0, so near black it loses the negative half of the noise. Low light will want a pedestal, for example `BlackLevel 4096` of 65535. That is a section 6.7 change for M4, not M2.

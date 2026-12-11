@@ -23,8 +23,8 @@ class HotPixelTest(private val env: ProbeEnvironment) : ProbeTest {
     override val name = ProbeTestNames.HAL_HOT_PIXEL
     override val timeoutMs = 600_000L
 
-    /** One 8-frame burst at a hot pixel mode: the full frames, as samples, the dark signal and the folder. */
-    private class Burst(val frames: List<ShortArray>, val width: Int, val height: Int, val darkSignalDn: Double, val folder: String)
+    /** One 8-frame burst at a hot pixel mode, reduced to its hot pixel count, dark signal and folder; the frames are not kept. */
+    private class Burst(val hotPixelCount: Int, val darkSignalDn: Double, val folder: String)
 
     override suspend fun run(cameraId: String, awaitSetup: suspend (String) -> Unit): TestResult {
         awaitSetup(INSTRUCTION)
@@ -38,8 +38,8 @@ class HotPixelTest(private val env: ProbeEnvironment) : ProbeTest {
         val meter = PatchMeter(env, cameraId)
         val off = capture(cameraId, meter, plan, CameraMetadata.HOT_PIXEL_MODE_OFF)
         val on = capture(cameraId, meter, plan, CameraMetadata.HOT_PIXEL_MODE_HIGH_QUALITY)
-        val offCount = hotPixelCountOfFrames(off.frames, off.width, off.height)
-        val onCount = hotPixelCountOfFrames(on.frames, on.width, on.height)
+        val offCount = off.hotPixelCount
+        val onCount = on.hotPixelCount
         val darkSignalDn = (off.darkSignalDn + on.darkSignalDn) / 2
         val (verdict, finding, reason) = HotPixelVerdict.evaluate(offCount, onCount, darkSignalDn)
         val evidence = hotPixelEvidence(offCount, onCount, darkSignalDn, plan.exposureNs, plan.iso, finding, listOf(off.folder, on.folder))
@@ -85,7 +85,9 @@ class HotPixelTest(private val env: ProbeEnvironment) : ProbeTest {
         if (frames.any { it == null } || signals.size < FRAMES) throw ProbeFailure(null, "frame metadata missing")
         val folder = burst.folder ?: throw ProbeFailure(null, "burst not saved")
         Log.i(TAG, "halHotPixelCorrection mode $hotPixelMode: ${folder.name}, extras ${recorder.accepted} accepted ${recorder.rejected} rejected")
-        return Burst(frames.map { checkNotNull(it) }, width, height, signals.values.average(), folder.name)
+        // Counted here so this burst's full frames are garbage before the next burst is captured.
+        val count = hotPixelCountOfFrames(frames.map { checkNotNull(it) }, width, height)
+        return Burst(count, signals.values.average(), folder.name)
     }
 
     private companion object {

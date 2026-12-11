@@ -18,8 +18,12 @@ class FramePool(
     private val state = IdentityHashMap<ByteBuffer, Boolean>()
 
     init {
+        require(capacity >= 1) { "capacity must be >= 1" }
+        require(bufferBytes > 0) { "bufferBytes must be > 0" }
         repeat(capacity) {
             val b = allocate(bufferBytes).order(ByteOrder.LITTLE_ENDIAN)
+            require(b.capacity() == bufferBytes) { "allocator returned ${b.capacity()} bytes, expected $bufferBytes" }
+            require(!state.containsKey(b)) { "allocator returned the same buffer twice" }
             freeList.addLast(b)
             state[b] = true
         }

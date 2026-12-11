@@ -71,7 +71,7 @@ class FramePoolTest {
         val threads = 8
         val ex = Executors.newFixedThreadPool(threads)
         val start = CountDownLatch(1)
-        repeat(threads) {
+        val futures = List(threads) {
             ex.submit {
                 start.await()
                 repeat(5_000) {
@@ -86,8 +86,17 @@ class FramePoolTest {
         }
         start.countDown()
         ex.shutdown()
-        assertTrue(ex.awaitTermination(30, TimeUnit.SECONDS))
+        futures.forEach { it.get(30, TimeUnit.SECONDS) }
         assertEquals(0, dup.get())
         assertEquals(5, p.free)
+    }
+
+    @Test
+    fun constructorValidation() {
+        assertFailsWith<IllegalArgumentException> { FramePool(0, 16) { ByteBuffer.allocate(it) } }
+        assertFailsWith<IllegalArgumentException> { FramePool(1, 0) { ByteBuffer.allocate(it) } }
+        val same = ByteBuffer.allocate(16)
+        assertFailsWith<IllegalArgumentException> { FramePool(2, 16) { same } }
+        assertFailsWith<IllegalArgumentException> { FramePool(1, 16) { ByteBuffer.allocate(8) } }
     }
 }

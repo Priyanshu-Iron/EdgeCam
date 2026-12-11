@@ -136,3 +136,10 @@ def test_cli_error_message_ignores_report_without_error_and_falls_back(tmp_path)
     report = tmp_path / "report.json"
     report.write_text(json.dumps({"timingsMs": {"total": 1}}))
     assert metrics.cli_error_message(TIME_L_TAIL, report) == "no message"
+
+
+def test_clipped_fraction_counts_merged_samples_at_black():
+    merged = np.ones((128, 128))
+    merged[:64, :32] = 0.0          # half of the first 64x64 patch, none of the second
+    assert metrics.clipped_fraction(merged, [(0, 0), (64, 64)], 64) == pytest.approx(0.25)
+    assert metrics.clipped_fraction(merged, [], 64) == 0.0

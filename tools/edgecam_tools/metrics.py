@@ -10,6 +10,12 @@ import numpy as np
 from . import burst, cfa
 
 MERGED_FULL_SCALE = 65535.0
+# The files pipeline-cli writes into its --out folder; removed before each run so a stale one is never read.
+CLI_OUTPUTS = ("report.json", "merged.dng", "merged.dng.tmp", "final.png", "final.jpg")
+# Above this fraction of merged samples at black, the noise reduction is flagged as biased by clipping: the merged DNG
+# clamps negative values at black (spec 6.7), which cuts the merged high-pass sigma, while the reference plane is not
+# clamped.
+CLIP_FLAG = 0.01
 
 
 def _box_mean_valid(plane: np.ndarray, size: int) -> np.ndarray:
@@ -60,6 +66,15 @@ def noise_reduction(ref_plane: np.ndarray, merged_plane: np.ndarray, patches: li
         if merged > 0:
             ratios.append(highpass_sigma(np.asarray(ref_plane)[y:y + size, x:x + size]) / merged)
     return float(np.median(ratios)) if ratios else None
+
+
+def clipped_fraction(merged_plane: np.ndarray, patches: list, size: int = 64) -> float:
+    """Fraction of the merged samples in the patches that sit at black (<= 0 DN above black); 0 without patches."""
+    plane = np.asarray(merged_plane)
+    values = [plane[y:y + size, x:x + size] for x, y in patches]
+    if not values:
+        return 0.0
+    return float(np.mean(np.concatenate([v.ravel() for v in values]) <= 0))
 
 
 def merged_plane_dn(dng_path: Path, white: float, black: float, position: int) -> np.ndarray:
@@ -116,9 +131,11 @@ def evaluate_burst(cli: Path, burst_dir: Path, calibration, out_dir: Path, max_f
     """Run the CLI under /usr/bin/time -l and measure it. Every failure is reported in the row ("error"), never hidden."""
     burst_dir, out_dir = Path(burst_dir), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    for name in CLI_OUTPUTS:   # clear the previous run's outputs: a failed run must not read them
+        (out_dir / name).unlink(missing_ok=True)
     row = {"burst": burst_dir.name, "flat": flat, "noiseReduction": None, "idealSqrtN": None, "framesUsed": None,
            "framesNote": None, "medianResidual": None, "maxP90Residual": None, "wallS": None, "totalMs": None, "maxRssBytes": None,
-           "trackedPeakBytes": None, "note": None, "error": None}
+           "trackedPeakBytes": None, "clippedFraction": None, "note": None, "error": None}
     cmd = ["/usr/bin/time", "-l", str(cli), str(burst_dir), "--out", str(out_dir), "--max-frames", str(max_frames)]
     cmd += ["--calibration", str(calibration)] if calibration else ["--no-calibration"]
     if params:
@@ -145,7 +162,8 @@ def evaluate_burst(cli: Path, burst_dir: Path, calibration, out_dir: Path, max_f
     else:
         row["framesUsed"], row["idealSqrtN"] = n, math.sqrt(n)
     try:
-        row["noiseReduction"], row["note"] = _measure_noise_reduction(report, manifest, burst_dir, out_dir, flat)
+        row["noiseReduction"], row["note"], row["clippedFraction"] = _measure_noise_reduction(report, manifest, burst_dir,
+                                                                                               out_dir, flat)
     except (OSError, ValueError, KeyError, IndexError) as e:
         row["error"] = f"noise reduction not measured: {e}"
     return row
@@ -170,15 +188,17 @@ def _measure_noise_reduction(report: dict, manifest: dict, burst_dir: Path, out_
         ch, cw = min(512, h), min(512, w)
         y, x = (h - ch) // 2, (w - cw) // 2
         a, b = ref[y:y + ch, x:x + cw], merged[y:y + ch, x:x + cw]
+        clipped = float(np.mean(b <= 0))
         m = highpass_sigma(b)
         if m <= 0:
-            return None, "merged sigma is 0"
-        return highpass_sigma(a) / m, None
+            return None, "merged sigma is 0", clipped
+        return highpass_sigma(a) / m, None, clipped
     patches = flattest_patches(ref, _noise_variance_fn(entry, position, white, float(blacks[position])), 32, 64)
+    clipped = clipped_fraction(merged, patches, 64)
     value = noise_reduction(ref, merged, patches, 64)
     if value is None:
-        return None, ("no flat patches" if not patches else "merged sigma is 0")
-    return value, None
+        return None, ("no flat patches" if not patches else "merged sigma is 0"), clipped
+    return value, None, clipped
 
 
 def _fmt(v, spec):
@@ -206,10 +226,18 @@ def render_markdown(rows: list, calibration_label: str) -> str:
             lines.append(f"| {r['burst']} | FAILED: {r['error']} | | | | | {_fmt(r.get('wallS'), '.2f')} | | | | | |")
             continue
         nr = r.get("note") or _fmt(r.get("noiseReduction"), ".2f")
+        clip_biased = r.get("noiseReduction") is not None and (r.get("clippedFraction") or 0) > CLIP_FLAG
+        if clip_biased:
+            nr = f"{nr} (clip-biased: {round(100 * r['clippedFraction'])} % of merged samples at black)"
         if r.get("error"):
             nr = f"{nr} ({r['error']})"
         mb = lambda v: None if v is None else v / 1e6  # noqa: E731
-        noise_gate = _gate(r.get("noiseReduction"), lambda v: v >= NOISE_REDUCTION_GATE) if r.get("flat") else "n/a (not flat)"
+        if not r.get("flat"):
+            noise_gate = "n/a (not flat)"
+        elif clip_biased:
+            noise_gate = "n/a (clip-biased)"
+        else:
+            noise_gate = _gate(r.get("noiseReduction"), lambda v: v >= NOISE_REDUCTION_GATE)
         lines.append("| " + " | ".join([
             r["burst"] + (" (flat)" if r.get("flat") else ""), r.get("framesNote") or _fmt(r.get("framesUsed"), "d"), nr,
             _fmt(r.get("idealSqrtN"), ".2f"), _fmt(r.get("medianResidual"), ".2f"), _fmt(r.get("maxP90Residual"), ".2f"),

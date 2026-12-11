@@ -201,3 +201,42 @@ def test_render_never_says_works_and_flags_below_gate():
     row = {"burst": "x", "flat": True, "framesUsed": 8, "noiseReduction": 1.2, "idealSqrtN": 2.83, "medianResidual": 3.0}
     text = metrics.render_markdown([row], "none")
     assert "below gate" in text and "works" not in text
+
+
+@needs_time_l
+def test_stale_outputs_are_cleared_before_each_run(tmp_path, fake_cli):
+    # A failed run must not read the report.json (or DNG) a previous run left in the same out_dir.
+    bad = tmp_path / "b" / "broken"
+    bad.mkdir(parents=True)
+    out_dir = tmp_path / "out" / "b_broken"
+    out_dir.mkdir(parents=True)
+    (out_dir / "report.json").write_text(json.dumps({"error": {"code": "internal", "message": "STALE from an old run"}}))
+    (out_dir / "merged.dng").write_bytes(b"old")
+    r = run_script(fake_cli, tmp_path / "out", tmp_path / "eval.md", None, [bad])
+    assert r.returncode == 1
+    text = (tmp_path / "eval.md").read_text()
+    assert "STALE" not in text
+    assert re.search(r"\| broken \| FAILED: exit 3", text)
+    assert not (out_dir / "report.json").exists() and not (out_dir / "merged.dng").exists()
+
+
+@needs_time_l
+def test_near_black_burst_noise_reduction_is_flagged_clip_biased(tmp_path, fake_cli):
+    # About 0 DN above black: the merged DNG clips the negative half of the noise at black (spec 6.7) but the reference
+    # plane does not, so the high-pass sigma ratio is biased high. The row says so instead of presenting a clean figure.
+    b = synth_burst.write_synthetic_burst(tmp_path / "b" / "dark", frames=8, mean_dn=0.0, flat=True)
+    r = run_script(fake_cli, tmp_path / "out", tmp_path / "eval.md", None, [b], "--flat", str(b))
+    assert r.returncode == 0, r.stderr
+    row = next(ln for ln in (tmp_path / "eval.md").read_text().splitlines() if ln.startswith("| dark"))
+    cells = [c.strip() for c in row.strip("|").split("|")]
+    assert re.match(r"^\d+\.\d\d \(clip-biased: \d+ % of merged samples at black\)$", cells[2]), cells[2]
+    assert cells[10] == "n/a (clip-biased)"
+
+
+@needs_time_l
+def test_bright_flat_is_not_flagged(tmp_path, fake_cli):
+    b = synth_burst.write_synthetic_burst(tmp_path / "b" / "bright", frames=8, flat=True)
+    r = run_script(fake_cli, tmp_path / "out", tmp_path / "eval.md", None, [b], "--flat", str(b))
+    assert r.returncode == 0, r.stderr
+    row = next(ln for ln in (tmp_path / "eval.md").read_text().splitlines() if ln.startswith("| bright"))
+    assert "clip" not in row

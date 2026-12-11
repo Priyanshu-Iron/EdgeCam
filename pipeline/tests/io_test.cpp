@@ -10,6 +10,7 @@
 
 #include "edgecam/io.h"
 #include "synthetic.h"
+#include "tiff.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -309,4 +310,46 @@ TEST(RealData, LoadsNightBurst) {
     EXPECT_EQ(out.color.defaultCropOrigin, (std::array<int, 2>{8, 8}));
     EXPECT_EQ(out.color.defaultCropSize, (std::array<int, 2>{4080, 3056}));
     EXPECT_TRUE(out.color.colorMatrix1.has_value());
+}
+
+// M4 Task 4: FNumber (33437, RATIONAL) of each DNG sets fNumber; a DNG without it leaves it empty.
+TEST(Loader, FNumberFromDng) {
+    SyntheticSpec spec = smallSpec();
+    spec.frames = 3;
+    spec.fNumber = 1.8;
+    SyntheticBurst b;
+    const std::string dir = makeFolder("io_fnumber", spec, &b);
+    ASSERT_TRUE(b.input.frames[0].fNumber.has_value());   // makeSyntheticBurst sets it (ruling N12)
+    BurstInput out;
+    Status s = loadBurstFolder(dir, 15, &out);
+    ASSERT_TRUE(s.ok()) << s.message;
+    for (const FrameMetadata& f : out.frames) {
+        ASSERT_TRUE(f.fNumber.has_value());
+        EXPECT_DOUBLE_EQ(*f.fNumber, 1.8);
+    }
+    // The header carries it too.
+    edgecam::tiff::DngHeader h;
+    ASSERT_TRUE(edgecam::tiff::readDngHeader(dir + "/frame_00.dng", &h).ok());
+    ASSERT_TRUE(h.fNumber.has_value());
+    EXPECT_DOUBLE_EQ(*h.fNumber, 1.8);
+
+    const std::string plain = makeFolder("io_fnumber_none", smallSpec());
+    ASSERT_TRUE(loadBurstFolder(plain, 15, &out).ok());
+    for (const FrameMetadata& f : out.frames) EXPECT_FALSE(f.fNumber.has_value());
+}
+
+// Ruling N9: real-data suites are named RealData*.
+TEST(RealDataLoader, FNumberFromDng) {
+    const char* data = std::getenv("EDGECAM_DATA");
+    if (data == nullptr || data[0] == '\0') GTEST_SKIP() << "EDGECAM_DATA not set";
+    const std::string dir = std::string(data) + "/bursts/2026-12-11_21-59-36";
+    if (!fs::exists(dir)) GTEST_SKIP() << dir << " not present";
+    BurstInput out;
+    const Status s = loadBurstFolder(dir, 2, &out);
+    ASSERT_TRUE(s.ok()) << s.message;
+    ASSERT_FALSE(out.frames.empty());
+    for (const FrameMetadata& f : out.frames) {
+        ASSERT_TRUE(f.fNumber.has_value());
+        EXPECT_DOUBLE_EQ(*f.fNumber, 1.8);
+    }
 }

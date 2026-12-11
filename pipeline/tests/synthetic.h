@@ -32,6 +32,8 @@ struct SyntheticSpec {
     /** true: a flat scene, meanDn everywhere before the colour gains (overrides textured); for noise and clipping tests
      *  (M3 bracket fusion). */
     bool flat = false;
+    /** M4: every frame's fNumber; writeSyntheticFolder writes it as the DNGs' FNumber (33437). Empty: none. */
+    std::optional<double> fNumber;
 };
 
 struct SyntheticBurst { BurstInput input; std::vector<float> cleanReference; };   // clean frame 0, DN above black
@@ -55,6 +57,10 @@ struct LongFrameSpec {
  *  appends it to burst.input as the last frame with role kLong, exposureNs x ratio, timestamp after the last frame.
  *  writeSyntheticFolder writes it with "bracketRole": "long". */
 void appendLongFrame(SyntheticBurst& burst, const SyntheticSpec& spec, const LongFrameSpec& longSpec);
+
+/** M4: replaces frame n's raw values by the mean of the k same-colour values at x + 2j, j = -(k-1)/2..(k-1)/2 (k odd;
+ *  x + 2j clamped to the row's first or last value of the same colour), rounded to the nearest integer. */
+void blurFrameHorizontally(SyntheticBurst& burst, int frame, int k);
 
 /** The whole file as bytes; empty if it cannot be read. */
 std::string readFile(const std::string& path);

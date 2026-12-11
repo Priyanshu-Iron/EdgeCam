@@ -278,6 +278,16 @@ Status Checks::run(Selection* sel) {
             if (!m.halNoiseProfile)
                 return invalid("no calibration and no HAL noise profile (frame " + std::to_string(m.manifestIndex) + ")");
         }
+        // M4 (ruling N5): blur rescue and the sharpestAll rule measure every used base frame's noise floor from its
+        // own HAL profile, so each of them needs one.
+        if (params.blurRescue.enabled || params.referenceRule == ReferenceRule::kSharpestAll) {
+            for (int pos : sel->base) {
+                const FrameMetadata& m = burst.frames[size_t(pos)];
+                if (!m.halNoiseProfile)
+                    return invalid("no calibration and no HAL noise profile (frame " +
+                                   std::to_string(manifestIndexOf(burst, pos)) + ")");
+            }
+        }
         // The long frame's noise comes from its own profile (fusion weights it by it).
         if (sel->fuse && !burst.frames[size_t(sel->longPos)].halNoiseProfile)
             return invalid("no calibration and no HAL noise profile (frame " +

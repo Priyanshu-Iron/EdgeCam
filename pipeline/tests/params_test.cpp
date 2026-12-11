@@ -99,3 +99,65 @@ TEST(Params, ValidatesM3Fields) {
     EXPECT_EQ(s.code, StatusCode::kInvalidInput);
     EXPECT_TRUE(contains(s.message, "gainMap.maxBoost")) << s.message;
 }
+
+// M4 Task 4: referenceRule and blurRescue (spec 5.1); bad values refused naming the field (ruling N22).
+TEST(Params, NightNames) {
+    ModeParams p;
+    Status s = applyParamsJson(R"({"referenceRule":"sharpestAll","blurRescue":{"enabled":true,"rejectBelow":0.4}})", &p);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_EQ(p.referenceRule, ReferenceRule::kSharpestAll);
+    EXPECT_TRUE(p.blurRescue.enabled);
+    EXPECT_EQ(p.blurRescue.rejectBelow, 0.4);
+    const BlurRescueParams d;
+    EXPECT_EQ(p.blurRescue.fullAbove, d.fullAbove);
+    EXPECT_EQ(p.blurRescue.minFrames, d.minFrames);
+    EXPECT_EQ(p.blurRescue.floorWeight, d.floorWeight);
+    EXPECT_EQ(p.blurRescue.minDetailRatio, d.minDetailRatio);
+    ASSERT_TRUE(applyParamsJson(R"({"referenceRule":"auto","blurRescue":{"fullAbove":0.9,"minFrames":4,"floorWeight":0.3,"minDetailRatio":1}})", &p).ok());
+    EXPECT_EQ(p.referenceRule, ReferenceRule::kAuto);
+    EXPECT_EQ(p.blurRescue.fullAbove, 0.9);
+    EXPECT_EQ(p.blurRescue.minFrames, 4);
+    EXPECT_EQ(p.blurRescue.floorWeight, 0.3);
+    EXPECT_EQ(p.blurRescue.minDetailRatio, 1.0);
+
+    // Defaults: M2/M3 behaviour.
+    EXPECT_EQ(ModeParams{}.referenceRule, ReferenceRule::kAuto);
+    EXPECT_FALSE(ModeParams{}.blurRescue.enabled);
+
+    ModeParams q;
+    s = applyParamsJson(R"({"referenceRule":"middle"})", &q);
+    EXPECT_EQ(s.code, StatusCode::kInvalidInput);
+    EXPECT_EQ(s.message, "referenceRule must be auto or sharpestAll");
+    s = applyParamsJson(R"({"referenceRule":3})", &q);
+    EXPECT_EQ(s.code, StatusCode::kInvalidInput);
+    EXPECT_TRUE(contains(s.message, "referenceRule")) << s.message;
+    s = applyParamsJson(R"({"blurRescue":{"fullAbove":0.3}})", &q);
+    EXPECT_EQ(s.code, StatusCode::kInvalidInput);
+    EXPECT_EQ(s.message, "blurRescue.fullAbove must exceed rejectBelow");
+    s = applyParamsJson(R"({"blurRescue":{"bogus":1}})", &q);
+    EXPECT_TRUE(contains(s.message, "unknown parameter blurRescue.bogus")) << s.message;
+    EXPECT_EQ(q.referenceRule, ReferenceRule::kAuto);
+    EXPECT_FALSE(q.blurRescue.enabled);
+
+    struct Case { const char* json; const char* field; };
+    const Case cases[] = {
+        {R"({"blurRescue":{"rejectBelow":-0.1}})", "blurRescue.rejectBelow"},
+        {R"({"blurRescue":{"rejectBelow":1}})", "blurRescue.rejectBelow"},
+        {R"({"blurRescue":{"fullAbove":1.5}})", "blurRescue.fullAbove"},
+        {R"({"blurRescue":{"minFrames":0}})", "blurRescue.minFrames"},
+        {R"({"blurRescue":{"floorWeight":0}})", "blurRescue.floorWeight"},
+        {R"({"blurRescue":{"floorWeight":1.5}})", "blurRescue.floorWeight"},
+        {R"({"blurRescue":{"minDetailRatio":-1}})", "blurRescue.minDetailRatio"},
+        {R"({"blurRescue":{"enabled":1}})", "blurRescue.enabled"},
+    };
+    for (const Case& c : cases) {
+        ModeParams r;
+        const Status st = applyParamsJson(c.json, &r);
+        EXPECT_EQ(st.code, StatusCode::kInvalidInput) << c.json;
+        EXPECT_TRUE(contains(st.message, c.field)) << c.json << ": " << st.message;
+    }
+    // validateModeParams refuses the same values set directly.
+    ModeParams v;
+    v.blurRescue.minFrames = -2;
+    EXPECT_TRUE(contains(validateModeParams(v).message, "blurRescue.minFrames"));
+}

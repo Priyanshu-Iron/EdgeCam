@@ -17,6 +17,7 @@ constexpr uint16_t kTagNewSubfileType = 254, kTagWidth = 256, kTagHeight = 257, 
                    kTagPlanar = 284, kTagSoftware = 305, kTagTileWidth = 322, kTagTileLength = 323,
                    kTagTileOffsets = 324, kTagTileCounts = 325, kTagSubIfds = 330, kTagSampleFormat = 339,
                    kTagPredictor = 317, kTagCfaRepeat = 33421, kTagCfaPattern = 33422, kTagExposureTime = 33434,
+                   kTagFNumber = 33437,
                    kTagIso = 34855, kTagDngVersion = 50706, kTagDngBackward = 50707, kTagUniqueModel = 50708,
                    kTagCfaPlaneColor = 50710, kTagCfaLayout = 50711, kTagBlackRepeat = 50713, kTagBlackLevel = 50714,
                    kTagWhiteLevel = 50717, kTagCropOrigin = 50719, kTagCropSize = 50720, kTagColorMatrix1 = 50721,
@@ -389,6 +390,12 @@ Status readDngHeader(const std::string& path, DngHeader* out) {
             if (c.defaultCropSize[size_t(i)] > 0 && int64_t(c.defaultCropOrigin[size_t(i)]) + c.defaultCropSize[size_t(i)] > dim)
                 return fail("DefaultCropOrigin/DefaultCropSize (50719/50720) lie outside the image");
         }
+        if (const Entry* e = f.get(kTagFNumber)) {
+            std::vector<double> v;
+            if (e->count != 1 || !t.numbers(*e, 1, &v) || !std::isfinite(v[0]) || !(v[0] > 0) || v[0] > 1e4)
+                return fail("FNumber (33437) must be one finite positive number");
+            h.fNumber = v[0];
+        }
         if (const Entry* e = f.get(kTagMake)) t.text(*e, &c.make);
         if (const Entry* e = f.get(kTagModel)) t.text(*e, &c.model);
         if (const Entry* e = f.get(kTagUniqueModel)) t.text(*e, &c.uniqueCameraModel);
@@ -589,6 +596,10 @@ Status writeDng(const std::string& path, const DngWriteSpec& s) {
         e.push_back(wShort(kTagCfaRepeat, {2, 2}));
         e.push_back(wByte(kTagCfaPattern, pat));
         if (s.exposureSeconds > 0) e.push_back(wRational(kTagExposureTime, {s.exposureSeconds}));
+        if (s.fNumber) {
+            if (!std::isfinite(*s.fNumber) || !(*s.fNumber > 0) || *s.fNumber > 1e4) return fail("writeDng: fNumber must be finite and positive");
+            e.push_back(wRational(kTagFNumber, {*s.fNumber}));
+        }
         if (s.iso > 0) e.push_back(wShort(kTagIso, {uint16_t(std::min(s.iso, 65535))}));
         e.push_back(wByte(kTagDngVersion, {1, 4, 0, 0}));
         e.push_back(wByte(kTagDngBackward, {1, 3, 0, 0}));

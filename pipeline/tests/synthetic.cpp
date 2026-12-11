@@ -157,6 +157,7 @@ SyntheticBurst makeSyntheticBurst(const SyntheticSpec& spec) {
         m.halNoiseProfile = std::array<double, 8>{spec.a / span, spec.b / (span * span), spec.a / span, spec.b / (span * span),
                                                   spec.a / span, spec.b / (span * span), spec.a / span, spec.b / (span * span)};
         m.neutral = {float(kGain[0] / kGain[1]), 1.0f, float(kGain[2] / kGain[1])};   // camera response to grey, G = 1
+        m.fNumber = spec.fNumber;
         if (spec.colorTransform) m.colorTransform = std::array<float, 9>{1.859375f, -0.890625f, 0.0234375f, -0.234375f, 1.578125f, -0.34375f, 0.0859375f, -0.8203125f, 1.734375f};
         in.frames.push_back(m);
     }
@@ -205,6 +206,23 @@ void appendLongFrame(SyntheticBurst& burst, const SyntheticSpec& spec, const Lon
     in.frames.push_back(m);
 }
 
+void blurFrameHorizontally(SyntheticBurst& burst, int frame, int k) {
+    BurstInput& in = burst.input;
+    const int w = in.width, h = in.height, half = (k - 1) / 2;
+    uint16_t* px = in.pixels.data() + size_t(frame) * size_t(w) * size_t(h);
+    std::vector<uint16_t> row(static_cast<size_t>(w));
+    for (int y = 0; y < h; ++y) {
+        uint16_t* r = px + size_t(y) * w;
+        std::copy(r, r + w, row.begin());
+        for (int x = 0; x < w; ++x) {
+            const int lo = x & 1, hi = (w - 1) - (((w - 1) ^ x) & 1);   // first and last column of x's colour
+            double sum = 0;
+            for (int j = -half; j <= half; ++j) sum += row[size_t(std::clamp(x + 2 * j, lo, hi))];
+            r[x] = static_cast<uint16_t>(std::lround(sum / k));
+        }
+    }
+}
+
 std::string readFile(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return {};
@@ -227,6 +245,7 @@ Status writeSyntheticFolder(const SyntheticBurst& burst, const std::string& fold
             ws.width = in.width; ws.height = in.height; ws.cfa = in.cfa; ws.pixels = in.pixels.data() + frameSize * i;
             ws.blackLevel = {m.blackLevel[0], m.blackLevel[1], m.blackLevel[2], m.blackLevel[3]}; ws.whiteLevel = m.whiteLevel; ws.asShotNeutral = m.neutral; ws.color = in.color;
             ws.exposureSeconds = double(m.exposureNs) * 1e-9; ws.iso = m.iso; ws.software = "edgecam-test";
+            ws.fNumber = m.fNumber;
             Status s = tiff::writeDng((fs::path(folder) / name).string(), ws);
             if (!s.ok()) return s;
             json f = {{"file", name}, {"complete", true}, {"dropped", false}, {"sensorTimestampNs", m.timestampNs},

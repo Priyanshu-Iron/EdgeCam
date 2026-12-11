@@ -12,16 +12,33 @@
 
 namespace edgecam {
 
+#define EDGECAM_PIPELINE_VERSION "0.2.0"
+
 /** pipelineVersion in report.json and the DNG Software tag ("EdgeCam pipeline <version>"). */
-inline constexpr const char* kPipelineVersion = "0.2.0";
+inline constexpr const char* kPipelineVersion = EDGECAM_PIPELINE_VERSION;
+
+/** The report when the full one cannot be built (allocation failure): a compile-time literal. */
+inline constexpr const char* kFallbackReport =
+    "{\"pipelineVersion\": \"" EDGECAM_PIPELINE_VERSION "\", \"error\": {\"code\": \"kInternal\", "
+    "\"message\": \"report could not be written\"}}";
 
 struct AlignmentReport {
     int frameIndex = 0;
     double medianResidualRatio = 0, p90ResidualRatio = 0, meanOffsetPx = 0, maxOffsetPx = 0;
 };
 
-/** Wall times in milliseconds (std::chrono::steady_clock). A stage that did not run reports 0. toneMap is spec 6.6
- *  steps 6 to 10 (toneAndOutput); finishOutput is building the linear output (16-bit data and gain map). */
+/** timingsMs: wall times in milliseconds (std::chrono::steady_clock); every key is always written, 0 for a stage that did
+ *  not run. Folder loading is the CLI's and is not here.
+ *  - hotPixels: noise at the burst ISO, active hot pixel list and in-place correction (spec 6.2).
+ *  - reference: pyramids (grey) of the first min(3, N) frames and the sharpness choice (6.3).
+ *  - align: pyramids of the other alternates, alignFrame and residual statistics for every alternate (6.4).
+ *  - merge: allocation of the merged image and mergeFrames (or the one-frame copy), then release of the frames (6.5).
+ *  - finishOutput: building the 16-bit linear output for the DNG (6.7); 0 when produceLinear is false. It does not
+ *    include the 8-bit output, which is in toneMap.
+ *  - finishLinear: spec 6.6 steps 1 to 5 (finishLinear).
+ *  - toneMap: spec 6.6 steps 6 to 10 (toneAndOutput: brightness, exposure fusion, sRGB and global tone, sharpening,
+ *    crop and 8-bit quantisation); one call, not split further.
+ *  - total: the whole runPipeline call. */
 struct StageTimings {
     double hotPixels = 0, reference = 0, align = 0, merge = 0, finishLinear = 0, toneMap = 0, finishOutput = 0, total = 0;
 };

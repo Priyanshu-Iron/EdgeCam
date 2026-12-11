@@ -185,6 +185,7 @@ Notation: frame `n`, raw pixel `(x, y)`, CFA position `p = 2 (y mod 2) + (x mod 
 
 1. `loadBurstFolder` takes frames with `complete` true, `dropped` false and a file, in timestamp order, up to `maxFrames`.
 2. `runPipeline` checks: at least 1 frame; `pixels.size()` matches; every frame's exposure and ISO within 1% of the first (else `kInvalidInput` "mixed exposures are not supported in M2"); calibration identity and schema (M1 section 6.4; the loader already refused other schemas); uncalibrated runs need `halNoiseProfile` on the reference frame (else `kInvalidInput` "no calibration and no HAL noise profile"); `estimatePeakBytes <= memoryBudgetBytes` (else `kBudgetExceeded`, message gives both numbers and the largest frame count that fits).
+   Amendment (Task 11): frames must also have even sizes of at least 16x16 (`kInvalidInput`), `shadingStrength` must be finite and >= 0 (`kInvalidInput`), and uncalibrated runs need `halNoiseProfile` on each of the first min(3, N) frames, because the check runs before the reference is chosen.
 3. One frame: no alignment or merge; the finish runs on it (reported `framesMerged: 1`).
 
 ### 6.2 Hot pixels

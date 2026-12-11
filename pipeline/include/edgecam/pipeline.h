@@ -1,7 +1,6 @@
 #pragma once
 
 // Public API types of the EdgeCam merge pipeline (M2 spec section 5).
-// runPipeline and estimatePeakBytes are declared here and defined in later tasks.
 
 #include <array>
 #include <cstddef>
@@ -31,6 +30,8 @@ struct FrameMetadata {
     std::optional<std::array<double, 8>> halNoiseProfile;   // (S, O) pairs, CFA position order
     std::array<float, 3> neutral{};                         // neutralPoint (AsShotNeutral), camera R, G, B
     std::optional<std::array<float, 9>> colorTransform;     // row-major, WB'd camera RGB to linear sRGB
+    int manifestIndex = -1;                                 // index of this frame's entry in burst.json "frames"
+                                                            // (loadBurstFolder); -1 = not from a folder: its position
 };
 
 struct DngColorInfo {                                       // from the reference frame's DNG
@@ -76,8 +77,14 @@ struct PipelineOutput {
     std::string reportJson;                                 // section 6.8; present even on failure (with the error)
 };
 
-/** Takes ownership of the frames (they are corrected in place and released after the merge). calibration may be null
- *  (uncalibrated, D12). Never throws. */
+/** Takes ownership of the burst and its frames. Only the first min(params.maxFrames, frames.size()) frames are used; the
+ *  rest are freed at once, before any work (the used frames are moved into an exactly-sized buffer; this copies them
+ *  once when frames are dropped). The used frames are corrected in place and released after the merge. calibration may
+ *  be null (uncalibrated, D12); every one of the first min(3, N) frames (the reference candidates) then needs a
+ *  halNoiseProfile, since the check runs before the reference is chosen.
+ *  Frames must have even sizes of at least 16x16 (one L0 tile), else kInvalidInput. params.finish.shadingStrength must
+ *  be finite and >= 0 (kInvalidInput). The report's frame indices (framesUsed, referenceIndex, alignment[].frameIndex)
+ *  are FrameMetadata::manifestIndex values, i.e. burst.json "frames" entries. Never throws. */
 PipelineOutput runPipeline(BurstInput&& burst, const Calibration* calibration, const ModeParams& params);
 
 /** Peak tracked bytes for a burst of this size (section 8). */

@@ -29,6 +29,7 @@
 #include "memory.h"
 #include "merge.h"
 #include "noise_model.h"
+#include "pipeline_detail.h"
 #include "reference.h"
 #include "report.h"
 
@@ -111,6 +112,12 @@ void frameAboveBlack(const uint16_t* frame, const FrameMetadata& m, int w, int h
         }
 }
 
+// The burst.json "frames" index of selected frame n (its position when the burst did not come from a folder).
+int manifestIndexOf(const BurstInput& burst, int n) {
+    const int m = burst.frames[size_t(n)].manifestIndex;
+    return m >= 0 ? m : n;
+}
+
 struct Run {
     BurstInput& burst;
     const Calibration* cal;
@@ -137,7 +144,7 @@ Status Run::checks(int* usedOut) {
                        " frames of " + std::to_string(w) + "x" + std::to_string(h));
 
     const int used = std::min(params.maxFrames, available);
-    for (int n = 0; n < used; ++n) rep.framesUsed.push_back(n);
+    for (int n = 0; n < used; ++n) rep.framesUsed.push_back(manifestIndexOf(burst, n));
     const FrameMetadata& first = burst.frames.front();
     rep.iso = first.iso;
     rep.exposureNs = first.exposureNs;
@@ -148,6 +155,10 @@ Status Run::checks(int* usedOut) {
                            std::to_string(m.exposureNs) + " ns at ISO " + std::to_string(m.iso) + ", frame 0: " +
                            std::to_string(first.exposureNs) + " ns at ISO " + std::to_string(first.iso) + ")");
     }
+
+    const double strength = params.finish.shadingStrength;
+    if (!std::isfinite(strength) || strength < 0)
+        return invalid("shadingStrength " + std::to_string(strength) + " must be finite and >= 0");
 
     if (cal != nullptr) {
         rep.calibrated = true;
@@ -166,7 +177,8 @@ Status Run::checks(int* usedOut) {
             rep.warnings.push_back(wmsg);
         }
     } else {
-        // The reference is one of the first min(3, N) frames; each must carry the HAL profile.
+        // Deliberately stricter than "the reference frame" (spec 6.1 amendment): the reference is one of the first
+        // min(3, N) frames and is not known yet, so each of them must carry the HAL profile.
         for (int n = 0; n < std::min(3, used); ++n)
             if (!burst.frames[size_t(n)].halNoiseProfile)
                 return invalid("no calibration and no HAL noise profile (frame " + std::to_string(n) + ")");
@@ -196,9 +208,8 @@ Status Run::execute() {
 
     const int w = burst.width, h = burst.height, gw = w / 2, gh = h / 2;
     const size_t frameSize = size_t(w) * size_t(h);
-    // Only the frames used take part (the vector keeps its capacity; no copy).
-    burst.frames.resize(size_t(used));
-    burst.pixels.resize(frameSize * size_t(used));
+    // Only the frames used take part; the others are freed now, before anything is tracked.
+    detail::keepFirstFrames(burst, used);
     Tracked frames(budget);
     if (!frames.add(burst.pixels.size() * sizeof(uint16_t))) return overBudget("frames", burst.pixels.size() * 2, budget);
 
@@ -225,7 +236,7 @@ Status Run::execute() {
     }
     const int ref = used > 1 ? chooseReference(sharp) : 0;
     if (ref < 0) return {StatusCode::kInternal, "no reference frame"};
-    rep.referenceIndex = ref;
+    rep.referenceIndex = manifestIndexOf(burst, ref);
     const FrameMetadata& refMeta = burst.frames[size_t(ref)];
     rep.timingsMs.reference = msSince(t);
 
@@ -276,7 +287,7 @@ Status Run::execute() {
                 if (!transient.add(transientBytes)) return overBudget("alignment temporaries", transientBytes, budget);
                 if (Status s = alignFrame(refPyr, *alt, params.align, &fields[size_t(n)]); !s.ok()) return s;
                 const ResidualStats st = residualStats(fields[size_t(n)], refPyr.levels[0], noise, refBlack);
-                rep.alignment.push_back({n, st.median, st.p90, st.meanOffsetPx, st.maxOffsetPx});
+                rep.alignment.push_back({manifestIndexOf(burst, n), st.median, st.p90, st.meanOffsetPx, st.maxOffsetPx});
                 if (n < candidates) cached[size_t(n)] = Pyramid{};
             }
             // The merge needs only the offsets.
@@ -308,10 +319,12 @@ Status Run::execute() {
     frames.releaseAll();
     rep.timingsMs.merge = msSince(t);
 
-    // Linear output (6.7): DN above black over (white - black), scaled to 16 bits; the gain map it was finished with.
-    t = Clock::now();
+    // Linear output (6.7): DN above black over (white - black), scaled to 16 bits. The gain map is attached only once
+    // the finish has applied it (below).
     Tracked linearBytes(budget);
+    std::optional<LinearOutput> linear;
     if (params.produceLinear) {
+        t = Clock::now();
         const double span = double(refKept.whiteLevel) - meanBlack(refKept);
         if (!std::isfinite(span) || !(span > 0))
             return invalid("white level " + std::to_string(refKept.whiteLevel) + " is not above the black level");
@@ -326,16 +339,9 @@ Status Run::execute() {
         const double scale = 65535.0 / span;
         for (size_t i = 0; i < frameSize; ++i)
             lin.pixels[i] = uint16_t(std::lround(std::clamp(double(m[i]) * scale, 0.0, 65535.0)));
-        if (shading.apply && cal != nullptr) {
-            ShadingCalibration applied = cal->shading;
-            const double strength = params.finish.shadingStrength;
-            if (strength != 1.0)
-                for (float& g : applied.gains) g = float(std::pow(double(g), strength));
-            lin.appliedShading = std::move(applied);
-        }
-        out.linear = std::move(lin);
+        linear = std::move(lin);
+        rep.timingsMs.finishOutput = msSince(t);
     }
-    rep.timingsMs.finishOutput = msSince(t);
 
     if (params.produceFinished) {
         t = Clock::now();
@@ -345,6 +351,13 @@ Status Run::execute() {
         if (Status s = finishLinear(merged, refKept, burst.cfa, colour, cal, shading, params.finish, &rgb); !s.ok()) return s;
         merged.reset();
         rep.timingsMs.finishLinear = msSince(t);
+        if (linear && shading.apply && cal != nullptr) {   // the gains the finish applied: gain^shadingStrength
+            ShadingCalibration applied = cal->shading;
+            const double strength = params.finish.shadingStrength;
+            if (strength != 1.0)
+                for (float& g : applied.gains) g = float(std::pow(double(g), strength));
+            linear->appliedShading = std::move(applied);
+        }
 
         t = Clock::now();
         FinishedOutput fin;
@@ -354,7 +367,37 @@ Status Run::execute() {
         out.finished = std::move(fin);
         rep.timingsMs.toneMap = msSince(t);
     }
+    out.linear = std::move(linear);
     return {};
+}
+
+}  // namespace
+
+namespace detail {
+
+void keepFirstFrames(BurstInput& burst, int count) {
+    const size_t n = size_t(std::max(count, 0));
+    const size_t keep = std::min(burst.pixels.size(), size_t(burst.width) * size_t(burst.height) * n);
+    if (burst.frames.size() > n) burst.frames.resize(n);
+    if (burst.pixels.size() != keep || burst.pixels.capacity() != keep) {
+        // An exactly-sized copy of the used frames; the old buffer (every frame given) is freed when kept leaves scope.
+        std::vector<uint16_t> kept(burst.pixels.begin(), burst.pixels.begin() + std::ptrdiff_t(keep));
+        burst.pixels.swap(kept);
+    }
+}
+
+}  // namespace detail
+
+namespace {
+
+// Sets kInternal without letting an allocation failure escape (the message is dropped if it cannot be built).
+void internalError(PipelineOutput& out, const char* what, const char* detail) noexcept {
+    out.status.code = StatusCode::kInternal;
+    try {
+        out.status.message = std::string(what) + (detail != nullptr ? std::string(": ") + detail : std::string());
+    } catch (...) {
+        out.status.message.clear();
+    }
 }
 
 }  // namespace
@@ -365,24 +408,32 @@ PipelineOutput runPipeline(BurstInput&& burstIn, const Calibration* calibration,
     const Clock::time_point t0 = Clock::now();
     MemoryBudget budget(params.memoryBudgetBytes);
     try {
-        BurstInput burst = std::move(burstIn);   // owned here; released after the merge
+        BurstInput burst = std::move(burstIn);   // owned here; unused frames freed at once, used ones after the merge
         Run run{burst, calibration, params, budget, rep, out};
         out.status = run.execute();
     } catch (const std::bad_alloc&) {
-        out.status = {StatusCode::kInternal, "allocation failed"};
+        internalError(out, "allocation failed", nullptr);
     } catch (const std::exception& e) {
-        out.status = {StatusCode::kInternal, std::string("internal error: ") + e.what()};
+        internalError(out, "internal error", e.what());
     } catch (...) {
-        out.status = {StatusCode::kInternal, "internal error"};
+        internalError(out, "internal error", nullptr);
     }
     if (!out.status.ok()) {
         out.linear.reset();
         out.finished.reset();
-        rep.error = out.status;
     }
-    rep.timingsMs.total = msSince(t0);
-    rep.trackedPeakBytes = budget.peak();
-    out.reportJson = renderReport(rep);
+    try {
+        if (!out.status.ok()) rep.error = out.status;
+        rep.timingsMs.total = msSince(t0);
+        rep.trackedPeakBytes = budget.peak();
+        out.reportJson = renderReport(rep);
+    } catch (...) {
+        try {
+            out.reportJson = kFallbackReport;
+        } catch (...) {
+            out.reportJson.clear();
+        }
+    }
     return out;
 }
 

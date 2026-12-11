@@ -18,6 +18,7 @@
 #include "edgecam/io.h"
 #include "edgecam/pipeline.h"
 #include "memory.h"
+#include "pipeline_detail.h"
 #include "synthetic.h"
 #include "tiff.h"
 
@@ -27,6 +28,7 @@ using edgecam::testing::makeTempDir;
 using edgecam::testing::SyntheticBurst;
 using edgecam::testing::SyntheticSpec;
 using edgecam::testing::writeSyntheticCalibration;
+using edgecam::testing::writeSyntheticFolder;
 using nlohmann::json;
 
 namespace {
@@ -324,7 +326,9 @@ TEST(Pipeline, BudgetRefusal) {
     EXPECT_EQ(out0.status.code, StatusCode::kBudgetExceeded);
     EXPECT_NE(out0.status.message.find("at most 0 frames"), std::string::npos) << out0.status.message;
 
-    // The same budget with maxFrames 15 uses the first 15 frames and runs.
+    // The same budget with maxFrames 15 uses the first 15 frames and runs. The 15 dropped frames are freed at once, so
+    // the tracked bytes are those of 15 frames: within the 15-frame estimate (stage B, 9,067,264), below what the 30
+    // given frames alone take (30 x 2 x 196,608 = 11,796,480).
     ModeParams fifteen = params;
     fifteen.maxFrames = 15;
     SyntheticBurst b15 = makeSyntheticBurst(spec);
@@ -333,7 +337,76 @@ TEST(Pipeline, BudgetRefusal) {
     const json r15 = reportOf(out15);
     EXPECT_EQ(r15["framesUsed"].size(), 15u);
     EXPECT_EQ(r15["burst"]["framesAvailable"], 30);
-    EXPECT_LE(r15["trackedPeakBytes"].get<size_t>(), 9'500'000u);
+    EXPECT_EQ(r15["estimatedPeakBytes"], estimatePeakBytes(512, 384, 15, params));
+    EXPECT_LE(r15["trackedPeakBytes"].get<size_t>(), estimatePeakBytes(512, 384, 15, params));
+    EXPECT_LT(r15["trackedPeakBytes"].get<size_t>(), size_t(30) * 512 * 384 * 2);
+}
+
+TEST(Pipeline, DroppedFramesAreFreed) {
+    // runPipeline's trim: the used frames end up in an exactly-sized buffer, the rest is gone.
+    SyntheticSpec spec = spec512(6);
+    spec.noise = false;
+    SyntheticBurst b = makeSyntheticBurst(spec);
+    const size_t frameSize = size_t(512) * 384;
+    const std::vector<uint16_t> firstFour(b.input.pixels.begin(), b.input.pixels.begin() + long(4 * frameSize));
+    detail::keepFirstFrames(b.input, 4);
+    EXPECT_EQ(b.input.frames.size(), 4u);
+    EXPECT_EQ(b.input.pixels.size(), 4 * frameSize);
+    EXPECT_EQ(b.input.pixels.capacity(), 4 * frameSize);
+    EXPECT_TRUE(b.input.pixels == firstFour);
+
+    // A buffer with spare capacity is also made exact.
+    b.input.pixels.reserve(5 * frameSize);
+    detail::keepFirstFrames(b.input, 4);
+    EXPECT_EQ(b.input.pixels.capacity(), 4 * frameSize);
+    EXPECT_TRUE(b.input.pixels == firstFour);
+}
+
+TEST(Pipeline, ReportIndexesManifestFrames) {
+    // burst.json lists 8 frames; frame 0 is incomplete and frame 2 dropped, so the loader selects entries 1, 3, 4, 5, 6, 7.
+    SyntheticSpec spec = spec512(8);
+    const Calibration cal = calibrationFor(spec, "pipeline_manifest_cal");
+    const std::string folder = makeTempDir("pipeline_manifest");
+    ASSERT_TRUE(writeSyntheticFolder(makeSyntheticBurst(spec), folder).ok());
+    json doc;
+    {
+        std::ifstream in(folder + "/burst.json");
+        doc = json::parse(in);
+    }
+    doc["frames"][0]["complete"] = false;
+    doc["frames"][2]["dropped"] = true;
+    {
+        std::ofstream o(folder + "/burst.json");
+        o << doc.dump(2);
+    }
+    BurstInput burst;
+    const Status ls = loadBurstFolder(folder, 15, &burst);
+    ASSERT_TRUE(ls.ok()) << ls.message;
+    ASSERT_EQ(burst.frames.size(), 6u);
+    const std::vector<int> expected = {1, 3, 4, 5, 6, 7};
+    for (size_t i = 0; i < expected.size(); ++i) EXPECT_EQ(burst.frames[i].manifestIndex, expected[i]);
+
+    const PipelineOutput out = runPipeline(std::move(burst), &cal, ModeParams{});
+    ASSERT_TRUE(out.status.ok()) << out.status.message;
+    const json r = reportOf(out);
+    EXPECT_EQ(r["framesUsed"], json(expected));
+    EXPECT_EQ(r["burst"]["framesUsed"], json(expected));
+    const int ref = r["referenceIndex"].get<int>();
+    EXPECT_TRUE(ref == 1 || ref == 3 || ref == 4) << ref;   // one of the first three selected frames
+    std::vector<int> aligned;
+    for (const json& a : r["alignment"]) aligned.push_back(a["frameIndex"].get<int>());
+    std::vector<int> others;
+    for (int i : expected)
+        if (i != ref) others.push_back(i);
+    EXPECT_EQ(aligned, others);
+
+    // maxFrames 3 on the same folder: the first three selected entries.
+    BurstInput b3;
+    ASSERT_TRUE(loadBurstFolder(folder, 15, &b3).ok());
+    ModeParams p3;
+    p3.maxFrames = 3;
+    const json r3 = reportOf(runPipeline(std::move(b3), &cal, p3));
+    EXPECT_EQ(r3["framesUsed"], json::array({1, 3, 4}));
 }
 
 TEST(Pipeline, TrackedPeakWithinEstimateWhenStageADominates) {
@@ -351,6 +424,7 @@ TEST(Pipeline, TrackedPeakWithinEstimateWhenStageADominates) {
     const size_t tracked = r["trackedPeakBytes"].get<size_t>();
     EXPECT_EQ(r["estimatedPeakBytes"].get<size_t>(), 13'029'936u);
     EXPECT_LE(tracked, 13'029'936u);
+    EXPECT_GE(double(tracked), 0.95 * 13'029'936);                // and the estimate is tight, not just an upper bound
     EXPECT_GT(tracked, estimateStageBBytes(512, 384, params));   // stage A was really the peak
 }
 
@@ -429,16 +503,54 @@ TEST(Pipeline, ShadingAppliedAndInDng) {
     ASSERT_EQ(op.size(), 4 + 4 * opSize);
     for (int p = 0; p < 4; ++p) {
         const size_t o = 4 + size_t(p) * opSize;
+        auto beDouble = [&](size_t at) {
+            const uint64_t bits = (uint64_t(be32(op, at)) << 32) | be32(op, at + 4);
+            double v = 0;
+            std::memcpy(&v, &bits, 8);
+            return v;
+        };
         EXPECT_EQ(be32(op, o), 9u);
+        EXPECT_EQ(be32(op, o + 12), uint32_t(76 + 4 * gw * gh));   // parameter size
         EXPECT_EQ(be32(op, o + 16), uint32_t(p / 2));    // Top
         EXPECT_EQ(be32(op, o + 20), uint32_t(p % 2));    // Left
+        EXPECT_EQ(be32(op, o + 24), 384u);               // Bottom
+        EXPECT_EQ(be32(op, o + 28), 512u);               // Right
+        EXPECT_EQ(be32(op, o + 32), 0u);                 // Plane
+        EXPECT_EQ(be32(op, o + 36), 1u);                 // Planes
+        EXPECT_EQ(be32(op, o + 40), 2u);                 // RowPitch
+        EXPECT_EQ(be32(op, o + 44), 2u);                 // ColPitch
         EXPECT_EQ(be32(op, o + 48), uint32_t(gh));       // MapPointsV
         EXPECT_EQ(be32(op, o + 52), uint32_t(gw));       // MapPointsH
+        EXPECT_DOUBLE_EQ(beDouble(o + 56), 1.0 / (gh - 1));   // MapSpacingV
+        EXPECT_DOUBLE_EQ(beDouble(o + 64), 1.0 / (gw - 1));   // MapSpacingH
+        EXPECT_EQ(beDouble(o + 72), 0.0);                // MapOriginV
+        EXPECT_EQ(beDouble(o + 80), 0.0);                // MapOriginH
+        EXPECT_EQ(be32(op, o + 88), 1u);                 // MapPlanes
         const uint32_t cornerBits = be32(op, o + 92);
         float corner = 0;
         std::memcpy(&corner, &cornerBits, 4);
         EXPECT_FLOAT_EQ(corner, cal.shading.gains[size_t(p)]);
     }
+    // Without the finish the gain map was not applied, so the linear output does not carry it.
+    ModeParams linearOnly;
+    linearOnly.produceFinished = false;
+    SyntheticBurst lb = makeSyntheticBurst(spec);
+    const PipelineOutput lo = runPipeline(std::move(lb.input), &cal, linearOnly);
+    ASSERT_TRUE(lo.status.ok()) << lo.status.message;
+    ASSERT_TRUE(lo.linear.has_value());
+    EXPECT_FALSE(lo.linear->appliedShading.has_value());
+
+    // shadingStrength is checked up front, also when the finish does not run.
+    for (double bad : {std::nan(""), -0.5}) {
+        ModeParams p = linearOnly;
+        p.finish.shadingStrength = bad;
+        SyntheticBurst sb = makeSyntheticBurst(spec);
+        const PipelineOutput so = runPipeline(std::move(sb.input), &cal, p);
+        EXPECT_EQ(so.status.code, StatusCode::kInvalidInput) << bad;
+        EXPECT_NE(so.status.message.find("shadingStrength"), std::string::npos);
+        EXPECT_FALSE(so.linear.has_value());
+    }
+
     // No shading: no OpcodeList2.
     LinearOutput plain = *out.linear;
     plain.appliedShading.reset();

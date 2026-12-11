@@ -87,8 +87,11 @@ std::string renderReport(const ReportData& r) {
         // Invalid UTF-8 (a folder name, a message) is replaced rather than thrown on.
         return build(r).dump(2, ' ', false, json::error_handler_t::replace);
     } catch (...) {
-        return "{\"pipelineVersion\": \"" + std::string(kPipelineVersion) +
-               "\", \"error\": {\"code\": \"kInternal\", \"message\": \"report could not be written\"}}";
+        try {
+            return kFallbackReport;
+        } catch (...) {
+            return {};
+        }
     }
 }
 

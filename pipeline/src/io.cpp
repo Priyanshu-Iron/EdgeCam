@@ -61,6 +61,7 @@ struct Candidate {
     const json* frame;
     std::string file;
     int64_t timestampNs;
+    int manifestIndex;
 };
 
 bool flag(const json& f, const char* key, bool dflt) {
@@ -131,13 +132,14 @@ Status load(const std::string& folder, int maxFrames, BurstInput* out) {
             const std::string name = file->get<std::string>();
             if (name.empty() || name != fs::path(name).filename().string() || name == "." || name == "..")
                 fail(where + ".file \"" + name + "\" is not a plain file name");
-            cands.push_back({&f, name, asInt(need(f, "sensorTimestampNs", where), where + ".sensorTimestampNs")});
+            cands.push_back({&f, name, asInt(need(f, "sensorTimestampNs", where), where + ".sensorTimestampNs"), static_cast<int>(i)});
         }
         if (cands.empty()) return invalid(manifestName + ": no complete frames");
         std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) { return a.timestampNs < b.timestampNs; });
         if (static_cast<int>(cands.size()) > maxFrames) cands.resize(static_cast<size_t>(maxFrames));
         for (const Candidate& c : cands) {
             metas.push_back(parseFrame(*c.frame, "frame " + c.file));
+            metas.back().manifestIndex = c.manifestIndex;
             files.push_back(c.file);
         }
     } catch (const ManifestError& e) {

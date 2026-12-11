@@ -144,6 +144,9 @@ size_t estimateStageBBytes(int width, int height, const ModeParams& params);
 //   fusion:           + fused 4P + per-row weight statistics 3 x (H/2) x 4 (both pyramids released after alignment)
 // The maximum of the three phases; at 4096x3072 fusion: 10P + F + S = 126,244,360 bytes.
 size_t estimateStageCBytes(int width, int height);
+// Stage R (M4 spec 6.8, sharpness; the caller decides whether it applies): the frames 2 N P, and the grey and band
+// images of measureSharpness, W/2 x H/2 floats each (P bytes each): 2 N P + 2 P (402,653,184 at 4096x3072, N = 15).
+size_t estimateStageRBytes(int width, int height, int frames);
 // Tracked bytes of buildPyramid's four levels for a width x height Bayer frame (sizes rounded up as buildPyramid does).
 size_t pyramidBytes(int width, int height);
 // Bound on what buildPyramid holds beyond its four levels while it runs: the /2 intermediate inside L2.

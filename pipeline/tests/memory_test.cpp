@@ -181,3 +181,25 @@ TEST(Memory, AlignTransientBytes) {
     // 96 bytes per tile over the four levels (49,601 + 12,288 + 768 + 48 tiles) plus 8 per L0 tile.
     EXPECT_EQ(alignTransientBytes(2048, 1536), size_t(96) * 62'705 + size_t(8) * 49'601);
 }
+
+// M4 spec 6.8: stage R (sharpness) holds the frames 2NP, grey P and band P bytes when blur rescue or the sharpestAll
+// reference rule runs; 0 otherwise. The peak is the maximum of the four stages.
+TEST(Memory, StageR) {
+    ModeParams on;
+    on.blurRescue.enabled = true;
+    const PeakStages s = estimatePeakStages(4096, 3072, 15, 0, on);
+    EXPECT_EQ(s.r, 402'653'184u);
+    EXPECT_EQ(estimatePeakBytes(4096, 3072, 15, 0, on), std::max({s.a, s.b, s.c, s.r}));
+    const ModeParams d;
+    EXPECT_EQ(estimatePeakStages(4096, 3072, 15, 0, d).r, 0u);
+    ModeParams sharpest;
+    sharpest.referenceRule = ReferenceRule::kSharpestAll;
+    EXPECT_EQ(estimatePeakStages(4096, 3072, 15, 0, sharpest).r, 402'653'184u);
+    // Other sizes: 2 N P + 2 P.
+    ModeParams big = on;
+    big.produceLinear = false;
+    big.gainMap.enabled = false;
+    const PeakStages t = estimatePeakStages(64, 48, 1000, 0, big);
+    EXPECT_EQ(t.r, size_t(2) * 1000 * 64 * 48 + 2 * 64 * 48);
+    EXPECT_EQ(estimatePeakBytes(64, 48, 1000, 0, big), std::max({t.a, t.b, t.c, t.r}));
+}

@@ -15,8 +15,12 @@ namespace edgecam {
 Status applyParamsJson(const std::string& json, ModeParams* params);
 
 /** Checks the M3 fields: bracket.clipFraction in (0, 1], bracket.motionSigma > 0, bracket.ratioTolerance >= 0,
- *  bracket.minRatio > 1, gainMap.maxBoost > 1, gainMap.downscale >= 1, gainMap.epsilon > 0 (all finite). kInvalidInput
- *  naming the first field that fails. runPipeline applies it too. */
+ *  bracket.minRatio > 1, gainMap.maxBoost > 1, gainMap.downscale >= 1, gainMap.epsilon > 0; and the M4 fields:
+ *  blurRescue.rejectBelow in [0, 1), blurRescue.fullAbove in (rejectBelow, 1] ("blurRescue.fullAbove must exceed
+ *  rejectBelow"), blurRescue.minFrames >= 1, blurRescue.floorWeight in (0, 1], blurRescue.minDetailRatio >= 0 (all
+ *  finite), referenceRule a known value. kInvalidInput naming the first field that fails. runPipeline applies it too.
+ *  JSON names (M4): "referenceRule": "auto" | "sharpestAll" (anything else: "referenceRule must be auto or
+ *  sharpestAll"), "blurRescue": {enabled, rejectBelow, fullAbove, minFrames, floorWeight, minDetailRatio}. */
 Status validateModeParams(const ModeParams& params);
 
 }  // namespace edgecam

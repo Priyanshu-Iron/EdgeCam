@@ -115,6 +115,20 @@ void applyParams(const json& j, ModeParams* p) {
                                    {"maxBoost", num(&p->gainMap.maxBoost)},
                                    {"downscale", num(&p->gainMap.downscale)},
                                    {"epsilon", num(&p->gainMap.epsilon)}});
+                  }},
+                 {"referenceRule", [p](const json& v, const std::string&) {
+                      if (v.is_string() && v == "auto") p->referenceRule = ReferenceRule::kAuto;
+                      else if (v.is_string() && v == "sharpestAll") p->referenceRule = ReferenceRule::kSharpestAll;
+                      else throw ParamError{"referenceRule must be auto or sharpestAll"};
+                  }},
+                 {"blurRescue", [p, num, flag](const json& v, const std::string& path) {
+                      applyObject(v, path, "BlurRescueParams",
+                                  {{"enabled", flag(&p->blurRescue.enabled)},
+                                   {"rejectBelow", num(&p->blurRescue.rejectBelow)},
+                                   {"fullAbove", num(&p->blurRescue.fullAbove)},
+                                   {"minFrames", num(&p->blurRescue.minFrames)},
+                                   {"floorWeight", num(&p->blurRescue.floorWeight)},
+                                   {"minDetailRatio", num(&p->blurRescue.minDetailRatio)}});
                   }}});
 }
 
@@ -142,6 +156,19 @@ Status validateModeParams(const ModeParams& p) {
     if (!(std::isfinite(g.maxBoost) && g.maxBoost > 1)) return invalidField("gainMap.maxBoost", g.maxBoost, "> 1");
     if (!(g.downscale >= 1)) return invalidField("gainMap.downscale", g.downscale, ">= 1");
     if (!(std::isfinite(g.epsilon) && g.epsilon > 0)) return invalidField("gainMap.epsilon", g.epsilon, "> 0");
+    const BlurRescueParams& r = p.blurRescue;   // M4 (ruling N22)
+    if (!(std::isfinite(r.rejectBelow) && r.rejectBelow >= 0 && r.rejectBelow < 1))
+        return invalidField("blurRescue.rejectBelow", r.rejectBelow, "in [0, 1)");
+    if (!std::isfinite(r.fullAbove)) return invalidField("blurRescue.fullAbove", r.fullAbove, "finite");
+    if (!(r.fullAbove > r.rejectBelow)) return {StatusCode::kInvalidInput, "blurRescue.fullAbove must exceed rejectBelow"};
+    if (!(r.fullAbove <= 1)) return invalidField("blurRescue.fullAbove", r.fullAbove, "<= 1");
+    if (!(r.minFrames >= 1)) return invalidField("blurRescue.minFrames", r.minFrames, ">= 1");
+    if (!(std::isfinite(r.floorWeight) && r.floorWeight > 0 && r.floorWeight <= 1))
+        return invalidField("blurRescue.floorWeight", r.floorWeight, "in (0, 1]");
+    if (!(std::isfinite(r.minDetailRatio) && r.minDetailRatio >= 0))
+        return invalidField("blurRescue.minDetailRatio", r.minDetailRatio, ">= 0");
+    if (p.referenceRule != ReferenceRule::kAuto && p.referenceRule != ReferenceRule::kSharpestAll)
+        return {StatusCode::kInvalidInput, "referenceRule must be auto or sharpestAll"};
     return {};
 }
 

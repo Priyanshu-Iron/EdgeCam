@@ -109,17 +109,24 @@ size_t estimateStageCBytes(int width, int height) {
     return std::max({alignPass, measure, fuse});
 }
 
+size_t estimateStageRBytes(int width, int height, int frames) {
+    const size_t P = size_t(width) * size_t(height);
+    return 2 * size_t(frames) * P + 2 * P;
+}
+
 PeakStages estimatePeakStages(int width, int height, int baseFrames, int longFrames, const ModeParams& params) {
     PeakStages s;
     s.a = estimateStageABytes(width, height, baseFrames + longFrames);
     s.b = estimateStageBBytes(width, height, params);
     s.c = longFrames > 0 && params.bracket.enabled ? estimateStageCBytes(width, height) : 0;
+    if (params.blurRescue.enabled || params.referenceRule == ReferenceRule::kSharpestAll)
+        s.r = estimateStageRBytes(width, height, baseFrames + longFrames);
     return s;
 }
 
 size_t estimatePeakBytes(int width, int height, int baseFrames, int longFrames, const ModeParams& params) {
     const PeakStages s = estimatePeakStages(width, height, baseFrames, longFrames, params);
-    return std::max({s.a, s.b, s.c});
+    return std::max({s.a, s.b, s.c, s.r});
 }
 
 size_t estimatePeakBytes(int width, int height, int frames, const ModeParams& params) {

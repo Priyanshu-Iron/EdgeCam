@@ -170,3 +170,26 @@ TEST(ColorJson, RoundTrip) {
     EXPECT_TRUE(contains(e2.message, "colorMatrix1")) << e2.message;
     EXPECT_EQ(dngColorInfoFromJson("[]", &untouched).code, StatusCode::kInvalidInput);
 }
+
+// M4 Task 4: the optional per-frame "lensAperture" (number) sets fNumber; absent stays empty.
+TEST(ManifestJson, Aperture) {
+    json doc = smallManifest();
+    doc["frames"][1]["lensAperture"] = 1.8;
+    BurstInput m;
+    const Status s = fromManifest(doc, &m);
+    ASSERT_TRUE(s.ok()) << s.message;
+    ASSERT_TRUE(m.frames[1].fNumber.has_value());
+    EXPECT_DOUBLE_EQ(*m.frames[1].fNumber, 1.8);
+    EXPECT_FALSE(m.frames[0].fNumber.has_value());
+    doc["frames"][0]["lensAperture"] = nullptr;   // null is absent
+    ASSERT_TRUE(fromManifest(doc, &m).ok());
+    EXPECT_FALSE(m.frames[0].fNumber.has_value());
+
+    for (const json& bad : {json("f/1.8"), json(0), json(-2.0)}) {
+        json d = smallManifest();
+        d["frames"][2]["lensAperture"] = bad;
+        const Status e = fromManifest(d, &m);
+        EXPECT_EQ(e.code, StatusCode::kInvalidInput) << bad.dump();
+        EXPECT_TRUE(contains(e.message, "lensAperture")) << e.message;
+    }
+}

@@ -149,6 +149,7 @@ struct BlurDecision { std::vector<FrameSharpness> frames; bool applied = false; 
 Status measureSharpness(const BurstInput& burst, int frame, const PlaneNoise& noise, double correlationFactor,
                         MemoryBudget& budget, FrameSharpness* out);          // energy and noise (section 6.4)
 BlurDecision decideBlurRescue(std::vector<FrameSharpness> frames, const BlurRescueParams& params);
+int sharpestReference(const BlurDecision& decision);   // step 4; position in decision.frames, -1 if none (Task 4)
 // merge.h (M2 change): mergeFrames(..., const std::vector<float>& frameWeights /* size N, 1 = M2 */, Image<float>* out)
 // night_wb.h
 struct NightWb { std::array<double, 3> halNeutral{}, sogNeutral{}, finalNeutral{}, gains{};
@@ -356,6 +357,8 @@ Decision (`decideBlurRescue`):
 
 Rejected frames are not aligned or merged; `framesMerged` counts the kept frames.
 
+Implementation notes (Task 4): the grey image is its own stage `hl_quad_grey_f32` (float, black subtracted per CFA position), and `hl_band_energy` takes it and outputs `b`; the driver sums `b^2` and the plane means in double. `FrameSharpness.index` is the manifest index (ruling N21). `loadBurstFolder` takes `fNumber` from the DNG's `FNumber` and falls back to the frame's `"lensAperture"` in `burst.json` when the DNG has none. Uncalibrated, blur rescue and `kSharpestAll` need `halNoiseProfile` on every used base frame, refused in the shared checks (ruling N5). The new parameters are validated: `0 <= rejectBelow < 1`, `rejectBelow < fullAbove <= 1`, `minFrames >= 1`, `0 < floorWeight <= 1`, `minDetailRatio >= 0` (ruling N22).
+
 ### 6.5 Per-frame merge weights
 
 M2 6.5 step 4 becomes, for alternate frame `n` with weight `w_n`: `A = |D|^2 / (|D|^2 + c w_n N(k))`, `c = temporalStrength`. With `w_n = 1` this is M2 exactly. Smaller weights make `A` larger, pulling the frame's contribution towards the reference. `hl_merge`'s `Input<float> temporalStrength` becomes `Input<Buffer<float, 1>> frameStrength` (one entry per frame, the driver fills `temporalStrength x w_n`; the reference's entry is unused).
@@ -399,7 +402,7 @@ As M3 6.4 with `P = W H`, `N` base frames, main camera, `N = 15`, `produceLinear
 | B: finish | M2's stage B (582,664,960), gain map (779,280), night adjust output `12 P` (150,994,944) when `night.enabled` | 734,439,184 |
 | C: bracket | 0 (Night has no long frame) | 0 |
 
-`estimatePeakBytes` returns the maximum (734,439,184), under the 805,306,368-byte budget (D21). Halide temporaries of the chroma blur are per row and untracked (M2 D13 margin).
+Stage R counts every frame held, `2 (N + L) P + 2 P` with `L` the fused long frames (0 for Night), like stage A. `estimatePeakBytes` returns the maximum (734,439,184), under the 805,306,368-byte budget (D21). Halide temporaries of the chroma blur are per row and untracked (M2 D13 margin).
 
 ## 7. Capture and processing flow
 

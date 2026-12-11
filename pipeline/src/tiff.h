@@ -22,6 +22,7 @@ struct DngHeader {
     std::vector<double> blackLevel;               // as stored (repeat 2x2 gives 4)
     int whiteLevel = 0;
     DngColorInfo color;
+    std::optional<double> fNumber;                // FNumber (33437, RATIONAL), finite and positive; empty when absent (M4)
 };
 
 Status readDngHeader(const std::string& path, DngHeader* out);
@@ -44,6 +45,7 @@ struct DngWriteSpec {
     int whiteLevel = 65535;
     std::array<float, 3> asShotNeutral{}; DngColorInfo color;
     double exposureSeconds = 0; int iso = 0; std::string software;
+    std::optional<double> fNumber;                // written as FNumber (33437, RATIONAL) when set (M4)
     std::vector<GainMapPlane> gainMaps;           // empty = no OpcodeList2
 };
 

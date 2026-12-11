@@ -29,6 +29,7 @@ add_executable(pipeline_tests
   bracket_pipeline_test.cpp
   gain_map_test.cpp
   output_test.cpp
+  sharpness_test.cpp
   bridge_test.cpp
   realdata_test.cpp
   synthetic.cpp

@@ -1,6 +1,7 @@
 #include "edgecam/io.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -116,6 +117,12 @@ FrameMetadata parseFrame(const json& f, const std::string& where) {
     if (f.contains("colorTransform") && !f["colorTransform"].is_null())
         m.colorTransform = asArray<9, float>(f["colorTransform"], where + ".colorTransform");
     m.role = parseRole(f, where);
+    // M4: "lensAperture" (f-number), optional; null is absent.
+    if (const auto it = f.find("lensAperture"); it != f.end() && !it->is_null()) {
+        const double a = asNumber(*it, where + ".lensAperture");
+        if (!std::isfinite(a) || !(a > 0)) fail(where + ".lensAperture must be a positive number");
+        m.fNumber = a;
+    }
     return m;
 }
 
@@ -201,6 +208,7 @@ Status load(const std::string& folder, int maxFrames, BurstInput* out) {
             if (Status s = readHeader(i, &header); !s.ok()) return s;
         Status s = tiff::readDngPixels(path, header, burst.pixels.data() + frameSize * i);
         if (!s.ok()) return invalid(path + ": " + s.message);
+        if (header.fNumber) metas[i].fNumber = header.fNumber;   // M4: the DNG's FNumber wins over "lensAperture"
         if (i == 0) burst.color = header.color;
     }
     burst.frames = std::move(metas);

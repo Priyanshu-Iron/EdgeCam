@@ -77,7 +77,8 @@ class HdrMetering(private val limits: SensorLimits, private val tuning: HdrTunin
         val need = 100 * under
         val boost = if (limits.boostSupported) need.roundToInt().coerceIn(limits.boostMin, limits.boostMax) else 100
         val k = 2.0.pow(1.0 / 3)
-        val darker = (!limits.boostSupported && need > 100 * k) || need > limits.boostMax * k
+        // Without the boost control the viewfinder runs at 100; boostMax is meaningless then (0 from the reader).
+        val darker = if (limits.boostSupported) need > limits.boostMax * k else need > 100 * k
         return HdrPlan(
             base = base.part,
             long = long,

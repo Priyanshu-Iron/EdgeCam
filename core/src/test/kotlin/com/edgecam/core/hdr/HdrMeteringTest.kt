@@ -56,6 +56,16 @@ class HdrMeteringTest {
     }
 
     @Test
+    fun boostUnsupportedEvenLightIsNotDarker() {
+        // SensorLimitsReader reports boostMin = boostMax = 0 when the control is missing.
+        val m = HdrMetering(limits.copy(boostSupported = false, boostMin = 0, boostMax = 0))
+        val even = m.plan(MeteringStats(0.5, 0.0, 0.06), cur, true)
+        assertEquals(100, even.previewBoost)
+        assertFalse(even.viewfinderDarker)
+        assertTrue(m.plan(MeteringStats(1.0, 0.05, 0.03), cur, true).viewfinderDarker)
+    }
+
+    @Test
     fun hysteresis() {
         val m = HdrMetering(limits)
         val current = m.plan(MeteringStats(0.5, 0.0, 0.06), cur, true)

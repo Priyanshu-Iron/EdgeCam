@@ -2,6 +2,8 @@ package com.edgecam.camera.probe.tests
 
 import com.edgecam.core.TestResult
 import com.edgecam.core.Verdict
+import com.edgecam.core.probe.ProbeFailure
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -32,6 +34,28 @@ internal fun attemptNames(maxResMapListsRaw: Boolean): List<String> =
     listOfNotNull(ATTEMPT_STANDARD_MAX_RES.takeIf { maxResMapListsRaw }, ATTEMPT_PLAIN_RAW16, ATTEMPT_PLAIN_RAW10, ATTEMPT_MOT_RAW16)
 
 internal data class AttemptOutcome(val works: Boolean, val errorCode: Int?, val reason: String?)
+
+/** How an exception reads in the attempts log: a ProbeFailure (camera error) by its message, anything else with its class. */
+internal fun failureDescription(e: Exception): String =
+    if (e is ProbeFailure) e.message.orEmpty() else "${e.javaClass.simpleName}: ${e.message}"
+
+/** [block]'s outcome, or a failed attempt recording any exception (with a camera error code if it has one). Cancellation propagates. */
+internal inline fun attemptCatching(block: () -> AttemptOutcome): AttemptOutcome = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    AttemptOutcome(false, (e as? ProbeFailure)?.code, failureDescription(e))
+}
+
+/** [block]'s value with no failure, or no value and the failure's description. Cancellation propagates. */
+internal inline fun <T : Any> failureCatching(block: () -> T): Pair<T?, String?> = try {
+    block() to null
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    null to failureDescription(e)
+}
 
 internal data class AttemptRecord(val name: String, val works: Boolean, val errorCode: Int?, val reason: String?)
 

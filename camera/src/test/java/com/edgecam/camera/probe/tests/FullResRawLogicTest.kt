@@ -2,6 +2,7 @@ package com.edgecam.camera.probe.tests
 
 import com.edgecam.core.Verdict
 import kotlin.test.Test
+import kotlin.test.assertFailsWith
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -128,5 +129,34 @@ class FullResRawLogicTest {
         assertEquals(JsonPrimitive("b"), r.evidence["binnedBurst"])
         assertEquals(setOf("fullResBurst", "binnedBurst"), r.evidence.keys)
         assertNotNull(r)
+    }
+
+    @Test
+    fun attemptCatching_recordsCameraFailureWithItsCode() {
+        val outcome = attemptCatching { throw com.edgecam.camera.CameraFailure(4, "device error") }
+        assertEquals(AttemptOutcome(false, 4, "device error"), outcome)
+    }
+
+    @Test
+    fun attemptCatching_recordsIllegalStateAsAFailedAttempt() {
+        val outcome = attemptCatching { checkNotNull(null) { "no ISO range" } }
+        assertEquals(AttemptOutcome(false, null, "IllegalStateException: no ISO range"), outcome)
+    }
+
+    @Test
+    fun attemptCatching_passesCancellationThrough() {
+        assertFailsWith<kotlin.coroutines.cancellation.CancellationException> {
+            attemptCatching { throw kotlin.coroutines.cancellation.CancellationException("cancelled") }
+        }
+    }
+
+    @Test
+    fun failureCatching_givesValueOrDescription() {
+        assertEquals("ok" to null, failureCatching { "ok" })
+        assertEquals(null to "burst not saved", failureCatching<String> { throw com.edgecam.camera.CameraFailure(null, "burst not saved") })
+        assertEquals(null to "IllegalStateException: no exposure range", failureCatching<String> { error("no exposure range") })
+        assertFailsWith<kotlin.coroutines.cancellation.CancellationException> {
+            failureCatching<String> { throw kotlin.coroutines.cancellation.CancellationException("cancelled") }
+        }
     }
 }

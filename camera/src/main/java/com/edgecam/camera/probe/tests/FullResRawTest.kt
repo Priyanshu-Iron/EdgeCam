@@ -6,7 +6,6 @@ import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.util.Log
 import android.util.Size
-import com.edgecam.camera.CameraFailure
 import com.edgecam.camera.CameraSessionController
 import com.edgecam.camera.CaptureSettings
 import com.edgecam.camera.RawStreamSpec
@@ -14,7 +13,6 @@ import com.edgecam.camera.VendorTags
 import com.edgecam.camera.probe.ProbeEnvironment
 import com.edgecam.core.ProbeTestNames
 import com.edgecam.core.TestResult
-import com.edgecam.core.probe.ProbeFailure
 import com.edgecam.core.probe.ProbeTest
 import kotlinx.serialization.json.JsonObject
 
@@ -57,19 +55,8 @@ class FullResRawTest(private val env: ProbeEnvironment) : ProbeTest {
             outcome
         }
         val working = log.workingAttempt
-        var bursts: BurstFolders? = null
-        var captureFailure: String? = null
-        if (working != null) {
-            try {
-                bursts = captureBursts(cameraId, candidate, routes.getValue(working))
-            } catch (e: CameraFailure) {
-                captureFailure = e.message
-            } catch (e: ProbeFailure) {
-                captureFailure = e.message
-            } catch (e: IllegalArgumentException) {
-                captureFailure = e.message
-            }
-        }
+        val (bursts, captureFailure) =
+            if (working != null) failureCatching { captureBursts(cameraId, candidate, routes.getValue(working)) } else null to null
         val result = fullResResult(candidate, log, bursts, captureFailure)
         if (bursts != null) {
             // Saved here because the runner saves only this test's own result.
@@ -82,7 +69,7 @@ class FullResRawTest(private val env: ProbeEnvironment) : ProbeTest {
     /** One session at the candidate size; works if a frame arrives within [ATTEMPT_TIMEOUT_MS]. The image is not read. */
     private suspend fun tryRoute(cameraId: String, candidate: PixelSize, route: Route): AttemptOutcome {
         val tags = if (route.motCamera2) listOf(MOT_CAMERA2) else emptyList()
-        return try {
+        return attemptCatching {
             CameraSessionController(env.context, cameraId).use { controller ->
                 controller.open()
                 controller.configure(
@@ -105,10 +92,6 @@ class FullResRawTest(private val env: ProbeEnvironment) : ProbeTest {
                 ) { arrived++ }
                 if (arrived > 0) AttemptOutcome(true, null, null) else AttemptOutcome(false, null, "no frame arrived")
             }
-        } catch (e: CameraFailure) {
-            AttemptOutcome(false, e.code, e.message)
-        } catch (e: IllegalArgumentException) {
-            AttemptOutcome(false, null, "${e.javaClass.simpleName}: ${e.message}")
         }
     }
 

@@ -161,3 +161,27 @@ def test_m0_report_ignores_overrides_with_stale_fingerprint(tmp_path, capsys):
     m0_report.main([str(profile_path), "--overrides", str(tmp_path / "profile_overrides.json"), "--out", str(out)])
     assert "awaiting PC analysis" in out.read_text()
     assert "fingerprint" in capsys.readouterr().out
+
+
+def test_unprobed_camera_is_one_line_not_an_empty_table():
+    p = copy.deepcopy(PROFILE)
+    p["cameras"]["2"] = {"advertised": {}, "tests": {}}
+    text = report.render(p, {"0": "main", "2": "ultrawide"}, None, None)
+    section = text.split("## Camera 2 (ultrawide)")[1].split("## Stock camera baseline")[0]
+    assert "not probed" in section.lower()
+    assert "| Capability" not in section and "|---|" not in section
+
+
+def test_no_full_res_note_for_cameras_without_a_full_res_result():
+    p = copy.deepcopy(PROFILE)
+    p["cameras"]["1"] = {"advertised": {}, "tests": {
+        "fullResRaw": {"verdict": "does_not_work", "reason": "x", "evidence": {}}}}
+    p["cameras"]["2"] = {"advertised": {}, "tests": {}}
+    text = report.render(p, {}, None, None)
+    note = "Full-resolution RAW is not available to this app; the detail check was not run."
+    assert text.count(note) == 1
+    assert note in text.split("## Camera 1")[1].split("## Camera 2")[0]
+    assert note not in text.split("## Camera 0")[1].split("## Camera 1")[0]
+    assert note not in text.split("## Camera 2")[1].split("## Stock camera baseline")[0]
+    p["cameras"]["1"]["tests"]["fullResRaw"]["verdict"] = "works"
+    assert note not in report.render(p, {}, None, None)

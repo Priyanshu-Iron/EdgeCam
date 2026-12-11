@@ -162,9 +162,13 @@ def render(profile: dict, roles: dict, stock, isp_crosscheck) -> str:
             f"- API level: {profile.get('apiLevel')}", f"- App version: {profile.get('appVersion')}",
             f"- Profile generated: {profile.get('generatedAt')}", ""]
     for c in cameras:
-        out += [f"## Camera {c} ({roles.get(c, 'unknown role')})", "", camera_table(profile, c), ""]
+        out += [f"## Camera {c} ({roles.get(c, 'unknown role')})", ""]
+        if not _tests(profile, c):
+            out += ["Not probed.", ""]
+            continue
+        out += [camera_table(profile, c), ""]
         full = _tests(profile, c).get("fullResRaw")
-        if full is None or full["verdict"] != "works":
+        if full is not None and full["verdict"] != "works":
             out += [DETAIL_NOTE, ""]
     out += ["## Stock camera baseline", ""] + _stock_section(stock) + [""]
     out += ["## Cross-check", ""] + _cross_section(isp_crosscheck) + [""]

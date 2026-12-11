@@ -100,3 +100,64 @@ def test_roles_main_ultrawide_front():
     profile = {"cameras": {"0": cam(1, [9.0, 7.0], [5.4]), "2": cam(1, [4.0, 3.0], [2.0]),
                            "3": cam(0, [4.0, 3.0], [2.5])}}
     assert m0_report.roles_from(profile) == {"0": "main", "2": "ultrawide", "3": "front"}
+
+
+def _write_profile_and_overrides(tmp_path, overrides_fp):
+    import json
+    profile_path = tmp_path / "device_profile.json"
+    profile_path.write_text(json.dumps(PROFILE))
+    overrides = {
+        "buildFingerprint": overrides_fp,
+        "cameras": {
+            "0": {"ois": {"source": "pc", "verdict": "works", "evidence": {"slope": 0.1}}},
+            "9": {"ois": {"source": "pc", "verdict": "works", "evidence": {}}},
+        },
+    }
+    (tmp_path / "profile_overrides.json").write_text(json.dumps(overrides))
+    return profile_path
+
+
+def test_merge_overrides_matching_fingerprint_replaces_tests_as_pc():
+    from edgecam_tools.overrides import merge_overrides
+    overrides = {"buildFingerprint": "fp", "cameras": {
+        "0": {"ois": {"source": "phone", "verdict": "works", "evidence": {"slope": 0.1}}},
+        "9": {"ois": {"verdict": "works", "evidence": {}}},
+    }}
+    merged = merge_overrides(PROFILE, overrides)
+    tests = merged["cameras"]["0"]["tests"]
+    assert tests["ois"] == {"source": "pc", "verdict": "works", "evidence": {"slope": 0.1}}
+    assert tests["burstRate"] == PROFILE["cameras"]["0"]["tests"]["burstRate"]
+    assert set(merged["cameras"]) == {"0"}  # cameras absent from the profile are ignored, as in DeviceProfileJson.merge
+    assert PROFILE["cameras"]["0"]["tests"]["ois"]["verdict"] == "inconclusive"  # input not mutated
+
+
+def test_merge_overrides_stale_fingerprint_is_ignored():
+    from edgecam_tools.overrides import merge_overrides
+    overrides = {"buildFingerprint": "old", "cameras": {"0": {"ois": {"verdict": "works", "evidence": {}}}}}
+    assert merge_overrides(PROFILE, overrides) == PROFILE
+
+
+def test_m0_report_overrides_flag_merges_matching_file(tmp_path):
+    import m0_report
+    profile_path = _write_profile_and_overrides(tmp_path, "fp")
+    out = tmp_path / "r.md"
+    m0_report.main([str(profile_path), "--overrides", str(tmp_path / "profile_overrides.json"), "--out", str(out)])
+    text = out.read_text()
+    assert "awaiting PC analysis" not in text
+
+
+def test_m0_report_uses_overrides_beside_profile_by_default(tmp_path):
+    import m0_report
+    profile_path = _write_profile_and_overrides(tmp_path, "fp")
+    out = tmp_path / "r.md"
+    m0_report.main([str(profile_path), "--out", str(out)])
+    assert "awaiting PC analysis" not in out.read_text()
+
+
+def test_m0_report_ignores_overrides_with_stale_fingerprint(tmp_path, capsys):
+    import m0_report
+    profile_path = _write_profile_and_overrides(tmp_path, "old-build")
+    out = tmp_path / "r.md"
+    m0_report.main([str(profile_path), "--overrides", str(tmp_path / "profile_overrides.json"), "--out", str(out)])
+    assert "awaiting PC analysis" in out.read_text()
+    assert "fingerprint" in capsys.readouterr().out

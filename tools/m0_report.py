@@ -1,4 +1,9 @@
-"""m0_report.py <profile.json> [--stock <folder>] [--isp-crosscheck <file>] --out docs/reports/M0-report.md"""
+"""m0_report.py <profile.json> [--overrides <profile_overrides.json>] [--stock <folder>] [--isp-crosscheck <file>]
+--out docs/reports/M0-report.md
+
+The pulled device_profile.json holds the phone's verdicts only. The PC verdicts in profile_overrides.json (--overrides,
+by default the file of that name beside the profile when present) are merged as the app merges them: ignored when the
+build fingerprint differs, otherwise same-named tests are replaced with source "pc"."""
 import argparse
 import json
 import sys
@@ -8,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import exif_baseline  # noqa: E402
 from edgecam_tools import report  # noqa: E402
+from edgecam_tools.overrides import merge_overrides  # noqa: E402
 
 
 def roles_from(profile: dict) -> dict:
@@ -38,11 +44,21 @@ def roles_from(profile: dict) -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("profile")
+    ap.add_argument("--overrides", help="profile_overrides.json; default: the one beside the profile, if present")
     ap.add_argument("--stock")
     ap.add_argument("--isp-crosscheck")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     profile = json.loads(Path(args.profile).read_text())
+    overrides_path = Path(args.overrides) if args.overrides else Path(args.profile).with_name("profile_overrides.json")
+    if args.overrides or overrides_path.exists():
+        overrides = json.loads(overrides_path.read_text())
+        if overrides.get("buildFingerprint") != profile.get("buildFingerprint"):
+            print(f"ignored {overrides_path}: build fingerprint {overrides.get('buildFingerprint')!r} "
+                  f"is not the profile's {profile.get('buildFingerprint')!r}")
+        else:
+            print(f"merged PC verdicts from {overrides_path}")
+        profile = merge_overrides(profile, overrides)
     stock = None
     if args.stock:
         rows = exif_baseline.read_exposures(Path(args.stock))

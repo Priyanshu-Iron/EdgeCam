@@ -1,4 +1,5 @@
-"""M0 report rendering from device_profile.json (spec sections 6, 10, 11). Reads only the profile; PC overrides are already merged."""
+"""M0 report rendering from device_profile.json (spec sections 6, 10, 11). Renders the profile it is given; the caller
+(m0_report.py) merges profile_overrides.json into it first, since the pulled profile holds only the phone's verdicts."""
 
 FALLBACKS = {
     "longExposure": "Astro stacks frames at the longest advertised exposure; the noise cost against 16 to 20 s frames is measured in M6.",

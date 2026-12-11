@@ -46,7 +46,7 @@ data = np.clip(np.rint(mean / (white - black) * 65535), 0, 65535).astype(np.uint
 tifffile.imwrite(out / "merged.dng", data, photometric="cfa",
                  extratags=[(33421, 3, 2, (2, 2), True), (33422, 1, 4, bytes([1, 2, 0, 1]), True)])
 (out / "report.json").write_text(json.dumps({{
-    "referenceIndex": 0, "framesUsed": list(range(n)),
+    "referenceIndex": 0, **({{}} if "--omit-frames" in sys.argv else {{"framesUsed": list(range(n))}}),
     "alignment": [{{"medianResidualRatio": 1.0 + 0.1 * i, "p90ResidualRatio": 1.5 + 0.1 * i}} for i in range(n - 1)],
     "timingsMs": {{"total": 42.0}}, "trackedPeakBytes": 123456789}}))
 '''
@@ -85,6 +85,7 @@ def test_flat_burst_row_with_fake_cli(tmp_path, fake_cli):
     assert cells[6] != "n/a" and cells[8] != "n/a"          # wall time and peak memory measured
     assert cells[7] == "42" and cells[9] == "123"            # timingsMs.total, trackedPeakBytes
     assert cells[4] == "1.30" and cells[5] == "2.10"         # median of 1.0..1.6, max p90
+    assert cells[10] == "meets gate" and cells[11] == "meets gate"
 
 
 @needs_time_l
@@ -179,3 +180,24 @@ def test_dng_gain_map_visible_to_python(tmp_path):
     assert r.returncode == 0, r.stderr
     assert json.loads((out / "report.json").read_text())["shading"]["applied"] is True
     assert burst.has_gain_map(out / "merged.dng")
+
+
+@needs_time_l
+def test_report_without_frames_used_gives_na_not_a_number(tmp_path, fake_cli):
+    b = synth_burst.write_synthetic_burst(tmp_path / "b" / "nokey", frames=8, flat=True)
+    wrapper = tmp_path / "wrap-cli"
+    wrapper.write_text("#!/bin/sh\nexec " + str(fake_cli) + ' "$@" --omit-frames\n')
+    wrapper.chmod(0o755)
+    r = run_script(wrapper, tmp_path / "out", tmp_path / "eval.md", None, [b])
+    assert r.returncode == 1
+    row = next(ln for ln in (tmp_path / "eval.md").read_text().splitlines() if ln.startswith("| nokey"))
+    cells = [c.strip() for c in row.strip("|").split("|")]
+    assert cells[1] == "n/a (report lacks framesUsed)"
+    assert cells[3] == "n/a"
+
+
+def test_render_never_says_works_and_flags_below_gate():
+    from edgecam_tools import metrics
+    row = {"burst": "x", "flat": True, "framesUsed": 8, "noiseReduction": 1.2, "idealSqrtN": 2.83, "medianResidual": 3.0}
+    text = metrics.render_markdown([row], "none")
+    assert "below gate" in text and "works" not in text

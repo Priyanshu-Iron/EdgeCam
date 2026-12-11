@@ -83,13 +83,12 @@ def alignment_summary(report: dict) -> dict:
     return {"median_residual": float(np.median(med)) if med else None, "max_p90_residual": float(max(p90)) if p90 else None}
 
 
-def _frames_used(report: dict, manifest: dict) -> int:
-    used = report.get("framesUsed", (report.get("burst") or {}).get("framesUsed"))
-    if isinstance(used, list):
+def _frames_used(report: dict):
+    """N from the report's top-level `framesUsed` (a list of frame indices); None when absent or malformed."""
+    used = report.get("framesUsed")
+    if isinstance(used, list) and used and all(isinstance(i, int) and not isinstance(i, bool) for i in used):
         return len(used)
-    if isinstance(used, int):
-        return used
-    return len(manifest["frames"])
+    return None
 
 
 def _noise_variance_fn(entry: dict, position: int, white: float, black: float):
@@ -105,7 +104,7 @@ def evaluate_burst(cli: Path, burst_dir: Path, calibration, out_dir: Path, max_f
     burst_dir, out_dir = Path(burst_dir), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     row = {"burst": burst_dir.name, "flat": flat, "noiseReduction": None, "idealSqrtN": None, "framesUsed": None,
-           "medianResidual": None, "maxP90Residual": None, "wallS": None, "totalMs": None, "maxRssBytes": None,
+           "framesNote": None, "medianResidual": None, "maxP90Residual": None, "wallS": None, "totalMs": None, "maxRssBytes": None,
            "trackedPeakBytes": None, "note": None, "error": None}
     cmd = ["/usr/bin/time", "-l", str(cli), str(burst_dir), "--out", str(out_dir), "--max-frames", str(max_frames)]
     cmd += ["--calibration", str(calibration)] if calibration else ["--no-calibration"]
@@ -128,8 +127,11 @@ def evaluate_burst(cli: Path, burst_dir: Path, calibration, out_dir: Path, max_f
     row["medianResidual"], row["maxP90Residual"] = summary["median_residual"], summary["max_p90_residual"]
     row["totalMs"] = (report.get("timingsMs") or {}).get("total")
     row["trackedPeakBytes"] = report.get("trackedPeakBytes")
-    n = _frames_used(report, manifest)
-    row["framesUsed"], row["idealSqrtN"] = n, math.sqrt(n)
+    n = _frames_used(report)
+    if n is None:
+        row["framesNote"] = "n/a (report lacks framesUsed)"
+    else:
+        row["framesUsed"], row["idealSqrtN"] = n, math.sqrt(n)
     try:
         row["noiseReduction"], row["note"] = _measure_noise_reduction(report, manifest, burst_dir, out_dir, flat)
     except (OSError, ValueError, KeyError, IndexError) as e:
@@ -144,10 +146,11 @@ def _measure_noise_reduction(report: dict, manifest: dict, burst_dir: Path, out_
     entry = manifest["frames"][ref_index]
     cfa_pattern = manifest["cfa"]
     position = next(p for p in range(4) if cfa_pattern[p] == "G")
-    white = float(entry.get("dynamicWhiteLevel") or entry["whiteLevel"])
-    black = float(cfa.frame_black(entry)[position])
-    ref = cfa.split_planes(burst.read_dng(burst_dir / entry["file"]).astype(np.float64))[position] - black
-    merged = merged_plane_dn(out_dir / "merged.dng", white, black, position)
+    white = float(entry["whiteLevel"])
+    blacks = cfa.frame_black(entry)
+    ref = cfa.split_planes(burst.read_dng(burst_dir / entry["file"]).astype(np.float64))[position] - float(blacks[position])
+    # Spec 6.6: the merged DNG is normalised by the reference's white level and the mean of its four black levels.
+    merged = merged_plane_dn(out_dir / "merged.dng", white, float(blacks.mean()), position)
     if ref.shape != merged.shape:
         raise ValueError(f"reference plane {ref.shape} and merged plane {merged.shape} differ")
     if flat:
@@ -156,32 +159,49 @@ def _measure_noise_reduction(report: dict, manifest: dict, burst_dir: Path, out_
         y, x = (h - ch) // 2, (w - cw) // 2
         a, b = ref[y:y + ch, x:x + cw], merged[y:y + ch, x:x + cw]
         m = highpass_sigma(b)
-        return (highpass_sigma(a) / m if m > 0 else None), None
-    patches = flattest_patches(ref, _noise_variance_fn(entry, position, white, black), 32, 64)
+        if m <= 0:
+            return None, "merged sigma is 0"
+        return highpass_sigma(a) / m, None
+    patches = flattest_patches(ref, _noise_variance_fn(entry, position, white, float(blacks[position])), 32, 64)
     value = noise_reduction(ref, merged, patches, 64)
-    return value, (None if value is not None else "no flat patches")
+    if value is None:
+        return None, ("no flat patches" if not patches else "merged sigma is 0")
+    return value, None
 
 
 def _fmt(v, spec):
     return "n/a" if v is None else format(v, spec)
 
 
+NOISE_REDUCTION_GATE = 1.5   # spec 12: a flat burst's noise reduction is above 1.5 with 8 frames
+RESIDUAL_GATE = 2.0          # spec 12: median residual ratio at most 2
+
+
+def _gate(value, ok):
+    if value is None:
+        return "n/a"
+    return "meets gate" if ok(value) else "below gate"
+
+
 def render_markdown(rows: list, calibration_label: str) -> str:
     lines = [f"Calibration: {calibration_label}", "",
+             f"Gates: flat noise reduction >= {NOISE_REDUCTION_GATE}, median residual ratio <= {RESIDUAL_GATE}.", "",
              "| Burst | Frames | Noise reduction | Ideal sqrt(N) | Median residual | Max p90 residual | Wall (s) | Pipeline (ms) "
-             "| Peak RSS (MB) | Tracked peak (MB) |",
-             "|---|---|---|---|---|---|---|---|---|---|"]
+             "| Peak RSS (MB) | Tracked peak (MB) | Noise gate | Residual gate |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
-        if r.get("error") and r.get("noiseReduction") is None and r.get("framesUsed") is None:
-            lines.append(f"| {r['burst']} | FAILED: {r['error']} | | | | | {_fmt(r.get('wallS'), '.2f')} | | | |")
+        if r.get("error") and r.get("noiseReduction") is None and r.get("framesUsed") is None and not r.get("framesNote"):
+            lines.append(f"| {r['burst']} | FAILED: {r['error']} | | | | | {_fmt(r.get('wallS'), '.2f')} | | | | | |")
             continue
         nr = r.get("note") or _fmt(r.get("noiseReduction"), ".2f")
         if r.get("error"):
             nr = f"{nr} ({r['error']})"
         mb = lambda v: None if v is None else v / 1e6  # noqa: E731
+        noise_gate = _gate(r.get("noiseReduction"), lambda v: v >= NOISE_REDUCTION_GATE) if r.get("flat") else "n/a (not flat)"
         lines.append("| " + " | ".join([
-            r["burst"] + (" (flat)" if r.get("flat") else ""), _fmt(r.get("framesUsed"), "d"), nr,
+            r["burst"] + (" (flat)" if r.get("flat") else ""), r.get("framesNote") or _fmt(r.get("framesUsed"), "d"), nr,
             _fmt(r.get("idealSqrtN"), ".2f"), _fmt(r.get("medianResidual"), ".2f"), _fmt(r.get("maxP90Residual"), ".2f"),
             _fmt(r.get("wallS"), ".2f"), _fmt(r.get("totalMs"), ".0f"), _fmt(mb(r.get("maxRssBytes")), ".0f"),
-            _fmt(mb(r.get("trackedPeakBytes")), ".0f")]) + " |")
+            _fmt(mb(r.get("trackedPeakBytes")), ".0f"), noise_gate,
+            _gate(r.get("medianResidual"), lambda v: v <= RESIDUAL_GATE)]) + " |")
     return "\n".join(lines) + "\n"

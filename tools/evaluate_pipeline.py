@@ -51,10 +51,10 @@ def main(argv) -> int:
     flat_names = profile_flat_names() | {p.name for p in args.flat}
     rows = []
     for folder in args.bursts:
-        row = metrics.evaluate_burst(args.cli, folder, args.calibration, args.out / folder.name, args.max_frames,
+        row = metrics.evaluate_burst(args.cli, folder, args.calibration, args.out / f"{folder.resolve().parent.name}_{folder.name}", args.max_frames,
                                      flat=folder.name in flat_names, params=args.params)
         rows.append(row)
-        print(f"{folder.name}: " + (f"FAILED {row['error']}" if row["framesUsed"] is None else
+        print(f"{folder.name}: " + (f"FAILED {row['error']}" if row["error"] else
                                     f"noise reduction {row['noiseReduction']}"), file=sys.stderr)
     label = str(args.calibration) if args.calibration else "none"
     table = metrics.render_markdown(rows, label)
@@ -64,7 +64,7 @@ def main(argv) -> int:
         args.report.write_text(existing.rstrip("\n") + (f"\n\n## {args.append_section}\n\n" if existing else f"## {args.append_section}\n\n") + table)
     else:
         args.report.write_text(table)
-    return 0 if all(r["error"] is None for r in rows) else 1
+    return 0 if all(r["error"] is None and not r["framesNote"] for r in rows) else 1
 
 
 if __name__ == "__main__":

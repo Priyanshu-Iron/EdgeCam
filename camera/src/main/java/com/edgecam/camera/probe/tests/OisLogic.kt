@@ -2,8 +2,11 @@ package com.edgecam.camera.probe.tests
 
 import com.edgecam.core.TestResult
 import com.edgecam.core.Verdict
+import com.edgecam.core.probe.ProbeFailure
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToLong
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -27,15 +30,50 @@ internal fun isoForTarget(currentIso: Int, signal: Double, targetSignal: Double,
     return (currentIso * targetSignal / signal).roundToLong().coerceIn(lower.toLong(), upper.toLong()).toInt()
 }
 
-/** The `ois` result: the PC compares the image shift with the gyro in each burst. */
-internal fun oisResult(defaultBursts: List<String>, oisOnBursts: List<String>, focalLengthPx: Double): TestResult = TestResult(
+/**
+ * Up to [count] bursts by [burst] (given its index), stopping at the first failure: the folders captured before it and
+ * the failure, if any. Cancellation propagates.
+ */
+internal inline fun burstsCatching(count: Int, burst: (Int) -> String): Pair<List<String>, Exception?> {
+    val folders = mutableListOf<String>()
+    return try {
+        for (i in 0 until count) folders += burst(i)
+        folders to null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        folders to e
+    }
+}
+
+/**
+ * The `ois` result: the PC compares the image shift with the gyro in each burst. The verdict comes from the default
+ * bursts, so a failure of the OIS-on request ([oisOnRequestedError]) is recorded in the evidence, not as the verdict.
+ */
+internal fun oisResult(
+    defaultBursts: List<String>,
+    oisOnBursts: List<String>,
+    focalLengthPx: Double,
+    oisOnRequestedError: Exception? = null,
+): TestResult = TestResult(
     Verdict.INCONCLUSIVE,
     reason = AWAITING_PC_ANALYSIS,
     evidence = JsonObject(
-        mapOf(
-            "default" to JsonArray(defaultBursts.map { JsonPrimitive(it) }),
-            "oisOnRequested" to JsonArray(oisOnBursts.map { JsonPrimitive(it) }),
-            "focalLengthPx" to JsonPrimitive(focalLengthPx),
-        ),
+        buildMap {
+            put("default", JsonArray(defaultBursts.map { JsonPrimitive(it) }))
+            put("oisOnRequested", JsonArray(oisOnBursts.map { JsonPrimitive(it) }))
+            put("focalLengthPx", JsonPrimitive(focalLengthPx))
+            if (oisOnRequestedError != null) {
+                put(
+                    "oisOnRequestedError",
+                    JsonObject(
+                        mapOf(
+                            "code" to ((oisOnRequestedError as? ProbeFailure)?.code?.let { JsonPrimitive(it) } ?: JsonNull),
+                            "message" to JsonPrimitive(failureDescription(oisOnRequestedError)),
+                        ),
+                    ),
+                )
+            }
+        },
     ),
 )

@@ -2,7 +2,8 @@
 
 Compares the image shift between consecutive frames with the gyro for each configuration named in the ois evidence
 (three bursts pooled), and writes the `ois` result to profile_overrides.json beside the profile (spec 4.7).
-The verdict comes from the default configuration; the OIS-on-requested configuration is recorded for comparison.
+The verdict comes from the default configuration; the OIS-on-requested configuration is recorded for comparison, and
+skipped (with the phone's error, if any) when the phone captured no bursts for it.
 """
 import json
 import sys
@@ -84,17 +85,29 @@ def main(argv: list) -> int:
             print(f"warning: no {PIXEL_ARRAY_KEY} for camera {camera_id}; using focalLengthPx unscaled")
         focal = float(evidence["focalLengthPx"])
         default = analyse_configuration(evidence["default"], root, focal, width)
-        on = analyse_configuration(evidence["oisOnRequested"], root, focal, width)
         verdict, reason = ois_verdict(default["slope"], default["rSquared"], default["predictedRmsPx"])
-        on_verdict, _ = ois_verdict(on["slope"], on["rSquared"], on["predictedRmsPx"])
+        on_folders = evidence.get("oisOnRequested") or []
+        if on_folders:
+            on = analyse_configuration(on_folders, root, focal, width)
+            on_verdict, _ = ois_verdict(on["slope"], on["rSquared"], on["predictedRmsPx"])
+            configuration = {"oisOnRequestedVerdict": on_verdict}
+            on_text = f"oisOnRequested {on} -> {on_verdict}"
+        else:
+            # The phone captured no OIS-on bursts (the request failed); the verdict comes from the default bursts anyway.
+            on = {"skipped": "no bursts"}
+            error = evidence.get("oisOnRequestedError")
+            if error:
+                on["error"] = error
+            configuration = {}
+            on_text = "oisOnRequested skipped: no bursts" + (f" (phone error: {error})" if error else "")
         result = {
             "verdict": verdict,
             "evidence": {"default": default, "oisOnRequested": on},
-            "configuration": {"oisOnRequestedVerdict": on_verdict},
+            "configuration": configuration,
         }
         if reason:
             result["reason"] = reason
-        print(f"camera {camera_id}: ois {verdict} ({reason or 'ok'}); default {default}; oisOnRequested {on} -> {on_verdict}")
+        print(f"camera {camera_id}: ois {verdict} ({reason or 'ok'}); default {default}; {on_text}")
         write_overrides(profile_path.parent / "profile_overrides.json", profile["buildFingerprint"], camera_id, {"ois": result})
     return 0
 

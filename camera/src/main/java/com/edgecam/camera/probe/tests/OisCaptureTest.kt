@@ -52,8 +52,10 @@ class OisCaptureTest(private val env: ProbeEnvironment) : ProbeTest {
             persist = true,
         )
         val default = List(BURSTS) { burst(base, "default", oisOn = false) }
-        val oisOn = List(BURSTS) { burst(base, "oisOnRequested", oisOn = true) }
-        return oisResult(default, oisOn, focalLengthPx)
+        // The verdict comes from the default bursts; OIS mode on is not advertised, so the HAL may refuse the request.
+        val (oisOn, oisOnError) = burstsCatching(BURSTS) { burst(base, "oisOnRequested", oisOn = true) }
+        if (oisOnError != null) Log.w(TAG, "ois oisOnRequested failed after ${oisOn.size} bursts", oisOnError)
+        return oisResult(default, oisOn, focalLengthPx, oisOnError)
     }
 
     /** One saved burst, tagged with its configuration; returns its folder name. Nothing of the burst is kept in memory. */

@@ -29,13 +29,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
-enum class CalibrationSession(val flows: List<String>) {
-    DARK(CalibrationSteps.DARK_SESSION),
-    FLAT(CalibrationSteps.FLAT_SESSION),
+enum class CalibrationSession(val id: String, val flows: List<String>) {
+    DARK("dark", CalibrationSteps.DARK_SESSION),
+    FLAT("flat", CalibrationSteps.FLAT_SESSION),
 }
 
 /** What the Calibrate tab shows for one camera: import outcomes first, then the stored calibration. */
@@ -50,7 +51,7 @@ class CalibrationViewModel(application: Application) : AndroidViewModel(applicat
     private val filesDir = checkNotNull(context.getExternalFilesDir(null)) { "No external files directory" }
     private val calibrationDir = File(filesDir, "calibration")
     private val runsRoot = File(calibrationDir, "runs")
-    private val prefs = context.getSharedPreferences("calibration", 0)
+    private val refreshMutex = Mutex()
 
     private val dumper = CharacteristicsDumper(context.getSystemService(CameraManager::class.java), VendorTags.catalog(context))
     private val thermal = ThermalMonitor(context)
@@ -102,6 +103,9 @@ class CalibrationViewModel(application: Application) : AndroidViewModel(applicat
      */
     fun refresh(cameraId: String) {
         viewModelScope.launch(Dispatchers.IO) {
+            // One import at a time: quick tab reopens must not import the same incoming folder concurrently.
+            refreshMutex.withLock {
+            _error.value = null
             try {
                 val notes = store.importIncoming().filterValues { it !is CalibrationLoad.Loaded }
                     .flatMap { (id, load) -> CalibrationStore.summary(id, load).map { (label, text) -> "Incoming $id: $label" to text } }
@@ -109,6 +113,7 @@ class CalibrationViewModel(application: Application) : AndroidViewModel(applicat
                 _canContinue.value = unfinished(cameraId) != null
             } catch (e: Exception) {
                 _error.value = "Could not read calibration: ${e.message ?: e.javaClass.simpleName}"
+            }
             }
         }
     }
@@ -119,24 +124,24 @@ class CalibrationViewModel(application: Application) : AndroidViewModel(applicat
         _savedRun.value = null
         launchRun(cameraId, session) {
             CalibrationRunStore.create(
-                runsRoot, LocalDateTime.now(), cameraId, appVersion(), Build.MODEL, Build.FINGERPRINT,
-            ).also { prefs.edit().putString(LAST_SESSION, session.name).apply() }
+                runsRoot, LocalDateTime.now(), cameraId, appVersion(), Build.MODEL, Build.FINGERPRINT, session.id,
+            )
         }
     }
 
-    /** Resumes the most recent unfinished run of the session started last; flows already saved are skipped. */
+    /** Resumes the newest unfinished run of either session, in the session recorded in its manifest. */
     fun continueRun(cameraId: String) {
         _error.value = null
         _savedRun.value = null
-        val session = lastSession()
-        launchRun(cameraId, session) { checkNotNull(unfinished(cameraId)) { "No unfinished run" } }
+        val run = unfinished(cameraId) ?: return
+        val session = CalibrationSession.entries.first { it.id == run.manifest().session }
+        launchRun(cameraId, session) { run }
     }
 
-    private fun lastSession(): CalibrationSession =
-        CalibrationSession.entries.firstOrNull { it.name == prefs.getString(LAST_SESSION, null) } ?: CalibrationSession.DARK
-
     private fun unfinished(cameraId: String): CalibrationRunStore? =
-        CalibrationRunStore.latestUnfinished(runsRoot, cameraId, lastSession().flows.toSet())
+        CalibrationRunStore.latestUnfinished(
+            runsRoot, cameraId, CalibrationSession.entries.associate { it.id to it.flows.toSet() },
+        )
 
     private fun launchRun(cameraId: String, session: CalibrationSession, openRun: () -> CalibrationRunStore) {
         sequencer.start(RunHandle(), cleanup = { handle ->
@@ -195,6 +200,5 @@ class CalibrationViewModel(application: Application) : AndroidViewModel(applicat
 
     private companion object {
         const val OWNER = "calibration"
-        const val LAST_SESSION = "lastSession"
     }
 }

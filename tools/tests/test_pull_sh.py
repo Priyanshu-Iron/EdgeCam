@@ -25,6 +25,9 @@ def local(p):
     return root + p[len(PFX):] if p.startswith(PFX) else p
 
 args = sys.argv[1:]
+if os.environ.get("FAKE_ADB_FAIL"):
+    sys.stderr.write("adb: device offline\n")
+    sys.exit(1)
 if args[0] == "shell":
     cmd = " ".join(args[1:]).replace(PFX, root)
     if sys.platform == "darwin":
@@ -158,3 +161,18 @@ def test_nothing_to_do_mentions_new_flags(rig):
     res = rig.run()
     assert res.returncode == 2
     assert "--calibration-runs" in res.stderr and "--pull-calibration" in res.stderr
+
+
+def test_adb_failure_listing_runs_is_an_error(rig):
+    rig.env["FAKE_ADB_FAIL"] = "1"
+    res = rig.run("--calibration-runs")
+    assert res.returncode != 0
+
+
+def test_pull_calibration_failure_leaves_no_temp_dir(rig, tmp_path):
+    tmpdir = tmp_path / "tmpdir"
+    tmpdir.mkdir()
+    rig.env["TMPDIR"] = str(tmpdir)
+    res = rig.run("--pull-calibration")  # no store on the fake phone, so the pull fails
+    assert res.returncode != 0
+    assert list(tmpdir.iterdir()) == []

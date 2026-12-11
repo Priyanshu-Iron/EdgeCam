@@ -3,6 +3,7 @@ package com.edgecam.app
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -56,7 +57,7 @@ fun CalibrationScreen() {
         view?.let { v ->
             items(v.importNotes) { (label, text) -> LabeledValue(label, text) }
             item {
-                Card(modifier = Modifier.fillMaxSize()) {
+                Card(modifier = Modifier.fillMaxWidth()) {
                     androidx.compose.foundation.layout.Column(
                         modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {

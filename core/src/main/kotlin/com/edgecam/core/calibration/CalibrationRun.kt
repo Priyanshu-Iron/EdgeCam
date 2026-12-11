@@ -36,6 +36,8 @@ data class CalibrationRunManifest(
     val model: String,
     val buildFingerprint: String,
     val createdAt: String,
+    /** "dark" or "flat"; null in manifests written before sessions were recorded (never offered for Continue). */
+    val session: String? = null,
     val steps: Map<String, TestResult> = emptyMap(),
 )
 
@@ -91,6 +93,7 @@ class CalibrationRunStore private constructor(val runDir: File) : ResultStore {
         /** runsRoot/yyyy-MM-dd_HH-mm-ss (then _2, _3 ...), with calibration_run.json written (temp file then rename). */
         fun create(
             runsRoot: File, now: LocalDateTime, cameraId: String, appVersion: String, model: String, buildFingerprint: String,
+            session: String? = null,
         ): CalibrationRunStore {
             runsRoot.mkdirs()
             val base = now.format(STAMP)
@@ -105,7 +108,7 @@ class CalibrationRunStore private constructor(val runDir: File) : ResultStore {
             File(dir, "bursts").mkdirs()
             val m = CalibrationRunManifest(
                 runId = name, cameraId = cameraId, appVersion = appVersion, model = model,
-                buildFingerprint = buildFingerprint, createdAt = now.toString(),
+                buildFingerprint = buildFingerprint, createdAt = now.toString(), session = session,
             )
             writeAtomically(File(dir, MANIFEST), CalibrationRunJson.encode(m))
             return CalibrationRunStore(dir)
@@ -116,8 +119,11 @@ class CalibrationRunStore private constructor(val runDir: File) : ResultStore {
             return CalibrationRunStore(runDir)
         }
 
-        /** Most recent run for cameraId that lacks at least one of flows; null if none. */
-        fun latestUnfinished(runsRoot: File, cameraId: String, flows: Set<String>): CalibrationRunStore? =
+        /**
+         * The newest run for cameraId whose recorded session is a key of [sessionFlows] and which lacks at least one of
+         * that session's flows; null if none. Runs without a recorded session are never returned.
+         */
+        fun latestUnfinished(runsRoot: File, cameraId: String, sessionFlows: Map<String, Set<String>>): CalibrationRunStore? =
             runsRoot.listFiles { f -> f.isDirectory && File(f, MANIFEST).isFile }.orEmpty()
                 .sortedByDescending { it.name }
                 .mapNotNull { dir ->
@@ -125,7 +131,8 @@ class CalibrationRunStore private constructor(val runDir: File) : ResultStore {
                 }
                 .firstOrNull { s ->
                     val m = try { s.manifest() } catch (e: Exception) { return@firstOrNull false }
-                    m.cameraId == cameraId && !m.steps.keys.containsAll(flows)
+                    val flows = m.session?.let { sessionFlows[it] }
+                    m.cameraId == cameraId && flows != null && !m.steps.keys.containsAll(flows)
                 }
     }
 }

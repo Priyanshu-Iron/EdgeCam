@@ -102,7 +102,9 @@ local_bytes() { find "$1" -type f | while IFS= read -r f; do wc -c < "$f"; done 
 if [ "$CALRUNS" = 1 ]; then
   RUNS="$EDGECAM_DATA/calibration/runs"
   mkdir -p "$RUNS"
-  for name in $(phone_sh "ls $(rel calibration/runs)"); do
+  # Assigned first so an adb failure stops the script instead of looking like "no runs".
+  NAMES="$(phone_sh "ls $(rel calibration/runs)")"
+  for name in $NAMES; do
     if [ -d "$RUNS/$name" ]; then echo "skip $name (present)"; else echo "pull $name"; pull_dir "calibration/runs/$name" "$RUNS"; fi
     if [ "$DELPULLED" = 1 ]; then
       pc="$(phone_count "calibration/runs/$name")" pb="$(phone_bytes "calibration/runs/$name")"
@@ -119,11 +121,11 @@ fi
 
 if [ "$PULLCAL" = 1 ]; then
   TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
   pull_dir calibration/store "$TMP"
   rm -rf "$EDGECAM_DATA/calibration/phone-store"
   mkdir -p "$EDGECAM_DATA/calibration"
   mv "$TMP/store" "$EDGECAM_DATA/calibration/phone-store"
-  rmdir "$TMP"
   echo "calibration store -> $EDGECAM_DATA/calibration/phone-store"
 fi
 

@@ -96,6 +96,7 @@ class HotPixelTest(private val env: ProbeEnvironment) : ProbeTest {
             hotPixelMode = hotPixelMode,
             withPreview = false,
             persist = true,
+            maxRequestsInFlight = HOT_PIXEL_REQUESTS_IN_FLIGHT,
         ).let { base ->
             plan.configuration?.let { longExposureSettings(it, recorder, plan.exposureNs, plan.iso)(base) } ?: base
         }
@@ -117,7 +118,7 @@ class HotPixelTest(private val env: ProbeEnvironment) : ProbeTest {
                 signals[index] = sum.toDouble() / samples.size - black
             }
         }
-        if (frames.any { it == null } || signals.size < FRAMES) error("frame metadata missing")
+        hotPixelBurstShortfall(frames.count { it != null }, signals.size, FRAMES)?.let { error(it) }
         val folder = burst.folder ?: error("burst not saved")
         Log.i(TAG, "halHotPixelCorrection mode $hotPixelMode: ${folder.name}, extras ${recorder.accepted} accepted ${recorder.rejected} rejected")
         // Counted here so this burst's full frames are garbage before the next burst is captured.

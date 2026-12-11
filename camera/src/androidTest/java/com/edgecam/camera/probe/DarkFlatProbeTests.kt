@@ -17,10 +17,16 @@ import com.edgecam.camera.ThermalMonitor
 import com.edgecam.camera.probe.tests.HotPixelTest
 import com.edgecam.camera.probe.tests.IspProcessingTest
 import com.edgecam.core.BurstStore
+import com.edgecam.core.CameraProfile
+import com.edgecam.core.DeviceProfile
+import com.edgecam.core.ProbeTestNames
+import com.edgecam.core.TestResult
 import com.edgecam.core.ProfileStore
 import com.edgecam.core.Verdict
 import java.io.File
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -107,8 +113,44 @@ class DarkFlatProbeTests {
         assertEquals(2, result.evidence["bursts"]!!.jsonArray.size)
     }
 
+    /**
+     * The probe run's conditions: a saved long exposure result whose best configuration is E (the stock Pro-mode
+     * route) at about 2 s. The hot pixel bursts then use E's request extras; every frame must come with its metadata.
+     */
+    @Test(timeout = HOT_PIXEL_TIMEOUT_MS)
+    fun hotPixel_withStockProConfiguration_hasEveryFramesMetadata() = runBlocking<Unit> {
+        // Beyond the advertised maximum: configuration E's vendor route is what reaches it.
+        val exposureNs = SAVED_LONG_EXPOSURE_NS
+        env.profiles.save(
+            DeviceProfile(
+                generatedAt = "test", appVersion = "test", model = "test", buildFingerprint = "test", apiLevel = 0,
+                cameras = mapOf(
+                    roles.main to CameraProfile(
+                        advertised = JsonObject(emptyMap()),
+                        tests = mapOf(
+                            ProbeTestNames.LONG_EXPOSURE to TestResult(
+                                Verdict.WORKS,
+                                reason = "test",
+                                evidence = JsonObject(
+                                    mapOf("maxWorkingExposureNs" to JsonPrimitive(exposureNs), "bestConfiguration" to JsonPrimitive("E")),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val result = HotPixelTest(env).run(roles.main) {}
+        Log.i(TAG, "halHotPixelCorrection (configuration E): ${result.verdict} ${result.reason} ${result.evidence}")
+        HOT_PIXEL_KEYS.forEach { assertTrue("missing $it in ${result.verdict} ${result.reason} ${result.evidence}", it in result.evidence) }
+        assertEquals(exposureNs, result.evidence["exposureNs"]!!.jsonPrimitive.longOrNull)
+        assertEquals(2, result.evidence["bursts"]!!.jsonArray.size)
+    }
+
     private companion object {
         const val TAG = "EdgeCam"
+        /** The longest working exposure the probe run on this phone saved (configuration E). */
+        const val SAVED_LONG_EXPOSURE_NS = 1_999_888_448L
         const val ISP_TIMEOUT_MS = 900_000L
         const val HOT_PIXEL_TIMEOUT_MS = 600_000L
         val ISP_ISOS = listOf(100, 400, 1600, 6400, 12800, 25600)

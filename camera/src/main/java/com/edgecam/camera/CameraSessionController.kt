@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -88,6 +89,16 @@ internal fun planeLayoutError(imageWidth: Int, imageHeight: Int, rowStride: Int,
             "plane holds $bufferBytes bytes, needs ${rowStride.toLong() * (spec.height - 1) + rowBytes}"
         else -> null
     }
+}
+
+/**
+ * The index ranges in which a burst of [frameCount] requests is submitted: all at once when [maxInFlight] is null,
+ * else consecutive groups of at most [maxInFlight]. Throws IllegalArgumentException if [maxInFlight] is below 1.
+ */
+internal fun requestGroups(frameCount: Int, maxInFlight: Int?): List<IntRange> {
+    require(maxInFlight == null || maxInFlight >= 1) { "maxInFlight must be at least 1, was $maxInFlight" }
+    val size = maxInFlight ?: frameCount
+    return (0 until frameCount step size).map { it..minOf(it + size, frameCount) - 1 }
 }
 
 /** Bytes in one packed row of [spec]: 2 per pixel for RAW_SENSOR, 5 per 4 pixels for RAW10. */
@@ -331,15 +342,20 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
      *
      * With [deliverPixels] false each image is closed without being copied or unpacked, and frames carry only their
      * timestamp and result: this measures what the camera delivers, not what the app can process.
+     *
+     * With [maxInFlight] set the requests are submitted in groups of at most that many ([requestGroups]), each once
+     * every capture of the previous group has completed or failed.
      */
     internal suspend fun captureBurstDetailed(
         build: (index: Int, CaptureRequest.Builder) -> Unit,
         frameCount: Int,
         timeoutMs: Long,
         deliverPixels: Boolean = true,
+        maxInFlight: Int? = null,
         onFrame: (DeliveredFrame) -> Unit,
     ): BurstOutcome {
         require(frameCount >= 1) { "frameCount must be at least 1, was $frameCount" }
+        val groups = requestGroups(frameCount, maxInFlight)
         val burst = synchronized(lock) {
             check(!closed) { "controller is closed" }
             check(activeBurst == null) { "a burst is already running" }
@@ -361,8 +377,19 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
         try {
             coroutineScope {
                 val consumer = launch(Dispatchers.IO) { deliverFrames(burst, onFrame) }
-                camera2 { burst.session.captureBurst(requests, burst.callback, handler) }
+                fun submit(group: IntRange) =
+                    camera2 { burst.session.captureBurst(requests.subList(group.first, group.last + 1), burst.callback, handler) }
+                submit(groups.first())
                 withTimeoutOrNull(timeoutMs) {
+                    for (group in groups.drop(1)) {
+                        val previousDone = async { burst.awaitCaptures(group.first) }
+                        try {
+                            select<Unit> { previousDone.onAwait {}; burst.accounted.onAwait {}; fatal.onAwait { throw it } }
+                        } finally {
+                            previousDone.cancel()
+                        }
+                        submit(group)
+                    }
                     select<Unit> { burst.accounted.onAwait {}; fatal.onAwait { throw it } }
                 } ?: throw CameraFailure(null, "timed out after $timeoutMs ms")
                 burst.frames.close()
@@ -622,6 +649,11 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
                     timestampNs in resultsByTs || timestampNs in failedTs || results.size + failures >= frameCount
                 }
             }
+        }
+
+        /** Suspends until [count] captures have completed or failed. */
+        suspend fun awaitCaptures(count: Int) {
+            changes.first { synchronized(lock) { results.size + failures >= count } }
         }
 
         fun resultAt(timestampNs: Long): TotalCaptureResult? = synchronized(lock) { resultsByTs[timestampNs] }

@@ -329,4 +329,19 @@ class DarkFlatMeasurementsTest {
         assertEquals(2, evidence["bursts"]!!.jsonArray.size)
         assertNull(hotPixelEvidence(0, 0, Double.NaN, 1L, 1, HotPixelFinding.UNDETERMINED, emptyList())["darkSignalDn"]!!.jsonPrimitive.doubleOrNull)
     }
+
+    @Test
+    fun hotPixelBurstShortfall_namesMissingFramesBeforeMissingMetadata() {
+        assertNull(hotPixelBurstShortfall(captured = 8, withMetadata = 8, expected = 8))
+        // The HAL failed five of eight 2 s stock Pro requests: the frames are missing, not only their metadata.
+        assertEquals("3 of 8 frames captured", hotPixelBurstShortfall(captured = 3, withMetadata = 3, expected = 8))
+        assertEquals("frame metadata missing", hotPixelBurstShortfall(captured = 8, withMetadata = 7, expected = 8))
+    }
+
+    @Test
+    fun hotPixelRequestsInFlight_staysBelowTheBurstTheHalFailed() {
+        // On the Edge 70 a stock Pro burst of 7 or more 1.5-2 s requests lost five of them; 6 or fewer did not.
+        assertTrue(HOT_PIXEL_REQUESTS_IN_FLIGHT in 1..6)
+        assertTrue(HOT_PIXEL_REQUESTS_IN_FLIGHT < HOT_PIXEL_BURST_FRAMES)
+    }
 }

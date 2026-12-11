@@ -149,6 +149,20 @@ internal const val HOT_PIXEL_ISO = 1600
 /** Frames per hot pixel burst; the test captures two bursts (mode off, then high quality). */
 internal const val HOT_PIXEL_BURST_FRAMES = 8
 private const val HOT_PIXEL_BURSTS = 2
+
+/**
+ * Requests a hot pixel burst has with the camera at once. On the Edge 70 the stock Pro route (configuration E) fails
+ * five requests of a burst of 7 or more at 1.5-2 s exposure (onCaptureFailed, buffers lost, no onCaptureStarted);
+ * bursts of up to 6 and the same 8 frames submitted 4 (or 3, or 1) at a time all complete.
+ */
+internal const val HOT_PIXEL_REQUESTS_IN_FLIGHT = 4
+
+/** Why a hot pixel burst of [expected] frames cannot be measured, or null: frames missing, else metadata missing. */
+internal fun hotPixelBurstShortfall(captured: Int, withMetadata: Int, expected: Int): String? = when {
+    captured < expected -> "$captured of $expected frames captured"
+    withMetadata < expected -> "frame metadata missing"
+    else -> null
+}
 private const val HOT_PIXEL_MIN_TIMEOUT_MS = 600_000L
 /** Per frame beyond its exposure: readout, the DNG write and the copy onto the heap. */
 private const val HOT_PIXEL_FRAME_OVERHEAD_MS = 3_000L

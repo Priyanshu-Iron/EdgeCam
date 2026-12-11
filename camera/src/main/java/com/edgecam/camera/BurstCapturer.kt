@@ -56,6 +56,8 @@ data class CaptureSettings(
     val maximumResolution: Boolean = false,
     /** Accept a [size] that no stream configuration map lists (the full-resolution probe); the session may then fail to configure. */
     val allowUnadvertisedSize: Boolean = false,
+    /** At most this many requests are with the camera at once (null: the whole burst is submitted together). */
+    val maxRequestsInFlight: Int? = null,
 )
 
 data class CapturedBurst(val folder: File?, val manifest: BurstManifest)
@@ -88,6 +90,9 @@ class BurstCapturer(
         require(settings.frameCount in 1..MAX_FRAMES) { "frameCount must be 1 to $MAX_FRAMES, was ${settings.frameCount}" }
         require(settings.format == ImageFormat.RAW_SENSOR || settings.format == ImageFormat.RAW10) {
             "format must be RAW_SENSOR or RAW10, was ${settings.format}"
+        }
+        require(settings.maxRequestsInFlight == null || settings.maxRequestsInFlight >= 1) {
+            "maxRequestsInFlight must be at least 1, was ${settings.maxRequestsInFlight}"
         }
         require(!settings.manual || (settings.exposureTimeNs != null && settings.iso != null)) {
             "manual capture needs exposureTimeNs and iso"
@@ -138,6 +143,7 @@ class BurstCapturer(
                     frameCount = settings.frameCount,
                     timeoutMs = timeoutMs,
                     deliverPixels = settings.persist || onFrame != null,
+                    maxInFlight = settings.maxRequestsInFlight,
                 ) { frame ->
                     val index = delivered.size
                     val result = frame.result

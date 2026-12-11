@@ -61,6 +61,8 @@ edgecam_halide_library(hl_fusion_level GENERATOR hl_fusion_level)
 edgecam_halide_library(hl_collapse_level GENERATOR hl_collapse_level)
 edgecam_halide_library(hl_finish_output GENERATOR hl_finish_output)
 
+add_subdirectory(cli)
+
 if(EDGECAM_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)

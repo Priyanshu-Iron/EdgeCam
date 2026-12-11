@@ -21,6 +21,8 @@ add_executable(pipeline_tests
   finish_linear_test.cpp
   tone_test.cpp
   pipeline_test.cpp
+  cli_test.cpp
+  realdata_test.cpp
   synthetic.cpp
   halide_smoke_test.cpp
 )
@@ -36,6 +38,9 @@ target_include_directories(pipeline_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 # Compile-time default; tests read it through testdataDir() (tests/testdata.h),
 # which prefers the EDGECAM_TESTDATA environment variable at run time.
 target_compile_definitions(pipeline_tests PRIVATE EDGECAM_TESTDATA="${EDGECAM_TESTDATA_DIR}")
+# The CLI tests spawn the binary; build it first.
+add_dependencies(pipeline_tests pipeline-cli)
+target_compile_definitions(pipeline_tests PRIVATE EDGECAM_CLI="$<TARGET_FILE:pipeline-cli>")
 edgecam_warnings(pipeline_tests)
 
 # PRE_TEST discovery: listing tests at build time would run the binary, which

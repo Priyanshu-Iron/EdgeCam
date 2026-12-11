@@ -37,7 +37,9 @@ def write_burst_folder(folder, frames, iso, exposure_ns, cfa="GBRG", white=WHITE
     entries = []
     for i in range(n):
         write_dng(folder / f"frame_{i:02d}.dng", frames[i], cfa)
-        entry = {"file": f"frame_{i:02d}.dng", "complete": True, "dropped": False, "exposureTimeNs": int(exposure_ns),
+        entry = {"file": f"frame_{i:02d}.dng", "complete": True, "dropped": False,
+                 "sensorTimestampNs": 1_000_000_000 + i * 33_333_333, "neutralPoint": [1.0, 1.0, 1.0],
+                 "colorTransform": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "exposureTimeNs": int(exposure_ns),
                  "iso": int(iso), "noiseProfile": [s, o] * 4, "blackLevel": [black] * 4,
                  "dynamicBlackLevel": [float(black)] * 4, "whiteLevel": white, "dynamicWhiteLevel": white}
         if hal_gain is not None:

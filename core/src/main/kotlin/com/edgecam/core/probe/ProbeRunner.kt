@@ -1,6 +1,5 @@
 package com.edgecam.core.probe
 
-import com.edgecam.core.ProfileStore
 import com.edgecam.core.TestResult
 import com.edgecam.core.Verdict
 import kotlinx.coroutines.CompletableDeferred
@@ -51,12 +50,12 @@ sealed interface ProbeState {
  * Runs [tests] one at a time against one camera, saving each verdict as soon as it is known.
  *
  * Only time the test is actually running counts toward its `timeoutMs`; time spent in `awaitSetup` does not.
- * Thermal pauses happen between tests, so they never overlap a running test. `ProfileStore` I/O is blocking
+ * Thermal pauses happen between tests, so they never overlap a running test. `ResultStore` I/O is blocking
  * and is called directly: the caller chooses the dispatcher.
  */
 class ProbeRunner(
     private val tests: List<ProbeTest>,
-    private val store: ProfileStore,
+    private val store: ResultStore,
     private val thermalSevere: StateFlow<Boolean>,
     private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
@@ -70,8 +69,7 @@ class ProbeRunner(
     suspend fun runAll(cameraId: String, resume: Boolean) {
         check(active.compareAndSet(false, true)) { "runAll is already in progress" }
         try {
-            val profile = checkNotNull(store.load()) { "No device profile saved yet" }
-            checkNotNull(profile.cameras[cameraId]) { "Unknown camera $cameraId" }
+            store.requireCamera(cameraId)
             val skip = if (resume) store.savedTests(cameraId) else emptySet()
             tests.forEachIndexed { i, test ->
                 if (test.name in skip) return@forEachIndexed

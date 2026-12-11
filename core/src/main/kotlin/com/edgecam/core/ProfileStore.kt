@@ -1,8 +1,9 @@
 package com.edgecam.core
 
+import com.edgecam.core.probe.ResultStore
 import java.io.File
 
-class ProfileStore(private val dir: File) {
+class ProfileStore(private val dir: File) : ResultStore {
     private val profileFile get() = File(dir, PROFILE_FILE)
     private val overridesFile get() = File(dir, OVERRIDES_FILE)
 
@@ -31,7 +32,13 @@ class ProfileStore(private val dir: File) {
 
     /** Throws [IllegalStateException] if there is no saved profile or the camera is unknown. */
     @Synchronized
-    fun saveTest(cameraId: String, name: String, result: TestResult) {
+    override fun requireCamera(cameraId: String) {
+        val profile = checkNotNull(load()) { "No device profile saved yet" }
+        checkNotNull(profile.cameras[cameraId]) { "Unknown camera $cameraId" }
+    }
+
+    @Synchronized
+    override fun saveTest(cameraId: String, name: String, result: TestResult) {
         val profile = checkNotNull(loadUnmerged()) { "No device profile saved yet" }
         val camera = checkNotNull(profile.cameras[cameraId]) { "Unknown camera $cameraId" }
         val updated = profile.copy(
@@ -42,7 +49,7 @@ class ProfileStore(private val dir: File) {
 
     /** Names of tests saved for [cameraId], from the unmerged profile. */
     @Synchronized
-    fun savedTests(cameraId: String): Set<String> =
+    override fun savedTests(cameraId: String): Set<String> =
         loadUnmerged()?.cameras?.get(cameraId)?.tests?.keys?.toSet() ?: emptySet()
 
     private fun loadUnmerged(): DeviceProfile? =

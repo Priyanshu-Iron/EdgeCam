@@ -24,6 +24,7 @@ add_library(edgecam_pipeline STATIC
   src/io.cpp
   src/noise_model.cpp
   src/hot_pixels.cpp
+  src/memory.cpp
 )
 target_include_directories(edgecam_pipeline PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_include_directories(edgecam_pipeline PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -33,6 +34,8 @@ edgecam_warnings(edgecam_pipeline)
 # Halide generators, the shared runtime and edgecam_halide_library() (links AOT libraries
 # into edgecam_pipeline).
 include(cmake/Halide.cmake)
+# HalideBuffer.h (header only) appears in memory.h.
+target_link_libraries(edgecam_pipeline PUBLIC Halide::Runtime)
 
 if(EDGECAM_BUILD_TESTS)
   enable_testing()

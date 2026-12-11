@@ -108,6 +108,13 @@ std::vector<double> makeScene(int width, int height, uint32_t seed, double meanD
     return scene;
 }
 
+// The clean scene of spec (DN above black, before the colour gains).
+std::vector<double> sceneFor(const SyntheticSpec& spec) {
+    if (spec.flat) return std::vector<double>(static_cast<size_t>(spec.width) * spec.height, spec.meanDn);
+    return spec.textured ? makeTexturedScene(spec.width, spec.height, spec.seed, spec.meanDn)
+                         : makeScene(spec.width, spec.height, spec.seed, spec.meanDn);
+}
+
 }  // namespace
 
 SyntheticBurst makeSyntheticBurst(const SyntheticSpec& spec) {
@@ -115,8 +122,7 @@ SyntheticBurst makeSyntheticBurst(const SyntheticSpec& spec) {
     BurstInput& in = out.input;
     const int w = spec.width, h = spec.height;
     const size_t frameSize = static_cast<size_t>(w) * h;
-    const std::vector<double> scene = spec.textured ? makeTexturedScene(w, h, spec.seed, spec.meanDn)
-                                                    : makeScene(w, h, spec.seed, spec.meanDn);
+    const std::vector<double> scene = sceneFor(spec);
     in.cameraId = "0"; in.model = "synthetic"; in.buildFingerprint = "synthetic/fingerprint";
     in.width = w; in.height = h; in.cfa = spec.cfa;
     in.pixels.assign(frameSize * spec.frames, 0);
@@ -169,8 +175,7 @@ void appendLongFrame(SyntheticBurst& burst, const SyntheticSpec& spec, const Lon
     BurstInput& in = burst.input;
     const int w = spec.width, h = spec.height;
     const size_t frameSize = static_cast<size_t>(w) * h;
-    const std::vector<double> scene = spec.textured ? makeTexturedScene(w, h, spec.seed, spec.meanDn)
-                                                    : makeScene(w, h, spec.seed, spec.meanDn);
+    const std::vector<double> scene = sceneFor(spec);
     std::mt19937 rng(longSpec.seed);
     std::normal_distribution<double> gauss(0.0, 1.0);
     const size_t offset = in.pixels.size();

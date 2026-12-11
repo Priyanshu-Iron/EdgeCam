@@ -1,9 +1,14 @@
 package com.edgecam.core.jobs
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import java.io.File
@@ -126,5 +131,42 @@ class JobQueueTest {
         q.update("a") { it.copy(timings = it.timings.copy(shutterReadyNs = 77)) }
         gate.complete(Unit); q.awaitIdle()
         assertEquals(77L, store.all().single().timings.shutterReadyNs)
+    }
+
+    /** A worker scope apart from the test's, so an Error escaping the worker is caught here instead of failing runTest. */
+    private fun TestScope.isolatedScope(caught: MutableList<Throwable>) =
+        CoroutineScope(StandardTestDispatcher(testScheduler) + SupervisorJob() + CoroutineExceptionHandler { _, e -> caught += e })
+
+    private class ErrorRunner : JobRunner {
+        override suspend fun run(job: JobRecord): JobRecord = throw StackOverflowError("deep")
+    }
+
+    @Test fun runnerErrorMarksFailed() = runTest(StandardTestDispatcher()) {
+        val caught = mutableListOf<Throwable>()
+        val q = JobQueue(store, ErrorRunner(), isolatedScope(caught), { true }, { true })
+        q.enqueue(sampleJob("e", 1))
+        advanceUntilIdle()
+        val r = store.all().single()
+        assertEquals(JobState.FAILED, r.state)
+        assertEquals("StackOverflowError: deep", r.error)
+        assertEquals(JobState.FAILED, q.jobs.value.single().state)
+        assertEquals(0, q.active.value)
+        assertTrue(caught.single() is StackOverflowError, "the Error is rethrown")
+    }
+
+    @Test fun cancelledWorkerMarksFailed() = runTest(StandardTestDispatcher()) {
+        val caught = mutableListOf<Throwable>()
+        val scope = isolatedScope(caught)
+        val runner = FakeRunner().also { it.gate = CompletableDeferred() }
+        val q = JobQueue(store, runner, scope, { true }, { true })
+        q.enqueue(sampleJob("c", 1)); runCurrent()
+        assertEquals(JobState.RUNNING, store.all().single().state)
+        scope.cancel()
+        advanceUntilIdle()
+        val r = store.all().single()
+        assertEquals(JobState.FAILED, r.state)
+        assertTrue(r.error.orEmpty().startsWith("cancelled while processing"), r.error)
+        assertEquals(0, q.active.value)
+        assertTrue(caught.isEmpty(), "cancellation is not an error")
     }
 }

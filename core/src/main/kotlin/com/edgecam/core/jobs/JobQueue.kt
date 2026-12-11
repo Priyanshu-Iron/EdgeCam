@@ -106,6 +106,22 @@ class JobQueue(
         scope.launch { work() }
     }
 
+    private fun markInterrupted(jobId: String, cause: Throwable?) {
+        val error = when (cause) {
+            is CancellationException -> "cancelled while processing"
+            null -> "worker stopped while processing"
+            else -> "${cause::class.simpleName}: ${cause.message}"
+        }
+        synchronized(lock) {
+            val current = records[jobId] ?: return
+            if (current.state != JobState.RUNNING) return
+            val failed = current.copy(state = JobState.FAILED, error = error)
+            store.write(failed)
+            records[jobId] = failed
+            publish()
+        }
+    }
+
     private suspend fun work() {
         try {
             while (true) {
@@ -119,27 +135,39 @@ class JobQueue(
                     publish()
                     r
                 }
-                val result = try {
-                    runner.run(running)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    running.copy(state = JobState.FAILED, error = "${e::class.simpleName}: ${e.message}")
-                }
-                synchronized(lock) {
-                    val current = records[running.jobId] ?: running
-                    var done = result.copy(jobId = running.jobId)
-                    if (done.state != JobState.DONE && done.state != JobState.FAILED) {
-                        done = done.copy(state = JobState.FAILED, error = "runner returned state ${done.state}")
+                // Set once the runner's outcome is stored. If the runner throws an Error or the worker is cancelled,
+                // the finally below marks the record FAILED rather than leaving it RUNNING (the Error still propagates).
+                var settled = false
+                var thrown: Throwable? = null
+                try {
+                    val result = try {
+                        runner.run(running)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        running.copy(state = JobState.FAILED, error = "${e::class.simpleName}: ${e.message}")
                     }
-                    // update() may have set shutterReadyNs while the runner worked.
-                    if (done.timings.shutterReadyNs == null && current.timings.shutterReadyNs != null) {
-                        done = done.copy(timings = done.timings.copy(shutterReadyNs = current.timings.shutterReadyNs))
+                    synchronized(lock) {
+                        val current = records[running.jobId] ?: running
+                        var done = result.copy(jobId = running.jobId)
+                        if (done.state != JobState.DONE && done.state != JobState.FAILED) {
+                            done = done.copy(state = JobState.FAILED, error = "runner returned state ${done.state}")
+                        }
+                        // update() may have set shutterReadyNs while the runner worked.
+                        if (done.timings.shutterReadyNs == null && current.timings.shutterReadyNs != null) {
+                            done = done.copy(timings = done.timings.copy(shutterReadyNs = current.timings.shutterReadyNs))
+                        }
+                        store.write(done)
+                        records[done.jobId] = done
+                        prune()
+                        publish()
                     }
-                    store.write(done)
-                    records[done.jobId] = done
-                    prune()
-                    publish()
+                    settled = true
+                } catch (t: Throwable) {
+                    thrown = t
+                    throw t
+                } finally {
+                    if (!settled) markInterrupted(running.jobId, thrown)
                 }
             }
         } finally {

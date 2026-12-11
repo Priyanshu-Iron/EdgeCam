@@ -30,6 +30,8 @@ add_executable(pipeline_tests
   gain_map_test.cpp
   output_test.cpp
   sharpness_test.cpp
+  merge_weights_test.cpp
+  blur_pipeline_test.cpp
   bridge_test.cpp
   realdata_test.cpp
   synthetic.cpp

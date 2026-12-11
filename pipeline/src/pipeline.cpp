@@ -16,6 +16,14 @@
 // holds one). Stage C is bracketMerge after the merge: merged, long frame, the field, then per alignment pass l', the
 // long pyramid and the aligner's temporaries, then the fused image with both pyramids released (memory.h,
 // estimateStageCBytes).
+//
+// Blur rescue and the sharpestAll rule (M4 spec 6.4, 6.5). With blurRescue.enabled or referenceRule kSharpestAll, every
+// used base frame's sharpness is measured after hot pixels (stage R: the frames, the long frame when fused, and
+// measureSharpness's grey and band images, released per frame). Rejected frames are then compacted out of the burst in
+// place and their tracked bytes released (ruling N3; the vector keeps its capacity until the frames are freed after the
+// merge, so for that span the heap holds up to 2P per rejected frame more than is tracked). Weights go to the merge in
+// compacted order. Under kSharpestAll the reference is the sharpest kept frame and no candidate pyramids are built; under
+// kAuto the candidates are taken from the kept frames (ruling N4).
 
 #include <algorithm>
 #include <chrono>
@@ -41,6 +49,7 @@
 #include "pipeline_detail.h"
 #include "reference.h"
 #include "report.h"
+#include "sharpness.h"
 
 namespace edgecam {
 
@@ -119,6 +128,36 @@ std::vector<int> nearestToShutter(const BurstInput& burst, std::vector<int> cand
     return candidates;
 }
 
+// Reference candidates under ReferenceRule::kAuto (M2 6.3, M3 D8): the first min(3, |positions|) of positions, or with
+// a shutter time the 3 nearest it. Returns indices into positions, ascending.
+std::vector<int> autoCandidates(const BurstInput& burst, const std::vector<int>& positions) {
+    const size_t nCand = std::min<size_t>(3, positions.size());
+    std::vector<int> out;
+    if (burst.shutterTimestampNs != 0) {
+        // nearestToShutter works on burst positions; map back to indices into positions.
+        for (int pos : nearestToShutter(burst, positions, nCand))
+            out.push_back(int(std::find(positions.begin(), positions.end(), pos) - positions.begin()));
+    } else {
+        for (size_t k = 0; k < nCand; ++k) out.push_back(int(k));
+    }
+    return out;
+}
+
+// Ruling N3: keeps the frames at the ascending positions keep, moved to the front of burst.frames and burst.pixels in
+// place (no second buffer), and shrinks both to them.
+void compactFrames(BurstInput& burst, const std::vector<int>& keep) {
+    const size_t frameSize = size_t(burst.width) * size_t(burst.height);
+    for (size_t k = 0; k < keep.size(); ++k) {
+        const size_t from = size_t(keep[k]);
+        if (from == k) continue;   // keep is ascending, so from > k: the blocks never overlap
+        std::copy_n(burst.pixels.begin() + std::ptrdiff_t(frameSize * from), frameSize,
+                    burst.pixels.begin() + std::ptrdiff_t(frameSize * k));
+        burst.frames[k] = std::move(burst.frames[from]);
+    }
+    burst.pixels.resize(frameSize * keep.size());
+    burst.frames.resize(keep.size());
+}
+
 std::string formatG(double v) {
     char buf[32];
     std::snprintf(buf, sizeof buf, "%g", v);
@@ -130,7 +169,8 @@ struct Selection {
     std::vector<int> base;        // positions in burst.frames of the base frames used, ascending
     int longPos = -1;             // position of the long frame, -1 if none
     bool fuse = false;            // a long frame is present and params.bracket.enabled: it is kept and fused
-    std::vector<int> candidates;  // reference candidates: indices into base (so, after selection, into the kept frames)
+    std::vector<int> candidates;  // reference candidates: indices into base (so, after selection, into the kept frames);
+                                  // empty under ReferenceRule::kSharpestAll (ruling N4)
 };
 
 // The refusals of runPipeline before it consumes the burst; they only read it (checkPipelineInput runs them alone).
@@ -169,6 +209,9 @@ void reportBurstIdentity(const BurstInput& burst, ReportData& rep) {
 
 // Spec 6.1 step 2 (M2) and M3 6.3 step 1, in their order; nothing is allocated before these pass.
 Status Checks::run(Selection* sel) {
+    // M4: whether the sharpness stage applies (report "blurRescue" is then written in full).
+    rep.blurRescue.requested = params.blurRescue.enabled || params.referenceRule == ReferenceRule::kSharpestAll;
+    rep.blurRescue.enabled = params.blurRescue.enabled;
     const int available = int(burst.frames.size());
     if (available < 1) return invalid("no complete frames");
     if (params.maxFrames < 1) return invalid("maxFrames " + std::to_string(params.maxFrames) + " must be at least 1");
@@ -239,19 +282,14 @@ Status Checks::run(Selection* sel) {
                            ", frame " + std::to_string(l.manifestIndex) + ")");
     }
 
-    // Reference candidates: the first 3 base frames used, or the 3 nearest the shutter.
-    std::vector<int> idx(static_cast<size_t>(used));
-    for (int k = 0; k < used; ++k) idx[size_t(k)] = k;
-    const size_t nCand = std::min<size_t>(3, size_t(used));
-    if (byShutter) {
-        // nearestToShutter works on burst positions; map back to indices into sel->base.
-        const std::vector<int> nearest = nearestToShutter(burst, sel->base, nCand);
-        for (int pos : nearest)
-            sel->candidates.push_back(int(std::find(sel->base.begin(), sel->base.end(), pos) - sel->base.begin()));
-        rep.referenceRule = "nearestShutter3";
+    // Reference candidates: the first 3 base frames used, or the 3 nearest the shutter; none under sharpestAll (M4: the
+    // sharpest kept frame, chosen after the sharpness stage). With blur rescue, runPipeline takes the auto candidates
+    // again from the kept frames (ruling N4); these decide only the HAL profile check below, which N5 then widens.
+    if (params.referenceRule == ReferenceRule::kSharpestAll) {
+        rep.referenceRule = "sharpestAll";
     } else {
-        sel->candidates.assign(idx.begin(), idx.begin() + std::ptrdiff_t(nCand));
-        rep.referenceRule = "first3";
+        sel->candidates = autoCandidates(burst, sel->base);
+        rep.referenceRule = byShutter ? "nearestShutter3" : "first3";
     }
 
     if (cal != nullptr) {
@@ -326,7 +364,7 @@ Status Run::execute() {
         if (burst.frames[n].manifestIndex < 0) burst.frames[n].manifestIndex = int(n);
     Selection sel;
     if (Status s = Checks{burst, burst.pixels.size(), cal, params, rep}.run(&sel); !s.ok()) return s;
-    const int used = int(sel.base.size());
+    int used = int(sel.base.size());
 
     const int w = burst.width, h = burst.height, gw = w / 2, gh = h / 2;
     const size_t frameSize = size_t(w) * size_t(h);
@@ -361,27 +399,106 @@ Status Run::execute() {
     }
     rep.timingsMs.hotPixels = msSince(t);
 
+    // Sharpness, blur rescue and the sharpestAll choice (M4 spec 6.4; stage R). Each frame's noise floor is the noise
+    // model at its own ISO and exposure (its own HAL profile when uncalibrated, ruling N5).
+    const bool sharpestAll = params.referenceRule == ReferenceRule::kSharpestAll;
+    std::vector<float> weights(static_cast<size_t>(used), 1.0f);   // per used frame, compacted order (ruling N3)
+    std::vector<int> candidates = sel.candidates;                  // indices into the frames merged
+    int sharpestPos = -1;                                          // kSharpestAll: the reference's position
+    if (rep.blurRescue.requested) {
+        t = Clock::now();
+        std::vector<FrameSharpness> measured(static_cast<size_t>(used));
+        for (int n = 0; n < used; ++n) {
+            PlaneNoise frameNoise;
+            if (Status s = noiseFor(cal, burst.frames[size_t(n)], &frameNoise); !s.ok()) return s;
+            if (Status s = measureSharpness(burst, n, frameNoise, frameNoise.correlationFactor, budget, &measured[size_t(n)]);
+                !s.ok())
+                return s;
+        }
+        // The decision, also with the rescue off: its skip test says whether the noise-corrected energy carries detail,
+        // which is what sharpestAll ranks by (spec 6.4 step 4; the raw energy only when the detail is below noise).
+        const BlurDecision probe = decideBlurRescue(std::move(measured), params.blurRescue);
+        BlurDecision decision = probe;
+        if (!params.blurRescue.enabled) {
+            for (FrameSharpness& f : decision.frames) {
+                f.weight = 1;
+                f.rejected = false;
+            }
+            decision.applied = false;
+            decision.skippedReason = "disabled";
+        }
+        if (sharpestAll) {
+            BlurDecision ranking = decision;   // eligibility from rejected; corrected unless the detail is below noise
+            ranking.applied = probe.applied;
+            const int pos = sharpestReference(ranking);   // a position in decision.frames, i.e. in burst.frames
+            if (pos < 0 || pos >= used) return {StatusCode::kInternal, "no reference frame among the kept frames"};
+            sharpestPos = pos;
+            rep.referenceIndex = manifestIndexOf(burst, pos);   // position -> manifest index (ruling N21)
+        }
+
+        BlurRescueReport& br = rep.blurRescue;
+        br.decided = true;
+        br.applied = decision.applied;
+        br.skippedReason = decision.skippedReason;
+        std::vector<int> kept;
+        for (int n = 0; n < used; ++n) {
+            const FrameSharpness& f = decision.frames[size_t(n)];
+            br.frames.push_back({f.index, f.energy, f.noise, f.corrected, f.relative, f.weight, f.rejected});
+            if (f.rejected) {
+                ++br.rejectedCount;
+            } else {
+                kept.push_back(n);
+            }
+        }
+        if (kept.empty()) return {StatusCode::kInternal, "blur rescue kept no frame"};
+
+        // Ruling N3: rejected frames leave the burst now; weights and the reference follow the compaction.
+        std::vector<float> keptWeights;
+        for (int n : kept) keptWeights.push_back(float(decision.frames[size_t(n)].weight));
+        if (int(kept.size()) < used) {
+            compactFrames(burst, kept);
+            frames.release(frameSize * sizeof(uint16_t) * size_t(used - int(kept.size())));
+            if (sharpestPos >= 0) sharpestPos = int(std::find(kept.begin(), kept.end(), sharpestPos) - kept.begin());
+            used = int(kept.size());
+            std::vector<int> positions(static_cast<size_t>(used));
+            for (int k = 0; k < used; ++k) positions[size_t(k)] = k;
+            if (!sharpestAll) candidates = autoCandidates(burst, positions);   // ruling N4: kept frames only
+        }
+        weights = std::move(keptWeights);
+        rep.timingsMs.sharpness = msSince(t);
+    }
+
     // Reference (6.3; M3 D8): grey (pyramid level 0) of the candidates, the first 3 base frames or the 3 nearest the
     // shutter. Their pyramids are kept for alignment; the reference's is kept for bracket fusion too (built here for a
-    // single base frame).
+    // single base frame). Under sharpestAll (M4) the reference is already chosen and only its pyramid is built.
     t = Clock::now();
-    const std::vector<int> candidates = used > 1 ? sel.candidates : std::vector<int>{};
     std::vector<Pyramid> cached(static_cast<size_t>(used));
     std::vector<bool> isCandidate(static_cast<size_t>(used), false);
-    std::vector<double> sharp;
-    for (int n : candidates) {
-        if (Status s = buildPyramid(burst.pixels.data() + frameSize * size_t(n), w, h, budget, &cached[size_t(n)]); !s.ok())
-            return s;
-        isCandidate[size_t(n)] = true;
-        sharp.push_back(sharpness(cached[size_t(n)].levels[0]));
+    int ref = 0;
+    if (sharpestAll) {
+        ref = sharpestPos;
+        if (ref < 0 || ref >= used) return {StatusCode::kInternal, "no reference frame"};
+        if (used > 1 || sel.fuse)
+            if (Status s = buildPyramid(burst.pixels.data() + frameSize * size_t(ref), w, h, budget, &cached[size_t(ref)]);
+                !s.ok())
+                return s;
+    } else {
+        if (used == 1) candidates.clear();
+        std::vector<double> sharp;
+        for (int n : candidates) {
+            if (Status s = buildPyramid(burst.pixels.data() + frameSize * size_t(n), w, h, budget, &cached[size_t(n)]); !s.ok())
+                return s;
+            isCandidate[size_t(n)] = true;
+            sharp.push_back(sharpness(cached[size_t(n)].levels[0]));
+        }
+        const int best = used > 1 ? chooseReference(sharp) : 0;
+        if (best < 0) return {StatusCode::kInternal, "no reference frame"};
+        ref = used > 1 ? candidates[size_t(best)] : 0;
+        if (sel.fuse && used == 1)
+            if (Status s = buildPyramid(burst.pixels.data(), w, h, budget, &cached[0]); !s.ok()) return s;
     }
-    const int best = used > 1 ? chooseReference(sharp) : 0;
-    if (best < 0) return {StatusCode::kInternal, "no reference frame"};
-    const int ref = used > 1 ? candidates[size_t(best)] : 0;
     rep.referenceIndex = manifestIndexOf(burst, ref);
     const FrameMetadata& refMeta = burst.frames[size_t(ref)];
-    if (sel.fuse && used == 1)
-        if (Status s = buildPyramid(burst.pixels.data(), w, h, budget, &cached[0]); !s.ok()) return s;
     rep.timingsMs.reference = msSince(t);
 
     PlaneNoise noise;
@@ -457,9 +574,10 @@ Status Run::execute() {
         Tracked mergeCopy(budget);
         const size_t copyBytes = tiles * 4 * size_t(used) + 16 * size_t(used) + 64;   // offsets, blacks, noise
         if (!mergeCopy.add(copyBytes)) return overBudget("merge offsets", copyBytes, budget);
-        if (Status s = mergeFrames(burst, fields, ref, noise, params.merge, &merged); !s.ok()) return s;
+        if (Status s = mergeFrames(burst, fields, ref, noise, params.merge, weights, &merged); !s.ok()) return s;
     }
     rep.framesMerged = used;
+    rep.blurRescue.framesMerged = used;
     const FrameMetadata refKept = refMeta;   // burst.frames is released below
     std::vector<AlignmentField>().swap(fields);
     records.releaseAll();

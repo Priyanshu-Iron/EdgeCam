@@ -13,12 +13,12 @@ namespace edgecam {
  *  maxFrames counts base frames only). No other frame's DNG is opened; the first DNG's header is checked before the
  *  frame buffer is allocated. out->framesAvailable is the number of usable base frames in the burst, which may be more
  *  than the base frames loaded. Each frame's fNumber is its DNG's FNumber (33437), else burst.json "lensAperture" (M4),
- *  else empty. Errors are kInvalidInput and name the offending file. out is only written on success. */
+ *  else empty; an unusable FNumber (0/0, 0/1, not one finite positive number) counts as absent. Errors are kInvalidInput and name the offending file. out is only written on success. */
 Status loadBurstFolder(const std::string& folder, int maxFrames, BurstInput* out);
 
 /** Parses a burst.json document (M0 schema 1 plus the optional per-frame "bracketRole": "base" | "long") into out,
  *  without pixels: cameraId, model, buildFingerprint, size, CFA, every frame's metadata (manifestIndex = its position in
- *  "frames", role, fNumber from the optional "lensAperture", a positive number or null), framesAvailable (the base
+ *  "frames", role, fNumber from the optional "lensAperture", a number; null or <= 0 is absent, a non-number refused), framesAvailable (the base
  *  frames) and color as given. Every frame must be complete ("memory frames
  *  must be complete (frame i)"), not dropped, and in strictly ascending timestamp order ("frames not in timestamp
  *  order"). File names are not read. Errors are kInvalidInput; out is only written on success. */

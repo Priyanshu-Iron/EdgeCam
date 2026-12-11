@@ -92,6 +92,28 @@ json build(const ReportData& r) {
                         {"converged", ifUsed(b.converged)}};
     }
 
+    const BlurRescueReport& br = r.blurRescue;
+    if (!br.requested) {
+        j["blurRescue"] = {{"enabled", false}};
+    } else {
+        json frames = json::array();
+        for (const BlurFrameReport& f : br.frames)
+            frames.push_back({{"index", f.index},
+                              {"energy", f.energy},
+                              {"noise", f.noise},
+                              {"corrected", f.corrected},
+                              {"relative", f.relative},
+                              {"weight", f.weight},
+                              {"rejected", f.rejected}});
+        const std::string reason = br.decided ? br.skippedReason : std::string("not reached");
+        j["blurRescue"] = {{"enabled", br.enabled},
+                           {"applied", br.decided && br.applied},
+                           {"skippedReason", br.decided && br.applied ? json(nullptr) : json(reason)},
+                           {"frames", std::move(frames)},
+                           {"rejectedCount", br.rejectedCount},
+                           {"framesMerged", br.framesMerged}};
+    }
+
     const GainMapReport& g = r.gainMap;
     auto orNull = [](const auto& v) { return v ? json(*v) : json(nullptr); };
     j["gainMap"] = {{"enabled", g.enabled},
@@ -105,6 +127,7 @@ json build(const ReportData& r) {
                       {"merge", t.merge},               {"finishLinear", t.finishLinear}, {"toneMap", t.toneMap},
                       {"finishOutput", t.finishOutput}, {"bracketAlign", t.bracketAlign},
                       {"bracketFuse", t.bracketFuse},   {"gainMap", t.gainMap},
+                      {"sharpness", t.sharpness},       {"nightAdjust", t.nightAdjust},
                       {"total", t.total}};
     j["trackedPeakBytes"] = r.trackedPeakBytes;
     j["estimatedPeakBytes"] = r.estimatedPeakBytes;

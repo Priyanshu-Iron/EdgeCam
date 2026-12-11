@@ -130,7 +130,12 @@ struct PipelineOutput {
  *  check uses estimatePeakBytes(W, H, base frames used, 1 if a long frame is fused else 0, params); with a long frame the
  *  refusal also says whether the run would fit with bracketing off. The reference is the sharpest of the reference
  *  candidates: the first min(3, used) base frames (report referenceRule "first3"), or with a shutter time the 3 used
- *  base frames nearest it ("nearestShutter3"). The used frames are corrected in place and released after the merge. calibration may be null
+ *  base frames nearest it ("nearestShutter3"). M4 (spec 6.4, 6.5): with params.blurRescue.enabled or referenceRule
+ *  kSharpestAll, every used base frame's noise-corrected sharpness is measured after hot pixels (report "blurRescue",
+ *  timingsMs.sharpness); with the rescue on, rejected frames are dropped before alignment (framesMerged counts the
+ *  rest) and the kept ones merged with their weights; kSharpestAll takes the sharpest kept frame as the reference
+ *  (report referenceRule "sharpestAll"; raw band energy only when the scene detail is below noise), and under kAuto
+ *  the candidates are taken from the kept frames. The used frames are corrected in place and released after the merge. calibration may be null
  *  (uncalibrated, D12); every reference candidate then needs a halNoiseProfile (with params.blurRescue.enabled or
  *  referenceRule kSharpestAll, M4 ruling N5: every used base frame), since the check runs before the
  *  reference is chosen, and so does a long frame that is fused (its noise comes from its own profile).

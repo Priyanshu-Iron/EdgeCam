@@ -117,11 +117,11 @@ FrameMetadata parseFrame(const json& f, const std::string& where) {
     if (f.contains("colorTransform") && !f["colorTransform"].is_null())
         m.colorTransform = asArray<9, float>(f["colorTransform"], where + ".colorTransform");
     m.role = parseRole(f, where);
-    // M4: "lensAperture" (f-number), optional; null is absent.
+    // M4: "lensAperture" (f-number), optional; null is absent, and so is a value <= 0 (Task 4 review ruling: spec 6.7
+    // handles a missing f-number). A value that is not a number is still refused.
     if (const auto it = f.find("lensAperture"); it != f.end() && !it->is_null()) {
         const double a = asNumber(*it, where + ".lensAperture");
-        if (!std::isfinite(a) || !(a > 0)) fail(where + ".lensAperture must be a positive number");
-        m.fNumber = a;
+        if (std::isfinite(a) && a > 0) m.fNumber = a;
     }
     return m;
 }

@@ -9,11 +9,12 @@
 //   s              = max(0, sum w w patch_ref / 64)      (windowed mean of the reference patch)
 //   sigma^2        = noise[p] s + noise[4 + p]           (a_p s + b_p + dark_p)
 //   N(k)           = 36 sigma^2 shape[j(k)],             j(k) the radial bin of M1 spec 6.5
-//   D_n = T_ref - T_n, A_n = |D_n|^2 / (|D_n|^2 + c N(k)) (0 when both are 0), M = (1 / F) sum_n (T_n + A_n D_n)
-//   tile means likewise: d_n = m_ref - m_n, a_n = d_n^2 / (d_n^2 + c sigma^2 shape[0] / 256), m = (1 / F) sum_n (m_n + a_n d_n)
+//   D_n = T_ref - T_n, A_n = |D_n|^2 / (|D_n|^2 + c_n N(k)) (0 when both are 0), M = (1 / F) sum_n (T_n + A_n D_n)
+//   tile means likewise: d_n = m_ref - m_n, a_n = d_n^2 / (d_n^2 + c_n sigma^2 shape[0] / 256), m = (1 / F) sum_n (m_n + a_n d_n)
 //   M'             = M (1 - q / (|M|^2 + q)),  q = k_s (|k| / 8) N(k) / F   (M' = M when q = 0)
 //   out(u, v)      = Re IDFT(M') / 256 + w(u) w(v) m
-// with c = temporalStrength, k_s = spatialStrength, F = frameCount, |k| the signed frequency's length. The windows sum
+// with c_n = frameStrength(n) (M4 spec 6.5: the driver fills temporalStrength x w_n; the reference's entry is unused, as
+// D_ref = 0 gives A_ref = 0; both shrinkages use it, ruling N2), k_s = spatialStrength, F = frameCount, |k| the signed frequency's length. The windows sum
 // to 1 at stride 8, so merged plane pixel (px, py) is the sum of the four tiles holding it (overlap-add).
 //
 // Schedule: output rows in strips of 16 (one tile row of planes), strips in chunks processed in parallel. Each tile's
@@ -41,7 +42,7 @@ public:
     Input<Buffer<float, 1>> shape{"shape"};           // 8
     Input<int> refIndex{"refIndex"};
     Input<int> frameCount{"frameCount", 1};
-    Input<float> temporalStrength{"temporalStrength", 8.f};
+    Input<Buffer<float, 1>> frameStrength{"frameStrength"};   // n: temporalStrength x w_n (M4)
     Input<float> spatialStrength{"spatialStrength", 1.f};
     Output<Buffer<float, 2>> merged{"merged"};        // W x H, DN above black
 
@@ -75,8 +76,8 @@ public:
         noiseK(kx, ky, p, tx, ty) = 36.f * variance(p, tx, ty) * shape(bin);
 
         // ---- Temporal ----
-        const Expr c = temporalStrength;
         rn = Halide::RDom(0, frameCount, "rn");
+        const Expr c = frameStrength(rn);
         const Expr tre = fwd.spec(kx, ky, p, refIndex, tx, ty)[0], tim = fwd.spec(kx, ky, p, refIndex, tx, ty)[1];
         const Expr nre = fwd.spec(kx, ky, p, rn, tx, ty)[0], nim = fwd.spec(kx, ky, p, rn, tx, ty)[1];
         const Expr dre = tre - nre, dim = tim - nim, d2 = dre * dre + dim * dim;

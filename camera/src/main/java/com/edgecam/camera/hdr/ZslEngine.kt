@@ -1,0 +1,277 @@
+package com.edgecam.camera.hdr
+
+import com.edgecam.camera.CameraFailure
+import com.edgecam.core.FramePairing
+import com.edgecam.core.hdr.DetachedFrame
+import com.edgecam.core.hdr.RingEntry
+import com.edgecam.core.hdr.Selection
+import com.edgecam.core.hdr.ZslRing
+import java.nio.ByteBuffer
+import kotlin.math.abs
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * The Camera2-free core of the ZSL camera (spec 6.2): pairs RAW images with capture results by sensor timestamp,
+ * commits them to [ring], and collects a shot's frames.
+ *
+ * Buffer rule: every buffer from [ZslRing.bufferForNext] is committed or abandoned exactly once, on every path
+ * (copy or describe failure, a capture failure, too many unpaired images, [close]). Long frames are committed and
+ * detached in one critical section, so they never stay in the ring; a long frame no shot is waiting for is released.
+ *
+ * [onImage], [onResult] and [onFailed] are called on the camera thread; [collect] from a coroutine.
+ * [describe] runs on the camera thread outside the engine's lock, before the commit (metering goes there).
+ */
+class ZslEngine<R, P>(
+    private val ring: ZslRing<P>,
+    private val describe: (timestampNs: Long, result: R, buffer: ByteBuffer) -> Described<P>,
+    private val clockNs: () -> Long,
+    private val maxPendingImages: Int = 4,
+    private val maxPendingResults: Int = 8,
+    private val onChange: () -> Unit = {},
+) {
+    /** What a paired frame becomes: its ring entry, payload, and the long request it answers (null for ring frames). */
+    class Described<P>(val entry: RingEntry, val payload: P, val longId: Long?)
+
+    /** A shot's frames, owned by the caller: release each exactly once. [base] is ascending by timestamp. */
+    class Collected<P>(
+        val base: List<DetachedFrame<P>>,
+        val long: DetachedFrame<P>?,
+        val longArrivedNs: Long?,
+        val warnings: List<String>,
+    ) {
+        fun release() {
+            base.forEach { it.release() }
+            long?.release()
+        }
+    }
+
+    private class ShotState<P>(
+        val shutterNs: Long,
+        val exposureNs: Long,
+        val iso: Int,
+        val minFrames: Int,
+        val longId: Long?,
+        var acceptingBase: Boolean,
+    ) {
+        val base = ArrayList<DetachedFrame<P>>()
+        var acceptingLong = longId != null
+        var long: DetachedFrame<P>? = null
+        var longArrivedNs: Long? = null
+
+        fun matches(e: RingEntry) = e.complete && e.timestampNs > shutterNs &&
+            abs(e.iso - iso) <= TOLERANCE * iso && abs(e.exposureNs - exposureNs) <= TOLERANCE * exposureNs
+    }
+
+    private val lock = Any()
+    private val pendingImages = ArrayList<Pair<Long, ByteBuffer>>()
+    private val pendingResults = ArrayList<Pair<Long, R>>()
+    private val recentBase = ArrayDeque<Long>()
+    private var shot: ShotState<P>? = null
+    private var closed = false
+    private val version = MutableStateFlow(0L)
+
+    /** Copies one image into a ring buffer ([copy] fills it). False if the image was dropped (no buffer, or closed). */
+    fun onImage(timestampNs: Long, copy: (ByteBuffer) -> Unit): Boolean {
+        val buffer = synchronized(lock) { if (closed) null else ring.bufferForNext() } ?: return false
+        try {
+            copy(buffer)
+        } catch (t: Throwable) {
+            ring.abandon(buffer)
+            throw t
+        }
+        val paired = synchronized(lock) {
+            if (closed) {
+                ring.abandon(buffer)
+                return false
+            }
+            pendingImages += timestampNs to buffer
+            val pairs = takePairs()
+            while (pendingImages.size > maxPendingImages) ring.abandon(pendingImages.removeAt(0).second)
+            pairs
+        }
+        paired.forEach { finish(it) }
+        return true
+    }
+
+    fun onResult(timestampNs: Long, result: R) {
+        val paired = synchronized(lock) {
+            if (closed) return
+            pendingResults += timestampNs to result
+            val pairs = takePairs()
+            while (pendingResults.size > maxPendingResults) pendingResults.removeAt(0)
+            pairs
+        }
+        paired.forEach { finish(it) }
+    }
+
+    /** The capture at [timestampNs] failed: its image, if one is waiting, is abandoned. */
+    fun onFailed(timestampNs: Long) {
+        synchronized(lock) {
+            val i = pendingImages.indexOfFirst { it.first == timestampNs }
+            if (i >= 0) ring.abandon(pendingImages.removeAt(i).second)
+            pendingResults.removeAll { it.first == timestampNs }
+        }
+    }
+
+    private class Pair3<R>(val ts: Long, val buffer: ByteBuffer, val result: R)
+
+    /** Under the lock: removes and returns the complete image/result pairs (FramePairing), ascending. */
+    private fun takePairs(): List<Pair3<R>> {
+        val complete = FramePairing.pair(pendingImages, pendingResults).filter { it.complete }
+        if (complete.isEmpty()) return emptyList()
+        val stamps = complete.map { it.timestampNs }.toSet()
+        pendingImages.removeAll { it.first in stamps }
+        pendingResults.removeAll { it.first in stamps }
+        return complete.map { Pair3(it.timestampNs, it.frame!!, it.result!!) }
+    }
+
+    private fun finish(p: Pair3<R>) {
+        val d = try {
+            describe(p.ts, p.result, p.buffer)
+        } catch (t: Throwable) {
+            ring.abandon(p.buffer)
+            throw t
+        }
+        var unwanted: DetachedFrame<P>? = null
+        synchronized(lock) {
+            if (closed || ring.entries().any { it.timestampNs == p.ts }) {
+                ring.abandon(p.buffer)
+                return
+            }
+            ring.commit(p.buffer, d.entry, d.payload)
+            val inRing = ring.entries().any { it.timestampNs == p.ts }
+            val s = shot
+            if (d.longId != null) {
+                if (inRing) {
+                    val f = ring.detach(listOf(p.ts)).single()
+                    if (s != null && s.acceptingLong && s.long == null && s.longId == d.longId) {
+                        s.long = f
+                        s.longArrivedNs = clockNs()
+                    } else {
+                        unwanted = f
+                    }
+                }
+            } else {
+                recentBase.addLast(p.ts)
+                while (recentBase.size > RATE_FRAMES + 1) recentBase.removeFirst()
+                if (inRing && s != null && s.acceptingBase && s.base.size < s.minFrames && s.matches(d.entry)) {
+                    s.base += ring.detach(listOf(p.ts)).single()
+                }
+            }
+        }
+        unwanted?.release()
+        changed()
+    }
+
+    /**
+     * Spec 6.2 steps 2 to 4. Ready: the frames come back detached. Wait: the `have` frames are detached at once, then
+     * post-shutter matching frames are taken as they commit until there are [minFrames] or [baseWaitMs] passes.
+     * With [longId], the long frame tagged with it is awaited until [longWaitMs] after the call; if it does not come
+     * the shot carries the warning "long frame did not arrive". Empty selection: CameraFailure("no frames").
+     */
+    suspend fun collect(
+        shutterNs: Long,
+        frames: Int,
+        longId: Long?,
+        minFrames: Int = 3,
+        baseWaitMs: Long = 1_000,
+        longWaitMs: Long = 1_500,
+    ): Collected<P> {
+        val startNs = clockNs()
+        val state = synchronized(lock) {
+            if (closed) throw CameraFailure(null, "camera closed")
+            check(shot == null) { "a shot is already in progress" }
+            val res = ring.selectAndDetach(shutterNs, frames, minFrames)
+            val s = when (val sel = res.selection) {
+                Selection.Empty -> throw CameraFailure(null, "no frames")
+                is Selection.Ready -> {
+                    val first = res.frames.last().entry
+                    ShotState<P>(shutterNs, first.exposureNs, first.iso, minFrames, longId, acceptingBase = false)
+                }
+                is Selection.Wait -> ShotState(shutterNs, sel.exposureNs, sel.iso, minFrames, longId, acceptingBase = true)
+            }
+            s.base += res.frames
+            shot = s
+            s
+        }
+        changed()
+        try {
+            withTimeoutOrNull(baseWaitMs) {
+                version.first { synchronized(lock) { closed || state.base.size >= minFrames } }
+            }
+            synchronized(lock) {
+                state.acceptingBase = false
+                if (closed) throw CameraFailure(null, "camera closed")
+            }
+            if (longId != null) {
+                val leftMs = longWaitMs - (clockNs() - startNs) / 1_000_000
+                if (leftMs > 0) withTimeoutOrNull(leftMs) {
+                    version.first { synchronized(lock) { closed || state.long != null } }
+                }
+            }
+            synchronized(lock) {
+                state.acceptingLong = false
+                shot = null
+                if (closed) throw CameraFailure(null, "camera closed")
+            }
+            if (state.base.isEmpty()) throw CameraFailure(null, "no frames")
+            val warnings = if (longId != null && state.long == null) listOf(LONG_MISSING) else emptyList()
+            return Collected(state.base.sortedBy { it.entry.timestampNs }, state.long, state.longArrivedNs, warnings)
+        } catch (t: Throwable) {
+            synchronized(lock) {
+                state.acceptingBase = false
+                state.acceptingLong = false
+                if (shot === state) shot = null
+            }
+            state.base.forEach { it.release() }
+            state.long?.release()
+            changed()
+            throw t
+        }
+    }
+
+    /** Frames per second from the median interval between the last 30 ring (non-long) frames; 0 with fewer than 2. */
+    fun ringFps(): Double {
+        val stamps = synchronized(lock) { recentBase.toList() }
+        if (stamps.size < 2) return 0.0
+        val intervals = stamps.zipWithNext { a, b -> b - a }.sorted()
+        val n = intervals.size
+        val median = if (n % 2 == 1) intervals[n / 2].toDouble() else (intervals[n / 2 - 1] + intervals[n / 2]) / 2.0
+        return if (median > 0) 1e9 / median else 0.0
+    }
+
+    fun ringSize(): Int = ring.entries().size
+
+    fun canShoot(shotFrames: Int): Boolean = ring.canShoot(shotFrames)
+
+    /**
+     * Abandons waiting images, returns every ring buffer to the pool and fails a shot in progress (which releases its
+     * frames). Frames already handed out in a [Collected] stay with their owner. Later images are dropped.
+     */
+    fun close() {
+        val drained = synchronized(lock) {
+            if (closed) return
+            closed = true
+            pendingImages.forEach { ring.abandon(it.second) }
+            pendingImages.clear()
+            pendingResults.clear()
+            ring.detach(ring.entries().map { it.timestampNs })
+        }
+        drained.forEach { it.release() }
+        changed()
+    }
+
+    private fun changed() {
+        version.update { it + 1 }
+        onChange()
+    }
+
+    companion object {
+        const val LONG_MISSING = "long frame did not arrive"
+        private const val TOLERANCE = 0.01
+        private const val RATE_FRAMES = 30
+    }
+}

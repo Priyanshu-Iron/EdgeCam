@@ -1,0 +1,72 @@
+package com.edgecam.camera.hdr
+
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.TotalCaptureResult
+import android.view.Surface
+import com.edgecam.core.BurstManifest
+import com.edgecam.core.FrameEntry
+import com.edgecam.core.color.DngColorInfo
+import com.edgecam.core.hdr.DetachedFrame
+import com.edgecam.core.hdr.HdrPlan
+import com.edgecam.core.hdr.HdrSettings
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.flow.StateFlow
+
+sealed interface HdrCameraState {
+    data object Closed : HdrCameraState
+
+    data class Previewing(val plan: HdrPlan, val canShoot: Boolean, val ringFps: Double) : HdrCameraState
+
+    data class Failed(val message: String) : HdrCameraState
+}
+
+/** What a ring frame carries besides its pixels: the manifest entry and the capture result (for DngCreator). */
+class RingPayload(val entry: FrameEntry, val result: TotalCaptureResult)
+
+/**
+ * One HDR shot (spec 6.2 step 4). [frames] are in timestamp order, base frames then the long frame, matching
+ * [manifest].frames. The frames' buffers are pooled: call [release] exactly when the pixels are no longer needed
+ * (after the pipeline's prepare, or after [HdrBurstWriter.write]); it releases every frame once and is idempotent.
+ * [longFrameNs] is when the long frame arrived (elapsedRealtimeNanos), null without one.
+ */
+class Shot(
+    val cameraId: String,
+    val shutterNs: Long,
+    val longFrameNs: Long?,
+    val framesReadyNs: Long,
+    val frames: List<DetachedFrame<RingPayload>>,
+    val manifest: BurstManifest,
+    val color: DngColorInfo,
+    val plan: HdrPlan,
+    val ringFps: Double,
+    val rotationDegrees: Int,
+    val warnings: List<String>,
+    val characteristics: CameraCharacteristics,
+    private val onReleased: () -> Unit = {},
+) {
+    private val released = AtomicBoolean(false)
+
+    fun release() {
+        if (!released.compareAndSet(false, true)) return
+        frames.forEach { it.release() }
+        onReleased()
+    }
+}
+
+interface HdrCamera {
+    val state: StateFlow<HdrCameraState>
+
+    /** ring.canShoot(baseFrames + 1), updated on every commit and release (D7). */
+    val shutterReady: StateFlow<Boolean>
+
+    /** Opens [cameraId] streaming to [preview] and the ZSL ring. On failure the state is Failed and the error is rethrown. */
+    suspend fun open(cameraId: String, preview: Surface, settings: HdrSettings)
+
+    /** Spec 6.2. Throws CameraFailure("no frames") when the selection ends empty. */
+    suspend fun shoot(deviceOrientation: Int): Shot
+
+    /** [xNorm], [yNorm] in 0..1 of the sensor's active array. */
+    suspend fun focusAt(xNorm: Float, yNorm: Float)
+
+    fun close()
+}

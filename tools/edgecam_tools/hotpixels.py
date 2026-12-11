@@ -28,8 +28,11 @@ def excess_map(ds: DarkSet):
     excess = np.zeros((h, w), dtype=np.float32)
     sigma = np.zeros(4, dtype=np.float64)
     for p in range(4):
-        plane = _plane_view(frames, p).astype(np.float32) - blacks[:, p][:, None, None]
-        med = np.median(plane, axis=0)
+        view = _plane_view(frames, p)
+        med = np.empty(view.shape[1:], dtype=np.float32)
+        for r0 in range(0, med.shape[0], 128):  # row bands: a full-size float32 copy of the stack is never made
+            band = view[:, r0:r0 + 128].astype(np.float32) - blacks[:, p][:, None, None]
+            med[r0:r0 + 128] = np.median(band, axis=0)
         centre = np.median(med)
         sigma[p] = max(1.4826 * np.median(np.abs(med - centre)), SIGMA_FLOOR)
         excess[p // 2::2, p % 2::2] = med - centre
@@ -48,18 +51,19 @@ def hot_count(ds: DarkSet, sigma: float = 8.0) -> int:
     return int(_candidates(ds, sigma)[1].sum())
 
 
-def detect_and_fit(sets, sigma: float = 8.0) -> np.ndarray:
-    if not sets:
-        return np.zeros(0, dtype=HOT_PIXEL_DTYPE)
-    excesses, mask = [], None
-    for ds in sets:
-        e, c = _candidates(ds, sigma)
-        excesses.append(e)
-        mask = c if mask is None else (mask | c)
-    ys, xs = np.nonzero(mask)  # row-major: sorted by (y, x)
-    t = np.array([ds.exposure_ns / 1e9 for ds in sets])
-    scale = np.array([100.0 / ds.iso for ds in sets])
-    y100 = np.stack([e[ys, xs] for e in excesses], axis=1) * scale[None, :]  # (k, sets)
+def candidate_mask(ds: DarkSet, sigma: float = 8.0) -> np.ndarray:
+    return _candidates(ds, sigma)[1]
+
+
+def excess_at(ds: DarkSet, ys: np.ndarray, xs: np.ndarray) -> np.ndarray:
+    return excess_map(ds)[0][ys, xs]
+
+
+def fit_records(ys: np.ndarray, xs: np.ndarray, excess_per_set: np.ndarray, isos, exposures_ns) -> np.ndarray:
+    """excess_per_set: (k, sets) raw excess at the candidates. Normalises by iso / 100 and fits offset + rate * t."""
+    t = np.array([e / 1e9 for e in exposures_ns])
+    scale = np.array([100.0 / i for i in isos])
+    y100 = np.asarray(excess_per_set) * scale[None, :]
     out = np.zeros(len(ys), dtype=HOT_PIXEL_DTYPE)
     out["x"], out["y"] = xs, ys
     if len(ys):
@@ -72,6 +76,19 @@ def detect_and_fit(sets, sigma: float = 8.0) -> np.ndarray:
         out["offsetDn100"] = np.maximum(offset, 0)
         out["rateDnPerS100"] = np.maximum(rate, 0)
     return out
+
+
+def detect_and_fit(sets, sigma: float = 8.0) -> np.ndarray:
+    if not sets:
+        return np.zeros(0, dtype=HOT_PIXEL_DTYPE)
+    excesses, mask = [], None
+    for ds in sets:
+        e, c = _candidates(ds, sigma)
+        excesses.append(e)
+        mask = c if mask is None else (mask | c)
+    ys, xs = np.nonzero(mask)  # row-major: sorted by (y, x)
+    ex = np.stack([e[ys, xs] for e in excesses], axis=1)
+    return fit_records(ys, xs, ex, [ds.iso for ds in sets], [ds.exposure_ns for ds in sets])
 
 
 def hal_hot_pixel_verdict(off_count: int, on_count: int, dark_signal_dn: float):

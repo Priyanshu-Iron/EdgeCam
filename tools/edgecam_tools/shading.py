@@ -71,3 +71,30 @@ def gain_map(grid: np.ndarray) -> np.ndarray:
     outlier = np.abs(grid - med) > DUST_FRACTION * np.abs(med)
     filtered = np.where(outlier, med, grid)
     return (_centre(filtered) / filtered).astype(np.float32)
+
+
+def gain_map_checked(grid: np.ndarray, max_bad_fraction: float = 0.01):
+    """gain_map with the store's guard (finite gains > 0). Returns (gains, note). Cells whose filtered level is <= 0 are
+    clamped to the plane's largest valid gain and counted in the note; if the centre is <= 0 or more than
+    max_bad_fraction of a plane's cells are bad, returns (None, reason)."""
+    grid = np.asarray(grid, dtype=np.float64)
+    med = np.stack([_median3(grid[..., p]) for p in range(4)], axis=-1)
+    outlier = np.abs(grid - med) > DUST_FRACTION * np.abs(med)
+    filtered = np.where(outlier, med, grid)
+    centre = _centre(filtered)
+    if not np.all(np.isfinite(centre)) or np.any(centre <= 0):
+        return None, "flat field centre level is not above black"
+    bad = ~(np.isfinite(filtered) & (filtered > 0))
+    cells = grid.shape[0] * grid.shape[1]
+    if np.any(bad.sum(axis=(0, 1)) > max_bad_fraction * cells):
+        return None, f"{int(bad.sum())} cells of the flat field are not above black"
+    with np.errstate(divide="ignore", invalid="ignore"):
+        gains = centre / np.where(bad, 1.0, filtered)
+    for p in range(4):
+        if bad[..., p].any():
+            gains[..., p][bad[..., p]] = gains[..., p][~bad[..., p]].max()
+    gains = gains.astype(np.float32)
+    if not (np.all(np.isfinite(gains)) and np.all(gains > 0)):
+        return None, "gain map is not finite and positive"
+    note = f"{int(bad.sum())} cell{'s' if bad.sum() != 1 else ''} not above black clamped to the plane's largest gain" if bad.any() else None
+    return gains, note

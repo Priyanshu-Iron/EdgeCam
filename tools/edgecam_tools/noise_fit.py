@@ -30,22 +30,36 @@ def _detrended(planes: np.ndarray, blacks: np.ndarray) -> np.ndarray:
 
 
 def block_stats(planes: np.ndarray, blacks: np.ndarray, white: float, block: int = 32) -> tuple[np.ndarray, np.ndarray]:
+    """Per kept block: mean signal above black and mean temporal variance (detrended). Works in bands of block rows so a
+    full-size stack never needs more than one band as float64."""
     planes = np.asarray(planes)
     n, h, w = planes.shape
     if n < 2:
         raise ValueError("block_stats needs at least 2 frames")
     hb, wb = h // block, w // block
     raw = planes[:, :hb * block, :wb * block]
-    clipped = (raw >= 0.95 * white).reshape(n, hb, block, wb, block).any(axis=(0, 2, 4))
-    x = _detrended(raw, blacks)
-    mean = x.mean(axis=0)
-    var = x.var(axis=0, ddof=1)
-    # (hb, wb, block, block) views for per-block reductions
-    mean_b = mean.reshape(hb, block, wb, block).transpose(0, 2, 1, 3)
-    var_b = var.reshape(hb, block, wb, block).transpose(0, 2, 1, 3)
-    hot = _robust_outliers(mean_b, (2, 3)).any(axis=(2, 3))
-    keep = ~(clipped | hot)
-    return mean_b.mean(axis=(2, 3))[keep], var_b.mean(axis=(2, 3))[keep]
+    blacks = np.asarray(blacks, dtype=np.float64).reshape(-1)
+    frame_means = raw.mean(axis=(1, 2), dtype=np.float64) - blacks
+    shift = (frame_means - frame_means.mean()).reshape(-1, 1, 1)
+    black3 = blacks.reshape(-1, 1, 1)
+    clip_level = 0.95 * white
+    means = np.empty((hb, wb))
+    variances = np.empty((hb, wb))
+    keep = np.empty((hb, wb), dtype=bool)
+    band = 4
+    for r0 in range(0, hb, band):
+        r1 = min(hb, r0 + band)
+        rows = r1 - r0
+        chunk = raw[:, r0 * block:r1 * block].astype(np.float64)
+        clipped = (chunk >= clip_level).reshape(n, rows, block, wb, block).any(axis=(0, 2, 4))
+        x = chunk - black3 - shift
+        mean_b = x.mean(axis=0).reshape(rows, block, wb, block).transpose(0, 2, 1, 3)
+        var_b = x.var(axis=0, ddof=1).reshape(rows, block, wb, block).transpose(0, 2, 1, 3)
+        hot = _robust_outliers(mean_b, (2, 3)).any(axis=(2, 3))
+        means[r0:r1] = mean_b.mean(axis=(2, 3))
+        variances[r0:r1] = var_b.mean(axis=(2, 3))
+        keep[r0:r1] = ~(clipped | hot)
+    return means[keep], variances[keep]
 
 
 def bin_points(s: np.ndarray, v: np.ndarray, value_range: float, bins: int = 24, min_blocks: int = 8) -> list[Bin]:
@@ -68,8 +82,19 @@ def bin_points(s: np.ndarray, v: np.ndarray, value_range: float, bins: int = 24,
     return out
 
 
+def usable_bins(points: list[Bin]) -> list[Bin]:
+    """The bins fit_linear actually fits: finite variance above 0."""
+    return [p for p in points if p.variance > 0 and np.isfinite(p.variance)]
+
+
+def signal_range(points: list[Bin]) -> tuple[float, float] | None:
+    """Signal span of the usable bins with signal >= 0 (the darkest bin can sit at or below 0). None if there are none."""
+    s = [p.signal for p in usable_bins(points) if p.signal >= 0]
+    return (float(min(s)), float(max(s))) if s else None
+
+
 def fit_linear(points: list[Bin]) -> tuple[float, float, float] | None:
-    pts = [p for p in points if p.variance > 0 and np.isfinite(p.variance)]
+    pts = usable_bins(points)
     if len(pts) < 3:
         return None
     s = np.array([p.signal for p in pts])
@@ -117,11 +142,11 @@ def temporal_noise(planes: np.ndarray) -> np.ndarray:
     return (p[:-1] - p[1:]) / np.sqrt(2.0)
 
 
-def _tiles(noise: np.ndarray, n: int = 16) -> np.ndarray:
+def _tiles(noise: np.ndarray, n: int = 16, crop: bool = True) -> np.ndarray:
     noise = np.asarray(noise, dtype=np.float64)
     noise = noise.reshape((-1,) + noise.shape[-2:])
     _, h, w = noise.shape
-    y0, y1, x0, x1 = h // 4, h - h // 4, w // 4, w - w // 4
+    y0, y1, x0, x1 = (h // 4, h - h // 4, w // 4, w - w // 4) if crop else (0, h, 0, w)
     ny, nx = (y1 - y0) // n, (x1 - x0) // n
     if ny < 1 or nx < 1:
         raise ValueError("plane too small for noise tiles")
@@ -130,15 +155,24 @@ def _tiles(noise: np.ndarray, n: int = 16) -> np.ndarray:
     return t - t.mean(axis=(1, 2), keepdims=True)
 
 
-def noise_shape(noise: np.ndarray) -> tuple[list[float], float]:
-    """noise: (m, h, w), or any leading dims (e.g. planes x m) flattened together."""
-    t = _tiles(noise)
+def central_region(plane_stack: np.ndarray) -> np.ndarray:
+    """The central 50% that _tiles uses, so a caller can crop before differencing and pass crop=False."""
+    h, w = plane_stack.shape[-2:]
+    return plane_stack[..., h // 4:h - h // 4, w // 4:w - w // 4]
+
+
+def noise_shape(noise: np.ndarray, crop: bool = True) -> tuple[list[float], float]:
+    """noise: (m, h, w), or any leading dims (e.g. planes x m) flattened together. crop=False when already central."""
+    t = _tiles(noise, crop=crop)
     n = t.shape[1]
     w = raised_cosine(n)
-    power = np.abs(np.fft.fft2(t * w[:, None] * w[None, :])) ** 2
+    window = w[:, None] * w[None, :]
+    power_sum = np.zeros((n, n))
+    for i in range(0, t.shape[0], 4096):  # chunked so the complex spectra of every tile never exist at once
+        power_sum += (np.abs(np.fft.fft2(t[i:i + 4096] * window)) ** 2).sum(axis=0)
     sigma2 = float((t ** 2).mean())
     bins = radial_bins(n)
-    mean_power = power.mean(axis=0)
+    mean_power = power_sum / t.shape[0]
     norm = (w ** 2).sum() ** 2 * sigma2
     shape = [float(mean_power[bins == j].mean() / norm) for j in range(8)]
     return shape, sigma2
@@ -157,9 +191,19 @@ def correlation_factor(noise: np.ndarray) -> float:
 
 
 def dark_stats(planes: np.ndarray, blacks: np.ndarray) -> tuple[float, float]:
-    x = _detrended(planes, blacks)
-    mean = x.mean(axis=0)
-    var = x.var(axis=0, ddof=1)
+    planes = np.asarray(planes)
+    n, h, w = planes.shape
+    blacks = np.asarray(blacks, dtype=np.float64).reshape(-1)
+    frame_means = planes.mean(axis=(1, 2), dtype=np.float64) - blacks
+    shift = (frame_means - frame_means.mean()).reshape(-1, 1, 1)
+    black3 = blacks.reshape(-1, 1, 1)
+    mean = np.empty((h, w))
+    var = np.empty((h, w))
+    band = 128
+    for r0 in range(0, h, band):
+        x = planes[:, r0:r0 + band].astype(np.float64) - black3 - shift
+        mean[r0:r0 + band] = x.mean(axis=0)
+        var[r0:r0 + band] = x.var(axis=0, ddof=1)
     ok = ~_robust_outliers(mean, (0, 1))
     if not ok.any():
         ok = np.ones_like(ok)

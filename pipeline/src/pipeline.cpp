@@ -452,7 +452,10 @@ Status Run::execute() {
         }
         if (kept.empty()) return {StatusCode::kInternal, "blur rescue kept no frame"};
 
-        // Ruling N3: rejected frames leave the burst now; weights and the reference follow the compaction.
+        // Ruling N3: rejected frames leave the burst now; weights and the reference follow the compaction. Their tracked
+        // bytes are released though burst.pixels keeps its capacity until it is freed after the merge; the budget still
+        // holds, since the estimate checked before any allocation counts all N used frames in stage A (real heap =
+        // tracked + 2 r P <= stage A(N - r) + 2 r P <= stage A(N)), and stages B and C run after the frames are freed.
         std::vector<float> keptWeights;
         for (int n : kept) keptWeights.push_back(float(decision.frames[size_t(n)].weight));
         if (int(kept.size()) < used) {

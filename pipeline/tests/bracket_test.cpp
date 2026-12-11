@@ -86,7 +86,8 @@ BracketRun runBracket(const Bracket& b, MemoryBudget& budget, const BracketParam
     const std::vector<AlignmentField> fields(b.base.frames.size(), zeroField(b.base.width / 2, b.base.height / 2));
     MergeParams mp;
     mp.spatialStrength = spatial;
-    if (Status s = mergeFrames(b.base, fields, 0, baseNoise, mp, std::vector<float>(b.base.frames.size(), 1.0f), &r.merged); !s.ok()) return {s, {}, {}, {}};
+    const std::vector<float> ones(b.base.frames.size(), 1.0f);   // weights 1: the M2 merge
+    if (Status s = mergeFrames(b.base, fields, 0, baseNoise, mp, ones, &r.merged); !s.ok()) return {s, {}, {}, {}};
     r.baseOnly.assign(r.merged.data(), r.merged.data() + size_t(b.base.width) * b.base.height);
     Pyramid refPyr;
     if (Status s = buildPyramid(b.base.pixels.data(), b.base.width, b.base.height, budget, &refPyr); !s.ok()) return {s, {}, {}, {}};

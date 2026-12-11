@@ -1,6 +1,9 @@
 package com.edgecam.camera.hdr
 
+import com.edgecam.camera.CameraFailure
 import com.edgecam.core.hdr.HdrPlan
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Frame number to sensor timestamp, for the callbacks that carry only a frame number (capture failures, results
@@ -52,5 +55,59 @@ internal class RepeatingUpdater<Region : Any>(
         val p = plan()
         submit(p, newRegion, false)
         submit(p, newRegion, true)
+    }
+}
+
+/**
+ * The waits of [ZslSession.open] (final review T11): every await is bounded by a timeout and is released with
+ * "camera closed" by [closeAll], so an open never hangs (while the caller holds its lock) on a camera thread that a
+ * close or a fatal error has quit. A wait started after [closeAll] fails at once.
+ */
+internal class OpenWaits {
+    private val lock = Any()
+    private var closed = false
+    private val pending = ArrayList<CompletableDeferred<*>>()
+
+    /** Awaits [d] up to [timeoutMs]; throws CameraFailure([timeoutMessage]) on timeout, "camera closed" after [closeAll]. */
+    suspend fun <T> await(d: CompletableDeferred<T>, timeoutMs: Long, timeoutMessage: String): T {
+        synchronized(lock) {
+            if (closed) throw CameraFailure(null, CLOSED)
+            pending += d
+        }
+        try {
+            return withTimeoutOrNull(timeoutMs) { d.await() } ?: throw CameraFailure(null, timeoutMessage)
+        } finally {
+            synchronized(lock) { pending.remove(d) }
+        }
+    }
+
+    /**
+     * Runs [block] on the camera thread through [post] and awaits it. [post] returning false (the looper is quitting)
+     * throws CameraFailure("camera closed") at once instead of waiting for a task that will never run.
+     */
+    suspend fun runPosted(post: (Runnable) -> Boolean, timeoutMs: Long, timeoutMessage: String, block: () -> Unit) {
+        val done = CompletableDeferred<Unit>()
+        val posted = post(Runnable {
+            try {
+                block()
+                done.complete(Unit)
+            } catch (t: Throwable) {
+                done.completeExceptionally(t)
+            }
+        })
+        if (!posted) throw CameraFailure(null, CLOSED)
+        await(done, timeoutMs, timeoutMessage)
+    }
+
+    fun closeAll() {
+        val waiting = synchronized(lock) {
+            closed = true
+            pending.toList().also { pending.clear() }
+        }
+        waiting.forEach { it.completeExceptionally(CameraFailure(null, CLOSED)) }
+    }
+
+    companion object {
+        const val CLOSED = "camera closed"
     }
 }

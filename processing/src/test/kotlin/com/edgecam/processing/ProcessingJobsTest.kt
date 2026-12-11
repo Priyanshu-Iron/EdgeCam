@@ -75,10 +75,14 @@ class ProcessingJobsTest {
         override fun saveDng(displayName: String, file: File) = "content://media/dng"
     }
 
-    private fun TestScope.jobs(gateway: PipelineGateway, scope: CoroutineScope = this) = ProcessingJobs(
+    private val inputsDir = File(tmp, "hdr-inputs")
+    private val warnings = mutableListOf<String>()
+
+    /** [sweep]: pass hdr-inputs/ for the start-up sweep (off by default: these tests make folders before the hub). */
+    private fun TestScope.jobs(gateway: PipelineGateway, scope: CoroutineScope = this, sweep: Boolean = false) = ProcessingJobs(
         storeDir = storeDir, inputs = inputs, scope = scope, startService = { serviceStarts++ },
         cleanup = InputCleanup(inputs, keptDir), now = { testScheduler.currentTime },
-        warn = {},
+        warn = { warnings += it }, inputsDir = inputsDir.takeIf { sweep },
     ) { checkpoint ->
         HdrJobRunner(
             gateway, writer, saver, inputs,
@@ -187,5 +191,49 @@ class ProcessingJobsTest {
         assertEquals(JobState.QUEUED, r.state, "a checkpoint never changes state or attempts")
         assertEquals(0, r.attempts)
         jobs.queue.awaitIdle()
+    }
+
+    @Test fun startupDisposesFinishedInputsAndSweepsOrphans_idempotently() = runTest(StandardTestDispatcher()) {
+        val done = folder("done")          // DONE, crash before disposal: deleted
+        val failedKept = folder("kept")    // FAILED with Keep input burst: moved to bursts/
+        val queued = folder("queued")      // still queued: untouched
+        val orphan = folder("orphan")      // no record (pruned, or cancelled while written): deleted
+        val store = JobStore(storeDir)
+        store.write(record("d", 1, "folder", done.path).copy(state = JobState.DONE, outputUri = "content://media/1"))
+        store.write(record("k", 2, "folder", failedKept.path, keep = true).copy(state = JobState.FAILED, error = "bad"))
+        store.write(record("q", 3, "folder", queued.path))
+        store.write(record("m", 4).copy(state = JobState.DONE, outputUri = "content://media/2")) // memory: nothing on disk
+
+        jobs(Gateway(), sweep = true)   // the worker has not run yet (StandardTestDispatcher)
+        assertFalse(done.exists())
+        assertFalse(failedKept.exists())
+        assertTrue(File(keptDir, "kept/burst.json").isFile, "kept, not deleted")
+        assertTrue(queued.isDirectory, "a queued job keeps its input")
+        assertFalse(orphan.exists())
+        assertEquals(listOf("queued"), inputsDir.list()!!.toList())
+        assertTrue(warnings.isEmpty(), warnings.toString())
+        val before = JobStore(storeDir).all().associateBy { it.jobId }
+
+        // A second start-up changes nothing (the queued job has still not run).
+        jobs(Gateway(), sweep = true)
+        assertEquals(listOf("queued"), inputsDir.list()!!.toList())
+        assertTrue(File(keptDir, "kept/burst.json").isFile)
+        assertEquals(before, JobStore(storeDir).all().associateBy { it.jobId })
+        assertTrue(warnings.isEmpty(), warnings.toString())
+
+        advanceUntilIdle()
+        assertFalse(queued.exists(), "the queued job ran and its input was disposed of as usual")
+    }
+
+    @Test fun startupDoesNotRepeatAWarning() = runTest(StandardTestDispatcher()) {
+        // A kept burst whose destination already exists cannot be moved: one warning on the record, not one per start.
+        val f = folder("dup")
+        File(keptDir, "dup").mkdirs()
+        JobStore(storeDir).write(record("x", 1, "folder", f.path, keep = true).copy(state = JobState.DONE, outputUri = "u"))
+        jobs(Gateway(), sweep = true)
+        jobs(Gateway(), sweep = true)
+        val r = JobStore(storeDir).all().single()
+        assertEquals(1, r.warnings.count { it.startsWith("input burst not moved") }, r.warnings.toString())
+        assertTrue(f.isDirectory, "a kept burst is never swept")
     }
 }

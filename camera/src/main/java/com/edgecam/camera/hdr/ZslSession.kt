@@ -32,7 +32,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The ZSL Camera2 session (spec 6.2, decision D6): the camera on its own handler thread, a preview surface and a
@@ -73,6 +72,8 @@ internal class ZslSession(
     private val executor = Executor { handler.post(it) }
 
     private val lock = Any()
+    /** open's waits: bounded, and released by [close] (T11). */
+    private val waits = OpenWaits()
     private var closed = false
     private var openPending = false
     private var device: CameraDevice? = null
@@ -120,16 +121,10 @@ internal class ZslSession(
         try {
             val camera = openDevice()
             configure(camera, previewSurface)
-            val started = CompletableDeferred<Unit>()
-            handler.post {
-                try {
-                    submit(currentPlan(), null, false)
-                    started.complete(Unit)
-                } catch (t: Throwable) {
-                    started.completeExceptionally(t)
-                }
+            // T11: a close or onFatal can quit the looper after configure; a failed post throws instead of waiting.
+            waits.runPosted({ handler.post(it) }, START_TIMEOUT_MS, "repeating request did not start within $START_TIMEOUT_MS ms") {
+                submit(currentPlan(), null, false)
             }
-            started.await()
         } catch (t: Throwable) {
             close()
             throw t
@@ -185,8 +180,7 @@ internal class ZslSession(
                 else -> e
             }
         }
-        return withTimeoutOrNull(OPEN_TIMEOUT_MS) { opened.await() }
-            ?: throw CameraFailure(null, "camera did not open within $OPEN_TIMEOUT_MS ms")
+        return waits.await(opened, OPEN_TIMEOUT_MS, "camera did not open within $OPEN_TIMEOUT_MS ms")
     }
 
     private suspend fun configure(camera: CameraDevice, previewSurface: Surface) {
@@ -234,8 +228,7 @@ internal class ZslSession(
             config.sessionParameters = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).build()
             camera.createCaptureSession(config)
         }
-        withTimeoutOrNull(CONFIGURE_TIMEOUT_MS) { configured.await() }
-            ?: throw CameraFailure(null, "session was not configured within $CONFIGURE_TIMEOUT_MS ms")
+        waits.await(configured, CONFIGURE_TIMEOUT_MS, "session was not configured within $CONFIGURE_TIMEOUT_MS ms")
     }
 
     /** Replaces the repeating request with one built from the current plan, on the camera thread. */
@@ -350,6 +343,7 @@ internal class ZslSession(
             device = null
             reader = null
         }
+        waits.closeAll()
         runOnCameraThread {
             runCatching { s?.close() }
             runCatching { d?.close() }
@@ -396,6 +390,7 @@ internal class ZslSession(
         private const val TAG = "EdgeCam"
         private const val OPEN_TIMEOUT_MS = 10_000L
         private const val CONFIGURE_TIMEOUT_MS = 10_000L
+        private const val START_TIMEOUT_MS = 5_000L
         private const val CLOSE_WAIT_MS = 5_000L
         private const val READER_MAX_IMAGES = 4
         private const val STARTED_KEPT = 64

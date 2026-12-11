@@ -403,8 +403,7 @@ internal class ZslSession(
         /** Spec 6.2: the largest 4:3 PRIVATE size up to 1920x1440 ([PreviewSize.choose]); the caller sets it on its surface. */
         fun previewSize(c: CameraCharacteristics): Size {
             val sizes = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.PRIVATE).orEmpty()
-            require(sizes.isNotEmpty()) { "camera has no PRIVATE output sizes" }
-            val (w, h) = PreviewSize.choose(sizes.map { it.width to it.height })
+            val (w, h) = ZslHdrCamera.previewSizeOf(sizes.map { it.width to it.height })
             return Size(w, h)
         }
 

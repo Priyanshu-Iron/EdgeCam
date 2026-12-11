@@ -1,5 +1,7 @@
 package com.edgecam.app
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Bundle
 import android.view.KeyEvent
@@ -29,6 +31,7 @@ class MainActivity : ComponentActivity() {
 
     /** The camera opens first; the gear shows the developer screen (Probe, Capture, Calibrate, Processing). */
     private var showDeveloper by mutableStateOf(false)
+    private var volumeShutterHeld = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,14 +82,23 @@ class MainActivity : ComponentActivity() {
         outState.putBoolean(KEY_DEVELOPER, showDeveloper)
     }
 
-    /** Spec 8: the volume keys also trigger the shutter on the camera screen. */
+    /**
+     * Spec 8: the volume keys also trigger the shutter, but only on the camera screen with the viewfinder open and the
+     * shutter Ready; otherwise they change the volume as usual.
+     */
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (!showDeveloper && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
-            if (event.repeatCount == 0) camera.onShutter()
+        val volumeKey = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+        if (volumeKey && event.repeatCount > 0 && volumeShutterHeld) return true // a held key shoots once
+        volumeShutterHeld = false
+        if (volumeKey && !showDeveloper && hasCameraPermission() && camera.canShoot()) {
+            volumeShutterHeld = camera.onShutter()
             return true
         }
         return super.onKeyDown(keyCode, event)
     }
+
+    private fun hasCameraPermission() =
+        checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
     private companion object {
         const val KEY_DEVELOPER = "developer"

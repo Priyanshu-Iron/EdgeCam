@@ -250,15 +250,18 @@ private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, moments: Int) {
         reticle?.let { pos -> Reticle(pos, reticleKey) { k -> if (reticleKey == k) reticle = null } }
         StatusChips(ui.chips, Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
         (ui.shutter as? ShutterState.Unavailable)?.let { s ->
-            Box(
+            Column(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(24.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(EdgeCamColors.ErrorFill)
+                    .clickable(role = Role.Button, onClickLabel = "Retry", onClick = vm::retry)
                     .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(s.message, style = EdgeCamType.TopBar, color = EdgeCamColors.ErrorText)
+                Text("Tap to retry", style = EdgeCamType.Chip, color = EdgeCamColors.TextSecondary)
             }
         }
     }

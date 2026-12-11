@@ -1,17 +1,14 @@
 package com.edgecam.app.camera
 
 import android.app.Application
-import android.graphics.ImageFormat
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
-import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureResult
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
-import android.util.Size
 import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
@@ -34,7 +31,6 @@ import com.edgecam.core.hdr.HdrSettings
 import com.edgecam.core.hdr.HdrSettingsStore
 import com.edgecam.core.hdr.HotPath
 import com.edgecam.core.hdr.Orientation
-import com.edgecam.core.hdr.PreviewSize
 import com.edgecam.core.hdr.ZoomLabel
 import com.edgecam.core.jobs.JobInput
 import com.edgecam.core.jobs.JobRecord
@@ -95,16 +91,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _shutterMoments = MutableStateFlow(0)
     val shutterMoments: StateFlow<Int> = _shutterMoments.asStateFlow()
 
-    // Session state; changed only under [control].
+    // Session state; written only under [control]. Volatile where it is also read outside it (capture, focus, jobs).
     private val control = Mutex()
-    private var lensIds: List<String> = emptyList()
-    private var pool: FramePool? = null
-    private var camera: ZslHdrCamera? = null
-    private var settings = HdrSettings()
-    private var opened = false
+    @Volatile private var lensIds: List<String> = emptyList()
+    @Volatile private var pool: FramePool? = null
+    @Volatile private var camera: ZslHdrCamera? = null
+    @Volatile private var settings = HdrSettings()
+    @Volatile private var opened = false
     private var holdsGate = false
-    private var calibrationDir: String? = null
+    @Volatile private var calibrationDir: String? = null
+    @Volatile private var cameraId: String? = null
     private var sessionJobs: List<Job> = emptyList()
+
+    /** Set when an open or a running session failed; no automatic reopen until the next resume or [retry] (M2). */
+    @Volatile private var failed = false
 
     // Inputs from the screen.
     @Volatile private var texture: SurfaceTexture? = null
@@ -117,7 +117,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val pendingReadyJob = AtomicReference<String?>(null)
     @Volatile private var readySinceNs = 0L
 
-    private var hub: ProcessingHub? = null
+    @Volatile private var hub: ProcessingHub? = null
+    @Volatile private var latestJobs: List<JobRecord> = emptyList()
 
     private val orientationListener = object : OrientationEventListener(context) {
         private var lastQuadrant = -1
@@ -137,6 +138,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     init {
         CameraGate.registerCancel(OWNER) { setActive(false) }
+        send(CameraEvent.Closed)
         power?.let {
             send(CameraEvent.Thermal(it.currentThermalStatus))
             it.addThermalStatusListener(context.mainExecutor, thermalListener)
@@ -160,9 +162,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val h = ProcessingHub.get(context)
             hub = h
             h.jobs.collect { jobs ->
+                latestJobs = jobs
                 val event = CameraUiLogic.jobsEvent(jobs)
                 _lastPhotoUri.value = event.lastDoneUri
                 send(event)
+                sendCalibrationOutcome()
             }
         }
     }
@@ -172,6 +176,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _ui.value = logic.state
         start
     }
+
+    /** D19: the newest finished job of the camera in use says whether its photo was processed uncalibrated. */
+    private fun sendCalibrationOutcome() {
+        send(CameraEvent.CalibrationOutcome(CameraUiLogic.calibrationOutcome(latestJobs, cameraId)))
+    }
+
+    /** True when a shutter press would start a capture now (the volume keys pass through otherwise). */
+    fun canShoot(): Boolean = _ui.value.shutter == ShutterState.Ready
 
     /** Lens toggle labels with [ZoomLabel] against the main camera ("1x", "0.7x"). */
     private fun lensLabels(ids: List<String>): List<String> {
@@ -199,7 +211,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** True while the camera screen is showing and the activity is started. */
     fun setActive(active: Boolean) {
+        if (active && !wanted) failed = false // a resume retries a failed camera
         wanted = active
+        reconcile()
+    }
+
+    /** Clears a failure and tries to open the camera again (the Unavailable message's tap action). */
+    fun retry() {
+        failed = false
         reconcile()
     }
 
@@ -255,7 +274,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (opened && (!want || openedTexture !== t)) closeLocked()
                 // A replaced or destroyed texture is never the open one any more, so it can go now.
                 runPendingReleases()
-                if (want && !opened) openLocked(t!!)
+                if (want && !opened && !failed) openLocked(t!!)
             }
         }
     }
@@ -282,7 +301,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             send(CameraEvent.SettingsChanged(settings))
             val c = manager.getCameraCharacteristics(id)
             _sensorOrientation.value = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
-            val raw = rawSize(c) ?: throw NoRawException()
+            val raw = ZslHdrCamera.rawSize(c) ?: throw NoRawException()
             val bytes = raw.width * raw.height * 2
             val capacity = 2 * settings.baseFrames + 1
             val p = pool
@@ -295,7 +314,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val load = withContext(Dispatchers.IO) { calibrationStore.load(id) }
             calibrationDir = if (load is CalibrationLoad.Loaded) File(filesDir, "calibration/store/$id").path else null
 
-            val preview = previewSize(c)
+            val preview = ZslHdrCamera.previewSize(c)
             t.setDefaultBufferSize(preview.width, preview.height)
             val s = Surface(t)
             surface = s
@@ -303,15 +322,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             cam.open(id, s, settings)
             opened = true
             openedTexture = t
-            CameraGate.setRunning(OWNER, true)
+            cameraId = id
             send(CameraEvent.Opened(calibrated = calibrationDir != null))
+            sendCalibrationOutcome()
             orientationListener.enable()
             sessionJobs = listOf(
                 viewModelScope.launch(Dispatchers.Default) {
                     cam.state.collect { st ->
                         when (st) {
                             is HdrCameraState.Previewing -> send(CameraEvent.PlanChanged(st.plan))
-                            is HdrCameraState.Failed -> send(CameraEvent.OpenFailed(st.message))
+                            is HdrCameraState.Failed -> {
+                                send(CameraEvent.OpenFailed(st.message))
+                                onSessionFailed(cam)
+                            }
                             HdrCameraState.Closed -> {}
                         }
                     }
@@ -331,13 +354,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "open failed", e)
-            val message = if (e is NoRawException) NO_RAW else (e.message ?: e.javaClass.simpleName)
+            val message = if (e is NoRawException) ZslHdrCamera.NO_RAW_STREAM else (e.message ?: e.javaClass.simpleName)
+            failed = true
             closeLocked()
             send(CameraEvent.OpenFailed(message))
         }
     }
 
+    /** M2: a running session failed; close it (releasing the gate) and wait for a resume or [retry]. */
+    private fun onSessionFailed(cam: ZslHdrCamera) {
+        viewModelScope.launch(Dispatchers.Default) {
+            control.withLock {
+                if (opened && camera === cam) {
+                    failed = true
+                    closeLocked()
+                }
+            }
+        }
+    }
+
     private suspend fun closeLocked() {
+        send(CameraEvent.Closed)
         sessionJobs.forEach { it.cancel() }
         sessionJobs = emptyList()
         orientationListener.disable()
@@ -346,7 +383,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         surface = null
         openedTexture = null
         opened = false
-        CameraGate.setRunning(OWNER, false)
         if (holdsGate) {
             holdsGate = false
             CameraGate.mutex.unlock(OWNER)
@@ -459,28 +495,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private class NoRawException : Exception(NO_RAW)
+    private class NoRawException : Exception(ZslHdrCamera.NO_RAW_STREAM)
 
     companion object {
         private const val TAG = "EdgeCamCamera"
         private const val OWNER = "camera"
         private const val GATE_RETRY_MS = 500L
-        const val NO_RAW = "This camera has no RAW stream"
-
-        /** Largest RAW_SENSOR size of a RAW-capable camera, else null (spec 11). */
-        fun rawSize(c: CameraCharacteristics): Size? {
-            val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: return null
-            if (CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW !in caps) return null
-            val sizes = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.RAW_SENSOR)
-            return sizes?.maxByOrNull { it.width.toLong() * it.height }
-        }
-
-        /** The same choice as ZslSession.previewSize (PRIVATE outputs, 4:3 preferred). */
-        fun previewSize(c: CameraCharacteristics): Size {
-            val sizes = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.PRIVATE).orEmpty()
-            require(sizes.isNotEmpty()) { "camera has no PRIVATE output sizes" }
-            val (w, h) = PreviewSize.choose(sizes.map { it.width to it.height })
-            return Size(w, h)
-        }
     }
 }

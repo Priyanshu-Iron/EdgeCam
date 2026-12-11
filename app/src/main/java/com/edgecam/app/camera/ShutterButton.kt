@@ -51,7 +51,9 @@ fun ShutterButton(state: ShutterState, pressCount: Int, onPress: () -> Unit, mod
     val description = when (state) {
         ShutterState.Ready -> "Take HDR photo"
         ShutterState.Capturing -> "Taking HDR photo"
-        is ShutterState.Blocked -> "Shutter unavailable: processing the previous photo"
+        is ShutterState.Blocked ->
+            if (state.reason == CameraUiLogic.PROCESSING_PREVIOUS) "Shutter unavailable: processing the previous photo"
+            else "Shutter unavailable: ${state.reason.lowercase()}"
         is ShutterState.Unavailable -> "Shutter unavailable: ${state.message}"
     }
     Box(

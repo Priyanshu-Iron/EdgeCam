@@ -25,6 +25,7 @@ import com.edgecam.core.hdr.HdrPlan
 import com.edgecam.core.hdr.HdrSettings
 import com.edgecam.core.hdr.HdrTuning
 import com.edgecam.core.hdr.Orientation
+import com.edgecam.core.hdr.PreviewSize
 import com.edgecam.core.hdr.RawMeter
 import com.edgecam.core.hdr.RingEntry
 import com.edgecam.core.hdr.ZslRing
@@ -152,7 +153,7 @@ class ZslHdrCamera(
         close()
         val a = try {
             val c = manager.getCameraCharacteristics(cameraId)
-            val rawSize = BurstCapturer.streamSize(c, CaptureSettings(cameraId, 1, ImageFormat.RAW_SENSOR))
+            val rawSize = rawSize(c) ?: throw CameraFailure(null, NO_RAW_STREAM)
             require(pool.bufferBytes == rawSize.width * rawSize.height * 2) {
                 "pool buffers hold ${pool.bufferBytes} bytes, the ${rawSize.width}x${rawSize.height} RAW stream needs " +
                     "${rawSize.width * rawSize.height * 2}"
@@ -300,6 +301,35 @@ class ZslHdrCamera(
     companion object {
         const val ROLE_BASE = "base"
         const val ROLE_LONG = "long"
+        const val NO_RAW_STREAM = "This camera has no RAW stream"
+
+        /**
+         * The RAW stream size [open] uses (the largest RAW_SENSOR size, [BurstCapturer.streamSize]), or null when the
+         * camera lacks the RAW capability or advertises no RAW size (spec 11). Size the [FramePool] from it.
+         */
+        fun rawSize(c: CameraCharacteristics): Size? =
+            rawSizeOf(c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)) {
+                BurstCapturer.streamSize(c, CaptureSettings("", 1, ImageFormat.RAW_SENSOR))
+            }
+
+        /** The preview size the session expects on the caller's surface ([ZslSession.previewSize]). */
+        fun previewSize(c: CameraCharacteristics): Size = ZslSession.previewSize(c)
+
+        /** The decision of [rawSize]: RAW capability required, then whatever [streamSize] picks; no sizes gives null. */
+        internal fun <T> rawSizeOf(capabilities: IntArray?, streamSize: () -> T): T? {
+            if (capabilities == null || CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW !in capabilities) return null
+            return try {
+                streamSize()
+            } catch (e: IllegalArgumentException) {
+                null
+            }
+        }
+
+        /** The decision of [previewSize] on (width, height) pairs. */
+        internal fun previewSizeOf(privateSizes: List<Pair<Int, Int>>): Pair<Int, Int> {
+            require(privateSizes.isNotEmpty()) { "camera has no PRIVATE output sizes" }
+            return PreviewSize.choose(privateSizes)
+        }
         private const val TAG = "EdgeCam"
         private const val FPS_STEP = 0.5
     }

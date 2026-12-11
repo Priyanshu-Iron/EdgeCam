@@ -111,9 +111,10 @@ struct PipelineOutput {
  *  corrected at its own ISO and exposure, kept (tracked) through the base merge with the reference pyramid, and fused
  *  into the merged image by bracketMerge (bracket.h), then released; report "bracket" says how. With bracketing off it is
  *  freed at selection, not counted in the estimate, and the result equals the run of the base frames alone. The budget
- *  check uses estimatePeakBytes(W, H, base frames used, 1 if a long frame is fused else 0, params). The reference is the sharpest of the reference candidates: the first
- *  min(3, used) base frames (report referenceRule "first3"), or with a shutter time the 3 used base frames nearest it
- *  ("nearestShutter3"). The used frames are corrected in place and released after the merge. calibration may be null
+ *  check uses estimatePeakBytes(W, H, base frames used, 1 if a long frame is fused else 0, params); with a long frame the
+ *  refusal also says whether the run would fit with bracketing off. The reference is the sharpest of the reference
+ *  candidates: the first min(3, used) base frames (report referenceRule "first3"), or with a shutter time the 3 used
+ *  base frames nearest it ("nearestShutter3"). The used frames are corrected in place and released after the merge. calibration may be null
  *  (uncalibrated, D12); every reference candidate then needs a halNoiseProfile, since the check runs before the
  *  reference is chosen, and so does a long frame that is fused (its noise comes from its own profile).
  *  Frames must have even sizes of at least 16x16 (one L0 tile), else kInvalidInput. params.finish.shadingStrength must

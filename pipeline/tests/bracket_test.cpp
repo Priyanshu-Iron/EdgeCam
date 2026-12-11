@@ -218,12 +218,13 @@ TEST(Bracket, NormaliseLong) {
 }
 
 // Long frame rendered at actualRatio, metadata saying 4.
-BracketRun ratioCase(SyntheticSpec spec, double actualRatio, MemoryBudget& budget, Bracket* keep = nullptr) {
+BracketRun ratioCase(SyntheticSpec spec, double actualRatio, MemoryBudget& budget, Bracket* keep = nullptr,
+                     const BracketParams& params = {}) {
     LongFrameSpec ls;
     ls.ratio = actualRatio;
     Bracket b = makeBracket(spec, ls);
     b.longMeta.exposureNs = b.base.frames.front().exposureNs * 4;
-    BracketRun r = runBracket(b, budget);
+    BracketRun r = runBracket(b, budget, params);
     if (keep) *keep = std::move(b);
     return r;
 }
@@ -231,14 +232,14 @@ BracketRun ratioCase(SyntheticSpec spec, double actualRatio, MemoryBudget& budge
 // Nominal 4, actual 3.6: the first, nominal-normalised l' is 10% darker than the reference, which moves a third or more
 // of the tiles of a non-flat scene up the local gradient (first measurement 3.68 smooth, 3.65 textured, both inside the
 // 10% tolerance); re-aligning with the measured ratio removes that bias. 3.6 is exactly 10% off, so whether the warning
-// fires depends on the last digits of the median: it is expected exactly when |measured / 4 - 1| > 0.1.
+// fires depends on the last digits of the median: it is expected exactly when |measured / 4 - 1| > 0.1. The same holds
+// for the zero-field seed (seeded when it reads more than 10% off), so either the seed or a re-alignment corrects it.
 void expectRatioMeasured(const BracketRun& r) {
     ASSERT_TRUE(r.status.ok()) << r.status.message;
     EXPECT_DOUBLE_EQ(r.stats.nominalRatio, 4.0);
     ASSERT_TRUE(r.stats.measuredRatio.has_value());
     EXPECT_NEAR(*r.stats.measuredRatio, 3.6, 0.02 * 3.6);
-    EXPECT_TRUE(r.stats.realigned);
-    EXPECT_GE(r.stats.alignPasses, 2);
+    EXPECT_TRUE(r.stats.seeded || r.stats.realigned);
     EXPECT_GE(r.stats.ratioSamples, size_t(1000));
     EXPECT_DOUBLE_EQ(r.stats.ratioUsed, *r.stats.measuredRatio);
     EXPECT_EQ(r.stats.ratioSource, "measured");
@@ -291,39 +292,75 @@ TEST(Bracket, RatioWithinToleranceRealignedWithoutWarning) {
     EXPECT_TRUE(r.stats.warnings.empty());
 }
 
-// Actual 3.2 against nominal 4 on the textured scene: the first measurement reads 3.60 (just inside the 10% tolerance);
-// it takes 3 re-alignments to converge.
+// Actual 3.2 against nominal 4 on the textured scene with the seed off (ratioTolerance 0.5, so the zero-field reading of
+// 3.2 is not used): the first measurement reads 3.60; it takes 3 re-alignments to converge.
 TEST(Bracket, RatioLargeMismatchConverges) {
     MemoryBudget budget(kBudget);
     SyntheticSpec spec = baseSpec(100, 8);
     spec.textured = true;
-    const BracketRun r = ratioCase(spec, 3.2, budget);
+    BracketParams params;
+    params.ratioTolerance = 0.5;
+    const BracketRun r = ratioCase(spec, 3.2, budget, nullptr, params);
     ASSERT_TRUE(r.status.ok()) << r.status.message;
     ASSERT_TRUE(r.stats.measuredRatio.has_value());
     EXPECT_NEAR(*r.stats.measuredRatio, 3.2, 0.02 * 3.2);
+    EXPECT_FALSE(r.stats.seeded);
     EXPECT_GE(r.stats.alignPasses, 3);
     EXPECT_TRUE(r.stats.converged);
-    ASSERT_EQ(r.stats.warnings.size(), size_t(1));
+    EXPECT_TRUE(r.stats.warnings.empty());   // 20% off is inside the 50% tolerance
 }
 
-// Actual 2.4 against nominal 4 on the textured scene: the passes approach 2.4 but the last re-alignment still moves the
-// measurement by more than 2% from the ratio it was normalised with, so the cap of 4 passes stops the loop: not
-// converged, with a warning of its own besides the ratio warning. The last measurement is still used.
+// Actual 2.4 against nominal 4 on the textured scene with the seed off (ratioTolerance 1): the passes approach 2.4 but
+// the last re-alignment still moves the measurement by more than 2% from the ratio it was normalised with, so the cap of
+// 4 passes stops the loop: not converged, with a warning of its own. The last measurement is still used.
 TEST(Bracket, RatioPassCapNotConverged) {
     MemoryBudget budget(kBudget);
     SyntheticSpec spec = baseSpec(100, 8);
     spec.textured = true;
-    const BracketRun r = ratioCase(spec, 2.4, budget);
+    BracketParams params;
+    params.ratioTolerance = 1.0;
+    const BracketRun r = ratioCase(spec, 2.4, budget, nullptr, params);
     ASSERT_TRUE(r.status.ok()) << r.status.message;
     ASSERT_TRUE(r.stats.measuredRatio.has_value());
     EXPECT_NEAR(*r.stats.measuredRatio, 2.4, 0.02 * 2.4);
+    EXPECT_FALSE(r.stats.seeded);
     EXPECT_EQ(r.stats.alignPasses, 4);
     EXPECT_FALSE(r.stats.converged);
     EXPECT_DOUBLE_EQ(r.stats.ratioUsed, *r.stats.measuredRatio);
-    ASSERT_EQ(r.stats.warnings.size(), size_t(2));
+    ASSERT_EQ(r.stats.warnings.size(), size_t(1));
     EXPECT_EQ(r.stats.warnings[0].rfind("exposure ratio did not converge: measured ", 0), size_t(0)) << r.stats.warnings[0];
     EXPECT_NE(r.stats.warnings[0].find("after 4 alignment passes"), std::string::npos) << r.stats.warnings[0];
-    EXPECT_EQ(r.stats.warnings[1].rfind("exposure ratio measured", 0), size_t(0)) << r.stats.warnings[1];
+}
+
+// Review m1: a long frame much brighter than nominal (6 against 4) used to align wrongly and stop at 5.34, not converged.
+// The zero-field seed reads about 6, so the first normalisation is already right.
+TEST(Bracket, RatioBrighterThanNominalSeeded) {
+    MemoryBudget budget(kBudget);
+    SyntheticSpec spec = baseSpec(100, 8);
+    spec.textured = true;
+    const BracketRun r = ratioCase(spec, 6.0, budget);
+    ASSERT_TRUE(r.status.ok()) << r.status.message;
+    ASSERT_TRUE(r.stats.measuredRatio.has_value());
+    EXPECT_NEAR(*r.stats.measuredRatio, 6.0, 0.02 * 6.0);
+    EXPECT_TRUE(r.stats.seeded);
+    EXPECT_TRUE(r.stats.converged);
+    ASSERT_EQ(r.stats.warnings.size(), size_t(1));
+    EXPECT_EQ(r.stats.warnings[0].rfind("exposure ratio measured", 0), size_t(0)) << r.stats.warnings[0];
+}
+
+// Brighter and darker than nominal 4, smooth and textured: within 2% and converged (the review's sweep).
+TEST(Bracket, RatioSweep) {
+    for (int textured = 0; textured < 2; ++textured)
+        for (double actual : {2.4, 3.2, 5.0, 5.5, 6.0, 7.0, 7.5}) {
+            MemoryBudget budget(kBudget);
+            SyntheticSpec spec = baseSpec(100, 8);
+            spec.textured = textured != 0;
+            const BracketRun r = ratioCase(spec, actual, budget);
+            ASSERT_TRUE(r.status.ok()) << r.status.message;
+            ASSERT_TRUE(r.stats.measuredRatio.has_value()) << actual;
+            EXPECT_NEAR(*r.stats.measuredRatio, actual, 0.02 * actual) << "textured " << textured << " actual " << actual;
+            EXPECT_TRUE(r.stats.converged) << "textured " << textured << " actual " << actual;
+        }
 }
 
 TEST(Bracket, RatioFallback) {

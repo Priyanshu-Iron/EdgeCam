@@ -113,6 +113,7 @@ TEST(BracketPipeline, EndToEnd) {
     }
     EXPECT_GT(br["longWeightFraction"].get<double>(), 0.0);
     EXPECT_TRUE(br["realigned"].is_boolean());
+    EXPECT_TRUE(br["seeded"].is_boolean());
     EXPECT_GE(br["alignPasses"].get<int>(), 1);
     EXPECT_EQ(br["converged"], true);
     EXPECT_GT(r["timingsMs"]["bracketAlign"].get<double>(), 0.0);
@@ -233,10 +234,73 @@ TEST(BracketPipeline, BudgetMessage) {
     EXPECT_EQ(r["estimatedPeakBytes"], 13'429'752u);
     EXPECT_EQ(r["trackedPeakBytes"], 0u);
 
+    EXPECT_TRUE(contains(out.status.message, "with bracketing off it would not fit either (estimated peak 13029936 bytes)"))
+        << out.status.message;
+
     // With bracketing off the long frame is not counted.
     out = runPipeline(std::move(withLong(spec).input), &cal, bracketOff(params));
     EXPECT_EQ(out.status.code, StatusCode::kBudgetExceeded);
     EXPECT_TRUE(contains(out.status.message, "at most 21 frames")) << out.status.message;
+    EXPECT_FALSE(contains(out.status.message, "bracketing off")) << out.status.message;
+
+    // Between A(30) = 13,029,936 and A(31): only the long frame tips it over, and the message says so (review m4).
+    ModeParams tight = params;
+    tight.memoryBudgetBytes = 13'200'000;
+    out = runPipeline(std::move(withLong(spec).input), &cal, tight);
+    EXPECT_EQ(out.status.code, StatusCode::kBudgetExceeded);
+    EXPECT_TRUE(contains(out.status.message, "at most 29 frames with the long frame")) << out.status.message;
+    EXPECT_TRUE(contains(out.status.message, "with bracketing off it would fit (estimated peak 13029936 bytes)"))
+        << out.status.message;
+
+    // Stage B alone over the budget: no base frame count fits with or without the long frame.
+    ModeParams tiny = params;
+    tiny.memoryBudgetBytes = 9'000'000;
+    out = runPipeline(std::move(withLong(spec).input), &cal, tiny);
+    EXPECT_EQ(out.status.code, StatusCode::kBudgetExceeded);
+    EXPECT_TRUE(contains(out.status.message, "at most 0 frames with the long frame")) << out.status.message;
+    EXPECT_TRUE(contains(out.status.message, "with bracketing off it would not fit either")) << out.status.message;
+}
+
+// Review m2: a burst with a long frame that fails a later check still reports the long frame.
+TEST(BracketPipeline, PresentOnLaterRefusal) {
+    SyntheticSpec spec = staticSpec(3);
+    spec.width = 128;
+    spec.height = 96;
+    SyntheticBurst b = withLong(spec);
+    b.input.frames[1].exposureNs = spec.exposureNs * 102 / 100;   // mixed base exposures, checked before the ratio
+    const PipelineOutput out = runPipeline(std::move(b.input), nullptr, ModeParams{});
+    EXPECT_EQ(out.status.code, StatusCode::kInvalidInput);
+    EXPECT_TRUE(contains(out.status.message, "base frames have mixed exposures")) << out.status.message;
+    const json r = reportOf(out);
+    EXPECT_EQ(r["bracket"]["present"], true) << r["bracket"];
+    EXPECT_EQ(r["bracket"]["longIndex"], 3);
+    EXPECT_EQ(r["bracket"]["used"], false);
+}
+
+// Review m3: hot pixels are counted per position, the base frames in hotPixels.corrected (the M2 unit) and the long
+// frame, at its own (4x longer) exposure, in hotPixels.correctedLong. Pixel A (offset) is hot at both exposures; pixel B
+// (dark current only) is hot only at the long exposure.
+TEST(BracketPipeline, HotPixelsCountedPerFrameSet) {
+    const SyntheticSpec spec = staticSpec(3);
+    Calibration cal = calibrationFor(spec, "bracket_pipeline_hot");
+    HotPixel a, b;
+    a.x = 100, a.y = 100, a.offsetDn100 = 2;        // 32 DN at ISO 1600 at any exposure
+    b.x = 201, b.y = 150, b.rateDnPerS100 = 30;     // 16 x 30 x t: 4.8 DN at 10 ms, 19.2 DN at 40 ms
+    cal.hotPixels = {a, b};
+    ModeParams params;
+    params.produceFinished = false;
+    const PipelineOutput out = runPipeline(std::move(withLong(spec).input), &cal, params);
+    ASSERT_TRUE(out.status.ok()) << out.status.message;
+    const json r = reportOf(out);
+    EXPECT_EQ(r["hotPixels"]["corrected"], 1) << r["hotPixels"];
+    EXPECT_EQ(r["hotPixels"]["correctedLong"], 2) << r["hotPixels"];
+
+    // Without a long frame, M2's report: no correctedLong.
+    const PipelineOutput base = runPipeline(std::move(makeSyntheticBurst(spec).input), &cal, params);
+    ASSERT_TRUE(base.status.ok()) << base.status.message;
+    const json rb = reportOf(base);
+    EXPECT_EQ(rb["hotPixels"]["corrected"], 1);
+    EXPECT_FALSE(rb["hotPixels"].contains("correctedLong")) << rb["hotPixels"];
 }
 
 TEST(BracketPipeline, Uncalibrated) {

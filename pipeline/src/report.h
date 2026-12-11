@@ -57,7 +57,7 @@ struct BracketReport {
     double ratioUsed = 0;
     std::string ratioSource;
     double longWeightFraction = 0, clippedFraction = 0, motionRejectedFraction = 0;
-    bool realigned = false, converged = true;
+    bool seeded = false, realigned = false, converged = true;
     int alignPasses = 0;
 };
 
@@ -85,7 +85,8 @@ struct ReportData {
     int isoUsed = 0;
     bool clamped = false;
 
-    std::optional<int> hotPixelsCorrected;   // empty with a calibration means not reached
+    std::optional<int> hotPixelsCorrected;   // base frames, positions; empty with a calibration means not reached
+    std::optional<int> hotPixelsCorrectedLong;   // the fused long frame, positions (M3); written only when set
 
     std::optional<bool> shadingApplied;
     std::string shadingReason;

@@ -1,6 +1,6 @@
 import numpy as np
 
-from edgecam_tools.shift import estimate_shift, fit_slope, predicted_shifts
+from edgecam_tools.shift import MIN_PEAK_SHARPNESS, estimate_shift, estimate_shift_quality, fit_slope, predicted_shifts
 
 
 def _image(seed=1, n=256):
@@ -46,3 +46,29 @@ def test_fit_slope():
     assert abs(slope - 0.3) < 0.01 and r2 > 0.99
     slope, r2 = fit_slope(0.3 * p[:, ::-1] * [1, -1], p)
     assert abs(slope - 0.3) < 0.01 and r2 > 0.99
+
+
+def test_flat_images_give_nan_not_zero():
+    flat = np.full((128, 128), 7.0)
+    dx, dy = estimate_shift(flat, flat)
+    assert np.isnan(dx) and np.isnan(dy)
+    dx, dy, sharpness = estimate_shift_quality(flat, flat)
+    assert np.isnan(dx) and np.isnan(dy) and sharpness == 0.0
+
+
+def test_peak_sharpness_separates_real_shifts_from_unrelated_images():
+    a = _image(1)
+    _, _, good = estimate_shift_quality(a, _fourier_shift(a, 2.5, -2.5))
+    _, _, noisy = estimate_shift_quality(a + np.random.default_rng(5).standard_normal(a.shape) * a.std(),
+                                         _fourier_shift(a, 0.3, 0.3))
+    _, _, bad = estimate_shift_quality(_image(1), _image(51))
+    assert good > 5 * MIN_PEAK_SHARPNESS and noisy > 2 * MIN_PEAK_SHARPNESS
+    assert bad < MIN_PEAK_SHARPNESS
+
+
+def test_predicted_shifts_gap():
+    times = [i * 33_300_000 for i in range(6)]
+    gyro = [{"timestampNs": t, "x": 0.0, "y": 0.01, "z": 0.0} for t in range(-50_000_000, 250_000_000, 5_000_000)]
+    p = predicted_shifts(gyro, times, 2780.0, gap=3)
+    assert p.shape == (3, 2)
+    assert np.allclose(np.abs(p[:, 0]), 3 * 0.926, atol=0.03)

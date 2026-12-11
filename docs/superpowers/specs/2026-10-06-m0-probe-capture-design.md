@@ -162,6 +162,16 @@ Capture three 30-frame RAW bursts at 30 fps with a short exposure, with the gyro
 
 The result reaches the profile through the override file.
 
+**Amendment, 2026-12-11 (approved by the user).** The slope-only rule above is replaced. Measured shift is computed over frame gaps of 1, 3 and 5 frames (pooled) so slow hand motion still clears the floor; pairs whose phase-correlation estimate is degenerate or whose peak sharpness is below 10 are dropped and counted (`rejectedPairs`). Evidence carries slope, rSquared, predictedRmsPx, measuredRmsPx, rmsRatio (measured RMS / predicted RMS over the same pairs), pairs, rejectedPairs and per-gap numbers. Verdict, in order:
+
+- predicted RMS below 2 px: `inconclusive` ("hand motion too small")
+- fewer than 20 usable pairs: `inconclusive` ("too few usable frame pairs")
+- rmsRatio below 0.4: `works` (the lens removes most of the hand motion)
+- r-squared at least 0.5 and slope at least 0.8: `does_not_work`
+- otherwise `inconclusive` ("slope between thresholds" if r-squared is at least 0.5, else "image shift does not track the gyro")
+
+Why: r-squared cannot be high when OIS works. The measured shift is then mostly estimator noise and residual translation, so a well-stabilised lens produced r-squared near 0.07 on the phone and read as undecided under the old rule. The ratio of RMS shifts needs no correlation with the gyro. The default-versus-OIS-on-request contrast is kept as supporting evidence.
+
 ### 4.8 Temperature access
 
 Try each source and record whether it returns a value: `PowerManager` thermal status and thermal headroom, the battery temperature broadcast, `HardwarePropertiesManager`, the `/sys/class/thermal` files, and any temperature among the vendor result tags. Sources that work are logged once a second through every other test.

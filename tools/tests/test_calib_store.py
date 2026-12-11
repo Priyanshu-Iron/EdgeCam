@@ -90,7 +90,7 @@ def test_missing_noise_isos(store):
 
 def test_a_with_three_values(store):
     edit_json(store, lambda d: d["noise"]["isos"][0].update(a=[0.1, 0.2, 0.3]))
-    problems_for(store, "a")
+    problems_for(store, "noise.isos[0].a")
 
 
 def test_descending_isos(store):
@@ -100,17 +100,19 @@ def test_descending_isos(store):
 
 def test_negative_b(store):
     edit_json(store, lambda d: d["noise"]["isos"][1]["b"].__setitem__(0, -0.1))
-    problems_for(store, "b")
+    problems_for(store, "noise.isos[1].b")
 
 
 def test_hotpixels_truncated(store):
     edit_bin(store, "hotpixels.bin", lambda b: b.pop())
     problems_for(store, "hotpixels.bin")
+    problems_for(store, 'does not match 12 + 12 * count')
 
 
 def test_hotpixels_wrong_magic(store):
     edit_bin(store, "hotpixels.bin", lambda b: b.__setitem__(slice(0, 4), b"XXXX"))
     problems_for(store, "hotpixels.bin")
+    problems_for(store, 'wrong magic')
 
 
 def test_hotpixels_count_mismatch(store):
@@ -124,21 +126,25 @@ def test_hotpixels_unsorted(store):
         b[12:24], b[24:36] = r1, r0
     edit_bin(store, "hotpixels.bin", swap)
     problems_for(store, "hotpixels.bin")
+    problems_for(store, 'not sorted')
 
 
 def test_hotpixels_x_out_of_bounds(store):
     edit_bin(store, "hotpixels.bin", lambda b: b.__setitem__(slice(12, 14), struct.pack("<H", 64)))
     problems_for(store, "hotpixels.bin")
+    problems_for(store, 'outside')
 
 
 def test_shading_grid_mismatch(store):
     edit_bin(store, "shading_gain.bin", lambda b: b.__setitem__(slice(8, 12), struct.pack("<I", 5)))
     problems_for(store, "shading_gain.bin")
+    problems_for(store, 'does not match shading.gridWidth')
 
 
 def test_shading_nan_gain(store):
     edit_bin(store, "shading_gain.bin", lambda b: b.__setitem__(slice(16, 20), struct.pack("<f", float("nan"))))
     problems_for(store, "shading_gain.bin")
+    problems_for(store, 'not finite')
 
 
 def test_bad_cfa(store):
@@ -156,3 +162,11 @@ def test_unknown_keys_are_ignored(store):
 
 def test_missing_file_is_reported(tmp_path):
     assert any("calibration.json" in p for p in calib_store.validate(tmp_path))
+
+
+@pytest.mark.parametrize("key,needle", [("hotPixels", "hotPixels.file is null"), ("shading", "shading.file is null")])
+def test_measured_with_null_file_is_a_problem_not_a_crash(store, key, needle):
+    edit_json(store, lambda d: d[key].update(file=None))
+    problems_for(store, needle)
+    with pytest.raises(calib_store.StoreError):
+        calib_store.read_store(store)

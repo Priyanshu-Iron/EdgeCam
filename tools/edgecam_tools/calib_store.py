@@ -260,7 +260,10 @@ def _validate_noise(doc, probs):
 
 def _validate_hotpixels(camera_dir, doc, probs):
     hp = doc["hotPixels"]
-    name = hp["file"] or HOTPIXELS_FILE
+    if hp["file"] is None:
+        probs.append("hotPixels.file is null but hotPixels.status is measured")
+        return
+    name = hp["file"]
     f = camera_dir / name
     if not f.is_file():
         probs.append(f"{name} is missing (hotPixels.status is measured)")
@@ -298,7 +301,10 @@ def _validate_hotpixels(camera_dir, doc, probs):
 
 def _validate_shading(camera_dir, doc, probs):
     sh = doc["shading"]
-    name = sh["file"] or SHADING_FILE
+    if sh["file"] is None:
+        probs.append("shading.file is null but shading.status is measured")
+        return
+    name = sh["file"]
     f = camera_dir / name
     if not f.is_file():
         probs.append(f"{name} is missing (shading.status is measured)")

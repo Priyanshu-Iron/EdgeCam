@@ -1,0 +1,187 @@
+"""Evaluation metrics for the M2 pipeline (spec section 10): noise reduction, alignment, time and memory, report table."""
+import json
+import math
+import re
+import subprocess
+from pathlib import Path
+
+import numpy as np
+
+from . import burst, cfa
+
+MERGED_FULL_SCALE = 65535.0
+
+
+def _box_mean_valid(plane: np.ndarray, size: int) -> np.ndarray:
+    """size x size box mean at every position where the whole box lies inside the plane (summed-area table, float64)."""
+    c = np.zeros((plane.shape[0] + 1, plane.shape[1] + 1))
+    c[1:, 1:] = plane.cumsum(0).cumsum(1)
+    s = c[size:, size:] - c[:-size, size:] - c[size:, :-size] + c[:-size, :-size]
+    return s / (size * size)
+
+
+def _highpass(plane: np.ndarray, size: int) -> np.ndarray:
+    plane = np.asarray(plane, dtype=np.float64)
+    if min(plane.shape) < size:
+        raise ValueError(f"plane {plane.shape} is smaller than the {size} x {size} box")
+    lo = (size - 1) // 2
+    mean = _box_mean_valid(plane, size)
+    inner = plane[lo:lo + mean.shape[0], lo:lo + mean.shape[1]]
+    return inner - mean
+
+
+def highpass_sigma(plane: np.ndarray, size: int = 5) -> float:
+    """Standard deviation of plane - box_mean(plane, size), corrected by sqrt(size^2 / (size^2 - 1)) so white noise gives its sigma."""
+    n = size * size
+    return float(_highpass(plane, size).std() * math.sqrt(n / (n - 1)))
+
+
+def flattest_patches(plane: np.ndarray, variance_of_signal, count: int = 32, size: int = 64) -> list:
+    """Non-overlapping size x size patches as (x, y) of their top-left corner, ranked by high-pass variance divided by the
+    noise model's variance at the patch mean (lowest, so flattest, first)."""
+    plane = np.asarray(plane, dtype=np.float64)
+    scored = []
+    for y in range(0, plane.shape[0] - size + 1, size):
+        for x in range(0, plane.shape[1] - size + 1, size):
+            patch = plane[y:y + size, x:x + size]
+            expected = float(variance_of_signal(float(patch.mean())))
+            if not math.isfinite(expected) or expected <= 0:
+                continue
+            scored.append((float(_highpass(patch, 5).var()) / expected, y, x))
+    scored.sort()
+    return [(x, y) for _, y, x in scored[:count]]
+
+
+def noise_reduction(ref_plane: np.ndarray, merged_plane: np.ndarray, patches: list, size: int = 64):
+    """Median over patches of highpass_sigma(reference) / highpass_sigma(merged); None without patches."""
+    ratios = []
+    for x, y in patches:
+        merged = highpass_sigma(np.asarray(merged_plane)[y:y + size, x:x + size])
+        if merged > 0:
+            ratios.append(highpass_sigma(np.asarray(ref_plane)[y:y + size, x:x + size]) / merged)
+    return float(np.median(ratios)) if ratios else None
+
+
+def merged_plane_dn(dng_path: Path, white: float, black: float, position: int) -> np.ndarray:
+    """The pipeline's merged DNG stores DN above black scaled to 16 bits (black 0, white 65535); returns one CFA plane in DN."""
+    frame = burst.read_dng(Path(dng_path)).astype(np.float64)
+    plane = cfa.split_planes(frame)[position]
+    return plane / MERGED_FULL_SCALE * (float(white) - float(black))
+
+
+def parse_time_l(stderr: str) -> dict:
+    """Wall seconds and maximum resident set size (bytes) from macOS /usr/bin/time -l output; None when absent."""
+    wall = re.search(r"^\s*([0-9.]+)\s+real\b", stderr, re.M)
+    rss = re.search(r"^\s*(\d+)\s+maximum resident set size", stderr, re.M)
+    return {"wall_s": float(wall.group(1)) if wall else None, "max_rss_bytes": int(rss.group(1)) if rss else None}
+
+
+def alignment_summary(report: dict) -> dict:
+    entries = [e for e in report.get("alignment") or [] if isinstance(e, dict)]
+    med = [e["medianResidualRatio"] for e in entries if e.get("medianResidualRatio") is not None]
+    p90 = [e["p90ResidualRatio"] for e in entries if e.get("p90ResidualRatio") is not None]
+    return {"median_residual": float(np.median(med)) if med else None, "max_p90_residual": float(max(p90)) if p90 else None}
+
+
+def _frames_used(report: dict, manifest: dict) -> int:
+    used = report.get("framesUsed", (report.get("burst") or {}).get("framesUsed"))
+    if isinstance(used, list):
+        return len(used)
+    if isinstance(used, int):
+        return used
+    return len(manifest["frames"])
+
+
+def _noise_variance_fn(entry: dict, position: int, white: float, black: float):
+    """var(signal DN) from the HAL noise profile of the reference frame (the model the CLI falls back to uncalibrated)."""
+    s, o = entry["noiseProfile"][2 * position], entry["noiseProfile"][2 * position + 1]
+    rng = white - black
+    return lambda dn: s * rng * dn + o * rng * rng
+
+
+def evaluate_burst(cli: Path, burst_dir: Path, calibration, out_dir: Path, max_frames: int = 15, flat: bool = False,
+                   params: Path = None) -> dict:
+    """Run the CLI under /usr/bin/time -l and measure it. Every failure is reported in the row ("error"), never hidden."""
+    burst_dir, out_dir = Path(burst_dir), Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    row = {"burst": burst_dir.name, "flat": flat, "noiseReduction": None, "idealSqrtN": None, "framesUsed": None,
+           "medianResidual": None, "maxP90Residual": None, "wallS": None, "totalMs": None, "maxRssBytes": None,
+           "trackedPeakBytes": None, "note": None, "error": None}
+    cmd = ["/usr/bin/time", "-l", str(cli), str(burst_dir), "--out", str(out_dir), "--max-frames", str(max_frames)]
+    cmd += ["--calibration", str(calibration)] if calibration else ["--no-calibration"]
+    if params:
+        cmd += ["--params", str(params)]
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    timing = parse_time_l(proc.stderr)
+    row["wallS"], row["maxRssBytes"] = timing["wall_s"], timing["max_rss_bytes"]
+    if proc.returncode != 0:
+        lines = [ln for ln in proc.stderr.splitlines() if ln.strip() and "real" not in ln and "maximum resident" not in ln]
+        row["error"] = f"exit {proc.returncode}: {lines[0].strip() if lines else 'no message'}"
+        return row
+    try:
+        report = json.loads((out_dir / "report.json").read_text())
+        manifest = burst.load_manifest(burst_dir)
+    except (OSError, ValueError) as e:
+        row["error"] = f"report.json or burst.json unreadable: {e}"
+        return row
+    summary = alignment_summary(report)
+    row["medianResidual"], row["maxP90Residual"] = summary["median_residual"], summary["max_p90_residual"]
+    row["totalMs"] = (report.get("timingsMs") or {}).get("total")
+    row["trackedPeakBytes"] = report.get("trackedPeakBytes")
+    n = _frames_used(report, manifest)
+    row["framesUsed"], row["idealSqrtN"] = n, math.sqrt(n)
+    try:
+        row["noiseReduction"], row["note"] = _measure_noise_reduction(report, manifest, burst_dir, out_dir, flat)
+    except (OSError, ValueError, KeyError, IndexError) as e:
+        row["error"] = f"noise reduction not measured: {e}"
+    return row
+
+
+def _measure_noise_reduction(report: dict, manifest: dict, burst_dir: Path, out_dir: Path, flat: bool):
+    ref_index = report.get("referenceIndex")
+    if not isinstance(ref_index, int):
+        raise ValueError("report.json has no referenceIndex")
+    entry = manifest["frames"][ref_index]
+    cfa_pattern = manifest["cfa"]
+    position = next(p for p in range(4) if cfa_pattern[p] == "G")
+    white = float(entry.get("dynamicWhiteLevel") or entry["whiteLevel"])
+    black = float(cfa.frame_black(entry)[position])
+    ref = cfa.split_planes(burst.read_dng(burst_dir / entry["file"]).astype(np.float64))[position] - black
+    merged = merged_plane_dn(out_dir / "merged.dng", white, black, position)
+    if ref.shape != merged.shape:
+        raise ValueError(f"reference plane {ref.shape} and merged plane {merged.shape} differ")
+    if flat:
+        h, w = ref.shape
+        ch, cw = min(512, h), min(512, w)
+        y, x = (h - ch) // 2, (w - cw) // 2
+        a, b = ref[y:y + ch, x:x + cw], merged[y:y + ch, x:x + cw]
+        m = highpass_sigma(b)
+        return (highpass_sigma(a) / m if m > 0 else None), None
+    patches = flattest_patches(ref, _noise_variance_fn(entry, position, white, black), 32, 64)
+    value = noise_reduction(ref, merged, patches, 64)
+    return value, (None if value is not None else "no flat patches")
+
+
+def _fmt(v, spec):
+    return "n/a" if v is None else format(v, spec)
+
+
+def render_markdown(rows: list, calibration_label: str) -> str:
+    lines = [f"Calibration: {calibration_label}", "",
+             "| Burst | Frames | Noise reduction | Ideal sqrt(N) | Median residual | Max p90 residual | Wall (s) | Pipeline (ms) "
+             "| Peak RSS (MB) | Tracked peak (MB) |",
+             "|---|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        if r.get("error") and r.get("noiseReduction") is None and r.get("framesUsed") is None:
+            lines.append(f"| {r['burst']} | FAILED: {r['error']} | | | | | {_fmt(r.get('wallS'), '.2f')} | | | |")
+            continue
+        nr = r.get("note") or _fmt(r.get("noiseReduction"), ".2f")
+        if r.get("error"):
+            nr = f"{nr} ({r['error']})"
+        mb = lambda v: None if v is None else v / 1e6  # noqa: E731
+        lines.append("| " + " | ".join([
+            r["burst"] + (" (flat)" if r.get("flat") else ""), _fmt(r.get("framesUsed"), "d"), nr,
+            _fmt(r.get("idealSqrtN"), ".2f"), _fmt(r.get("medianResidual"), ".2f"), _fmt(r.get("maxP90Residual"), ".2f"),
+            _fmt(r.get("wallS"), ".2f"), _fmt(r.get("totalMs"), ".0f"), _fmt(mb(r.get("maxRssBytes")), ".0f"),
+            _fmt(mb(r.get("trackedPeakBytes")), ".0f")]) + " |")
+    return "\n".join(lines) + "\n"

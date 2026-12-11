@@ -26,30 +26,37 @@ def write_dng(path, frame, cfa="GBRG"):
                      extratags=[(33421, 3, 2, (2, 2), True), (33422, 1, 4, bytes(["RGB".index(c) for c in cfa]), True)])
 
 
-def write_burst(folder, frames, iso, exposure_ns, cfa="GBRG", noise_a=0.0, noise_b=0.0, hal_ratio=1.0,
-                hot_pixel_mode=0, hal_gain=None):
-    """frames: (n, H, W) uint16. noise_a/b are the true model; the manifest profile is that divided by hal_ratio."""
+def write_burst_folder(folder, frames, iso, exposure_ns, cfa="GBRG", white=WHITE, black=BLACK, noise_profile=(0.0, 0.0),
+                       hot_pixel_mode=0, hal_gain=None, model="synthetic phone", camera_id="0"):
+    """Shared synthetic burst writer: frames (n, H, W) uint16 as DNG-like files plus burst.json.
+    noise_profile is the HAL (S, O) pair per channel (variance = S * signal + O on the 0..1 scale)."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     n, h, w = frames.shape
-    rng_ = WHITE - BLACK
-    s = noise_a / rng_ / hal_ratio
-    o = noise_b / (rng_ * rng_) / hal_ratio
+    s, o = noise_profile
     entries = []
     for i in range(n):
         write_dng(folder / f"frame_{i:02d}.dng", frames[i], cfa)
         entry = {"file": f"frame_{i:02d}.dng", "complete": True, "dropped": False, "exposureTimeNs": int(exposure_ns),
-                 "iso": int(iso), "noiseProfile": [s, o] * 4, "blackLevel": [BLACK] * 4,
-                 "dynamicBlackLevel": [float(BLACK)] * 4, "whiteLevel": WHITE, "dynamicWhiteLevel": WHITE}
+                 "iso": int(iso), "noiseProfile": [s, o] * 4, "blackLevel": [black] * 4,
+                 "dynamicBlackLevel": [float(black)] * 4, "whiteLevel": white, "dynamicWhiteLevel": white}
         if hal_gain is not None:
             entry["shadingFile"] = f"shading_{i:02d}.bin"
             hal_gain.astype("<f4").tofile(folder / entry["shadingFile"])
         entries.append(entry)
-    manifest = {"schemaVersion": 1, "appVersion": "synthetic", "model": "synthetic phone", "buildFingerprint": "synthetic/fingerprint",
-                "cameraId": "0", "captureFormat": "RAW16", "width": w, "height": h, "cfa": cfa,
+    manifest = {"schemaVersion": 1, "appVersion": "synthetic", "model": model, "buildFingerprint": "synthetic/fingerprint",
+                "cameraId": camera_id, "captureFormat": "RAW16", "width": w, "height": h, "cfa": cfa,
                 "requested": {"frameCount": n, "exposureTimeNs": int(exposure_ns), "iso": int(iso), "hotPixelMode": hot_pixel_mode},
                 "frames": entries}
     (folder / "burst.json").write_text(json.dumps(manifest))
+
+
+def write_burst(folder, frames, iso, exposure_ns, cfa="GBRG", noise_a=0.0, noise_b=0.0, hal_ratio=1.0,
+                hot_pixel_mode=0, hal_gain=None):
+    """frames: (n, H, W) uint16. noise_a/b are the true model; the manifest profile is that divided by hal_ratio."""
+    rng_ = WHITE - BLACK
+    write_burst_folder(folder, frames, iso, exposure_ns, cfa, WHITE, BLACK,
+                       (noise_a / rng_ / hal_ratio, noise_b / (rng_ * rng_) / hal_ratio), hot_pixel_mode, hal_gain)
 
 
 def add_constant_flat(run_dir, run_manifest, iso, value, frames=2, exposure_ns=10_000_000):

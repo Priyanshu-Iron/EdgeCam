@@ -31,6 +31,8 @@ add_library(edgecam_pipeline STATIC
   src/colour.cpp
   src/finish.cpp
   src/image_out.cpp
+  src/report.cpp
+  src/pipeline.cpp
 )
 target_include_directories(edgecam_pipeline PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_include_directories(edgecam_pipeline PRIVATE ${PROJECT_SOURCE_DIR}/src)

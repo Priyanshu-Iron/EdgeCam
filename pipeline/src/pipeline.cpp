@@ -1,0 +1,389 @@
+// runPipeline (spec sections 6.1 to 6.8 and 8): checks, hot pixels, reference, per-alternate pyramid and alignment,
+// merge, linear output, linear finish, tone and output, report.
+//
+// Memory accounting. Every buffer the pipeline holds is counted in one MemoryBudget, so trackedPeakBytes is honest:
+// the frames (2NP), pyramids (and their /2 intermediates, inside buildPyramid), the alignment records (8 bytes per L0
+// tile and frame, reduced to the 4 bytes of offsets once a frame's residual statistics are taken), a bound on
+// alignFrame's and residualStats' own temporaries (alignTransientBytes), the merge's copy of the offsets and blacks,
+// the merged Bayer image, the linear output and every finish buffer. They stay within estimatePeakBytes by ordering,
+// without changing the estimate: during alignment the merged image (4P) is not yet allocated, which leaves room for
+// the third cached reference-candidate pyramid (0.67P) and the alignment temporaries (about 0.5P); during the merge
+// the pyramids (1.34P) are gone and the offsets copy takes the 4 bytes per tile and frame that the dropped distances
+// freed. Halide-internal temporaries remain untracked, as spec section 8 says.
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <exception>
+#include <new>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "align.h"
+#include "colour.h"
+#include "edgecam/pipeline.h"
+#include "finish.h"
+#include "hot_pixels.h"
+#include "memory.h"
+#include "merge.h"
+#include "noise_model.h"
+#include "reference.h"
+#include "report.h"
+
+namespace edgecam {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+double msSince(Clock::time_point t0) { return std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); }
+
+Status invalid(const std::string& message) { return {StatusCode::kInvalidInput, message}; }
+
+Status overBudget(const std::string& what, size_t bytes, const MemoryBudget& budget) {
+    return {StatusCode::kBudgetExceeded, what + " (" + std::to_string(bytes) + " bytes) does not fit the memory budget (" +
+                                             std::to_string(budget.current()) + " of " + std::to_string(budget.limit()) +
+                                             " bytes in use)"};
+}
+
+// Bytes counted in the budget for containers that are not Image<T> (frames, alignment records, temporaries).
+class Tracked {
+public:
+    explicit Tracked(MemoryBudget& budget) : budget_(budget) {}
+    Tracked(const Tracked&) = delete;
+    Tracked& operator=(const Tracked&) = delete;
+    ~Tracked() { releaseAll(); }
+    bool add(size_t bytes) {
+        if (!budget_.reserve(bytes)) return false;
+        bytes_ += bytes;
+        return true;
+    }
+    void release(size_t bytes) {
+        bytes = std::min(bytes, bytes_);
+        budget_.release(bytes);
+        bytes_ -= bytes;
+    }
+    void releaseAll() { release(bytes_); }
+
+private:
+    MemoryBudget& budget_;
+    size_t bytes_ = 0;
+};
+
+int ceilDiv(int a, int b) { return (a + b - 1) / b; }
+
+// Upper bound on what alignFrame and residualStats allocate for one alternate frame beyond the output field (read from
+// align.cpp): per level at most the coarser field, three candidate fields (8 bytes per tile each), three uint64 distance
+// sums, the scored, start and result fields and one more sum array: under 96 bytes per tile of that level; plus the
+// residual ratios (8 bytes per L0 tile).
+size_t alignTransientBytes(int greyWidth, int greyHeight) {
+    const size_t tiles0 = size_t(greyWidth / 8 + 1) * size_t(greyHeight / 8 + 1);
+    size_t tiles = tiles0;
+    int w = greyWidth, h = greyHeight;
+    for (int level = 1; level < 4; ++level) {
+        const int steps = level == 1 ? 1 : 2;   // L1 = L0 / 2, L2 = L1 / 4, L3 = L2 / 4
+        for (int s = 0; s < steps; ++s) {
+            w = ceilDiv(w, 2);
+            h = ceilDiv(h, 2);
+        }
+        tiles += size_t(ceilDiv(w, 8)) * size_t(ceilDiv(h, 8));
+    }
+    return 96 * tiles + 8 * tiles0;
+}
+
+double meanBlack(const FrameMetadata& m) {
+    double b = 0;
+    for (float v : m.blackLevel) b += double(v) / 4;
+    return b;
+}
+
+bool within1Percent(double v, double first) { return std::fabs(v - first) <= 0.01 * std::fabs(first); }
+
+// One-frame "merge" (spec 6.1 step 3): the frame itself, minus its black per CFA position.
+void frameAboveBlack(const uint16_t* frame, const FrameMetadata& m, int w, int h, Image<float>* out) {
+    float* dst = out->data();
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            const size_t i = size_t(y) * w + x;
+            dst[i] = float(frame[i]) - m.blackLevel[size_t(2 * (y & 1) + (x & 1))];
+        }
+}
+
+struct Run {
+    BurstInput& burst;
+    const Calibration* cal;
+    const ModeParams& params;
+    MemoryBudget& budget;
+    ReportData& rep;
+    PipelineOutput& out;
+
+    Status checks(int* usedOut);
+    Status execute();
+};
+
+// Spec 6.1 step 2, in its order; nothing is allocated before these pass.
+Status Run::checks(int* usedOut) {
+    const int available = int(burst.frames.size());
+    if (available < 1) return invalid("no complete frames");
+    if (params.maxFrames < 1) return invalid("maxFrames " + std::to_string(params.maxFrames) + " must be at least 1");
+    const int w = burst.width, h = burst.height;
+    if (w < 16 || h < 16 || w % 2 != 0 || h % 2 != 0)
+        return invalid("frame size " + std::to_string(w) + "x" + std::to_string(h) + " must be even and at least 16x16");
+    const size_t frameSize = size_t(w) * size_t(h);
+    if (burst.pixels.size() != frameSize * size_t(available))
+        return invalid("pixel count " + std::to_string(burst.pixels.size()) + " is not " + std::to_string(available) +
+                       " frames of " + std::to_string(w) + "x" + std::to_string(h));
+
+    const int used = std::min(params.maxFrames, available);
+    for (int n = 0; n < used; ++n) rep.framesUsed.push_back(n);
+    const FrameMetadata& first = burst.frames.front();
+    rep.iso = first.iso;
+    rep.exposureNs = first.exposureNs;
+    for (int n = 1; n < used; ++n) {
+        const FrameMetadata& m = burst.frames[size_t(n)];
+        if (!within1Percent(double(m.exposureNs), double(first.exposureNs)) || !within1Percent(double(m.iso), double(first.iso)))
+            return invalid("mixed exposures are not supported in M2 (frame " + std::to_string(n) + ": " +
+                           std::to_string(m.exposureNs) + " ns at ISO " + std::to_string(m.iso) + ", frame 0: " +
+                           std::to_string(first.exposureNs) + " ns at ISO " + std::to_string(first.iso) + ")");
+    }
+
+    if (cal != nullptr) {
+        rep.calibrated = true;
+        rep.calSource = cal->source;
+        rep.calCreatedAt = cal->createdAt;
+        rep.calSchemaVersion = cal->schemaVersion;
+        if (cal->schemaVersion != 1)
+            return {StatusCode::kUnsupportedCalibrationSchema,
+                    "calibration schema " + std::to_string(cal->schemaVersion) + " is not supported (expected 1)"};
+        // Covers cameraId, model, size, CFA and white level; finishLinear relies on it for the CFA.
+        std::vector<std::string> identityWarnings;
+        Status s = checkCalibrationIdentity(*cal, burst, &identityWarnings);
+        if (!s.ok()) return s;
+        for (const std::string& wmsg : identityWarnings) {
+            rep.calWarnings.push_back(wmsg);
+            rep.warnings.push_back(wmsg);
+        }
+    } else {
+        // The reference is one of the first min(3, N) frames; each must carry the HAL profile.
+        for (int n = 0; n < std::min(3, used); ++n)
+            if (!burst.frames[size_t(n)].halNoiseProfile)
+                return invalid("no calibration and no HAL noise profile (frame " + std::to_string(n) + ")");
+    }
+
+    const size_t estimate = estimatePeakBytes(w, h, used, params);
+    rep.estimatedPeakBytes = estimate;
+    if (estimate > params.memoryBudgetBytes) {
+        const int fit = std::min({maxFramesWithinBudget(w, h, params), params.maxFrames, available});
+        return {StatusCode::kBudgetExceeded,
+                "estimated peak " + std::to_string(estimate) + " bytes for " + std::to_string(used) + " frames of " +
+                    std::to_string(w) + "x" + std::to_string(h) + " exceeds the memory budget of " +
+                    std::to_string(params.memoryBudgetBytes) + " bytes; the budget fits at most " + std::to_string(fit) +
+                    " frames"};
+    }
+    *usedOut = used;
+    return {};
+}
+
+Status Run::execute() {
+    rep.folder = burst.sourceFolder;
+    rep.cameraId = burst.cameraId;
+    rep.model = burst.model;
+    rep.framesAvailable = int(burst.frames.size());
+    int used = 0;
+    if (Status s = checks(&used); !s.ok()) return s;
+
+    const int w = burst.width, h = burst.height, gw = w / 2, gh = h / 2;
+    const size_t frameSize = size_t(w) * size_t(h);
+    // Only the frames used take part (the vector keeps its capacity; no copy).
+    burst.frames.resize(size_t(used));
+    burst.pixels.resize(frameSize * size_t(used));
+    Tracked frames(budget);
+    if (!frames.add(burst.pixels.size() * sizeof(uint16_t))) return overBudget("frames", burst.pixels.size() * 2, budget);
+
+    // Hot pixels (6.2), in place before anything else. Noise at the burst's ISO and exposure (frame 0; all frames
+    // agree within 1 %).
+    Clock::time_point t = Clock::now();
+    if (cal != nullptr) {
+        PlaneNoise n0;
+        if (Status s = noiseFor(cal, burst.frames.front(), &n0); !s.ok()) return s;
+        const std::vector<HotPixel> hot = activeHotPixels(*cal, n0, burst.frames.front().iso, burst.frames.front().exposureNs);
+        rep.hotPixelsCorrected = correctHotPixels(hot, w, h, used, burst.pixels.data());
+    }
+    rep.timingsMs.hotPixels = msSince(t);
+
+    // Reference (6.3): grey (pyramid level 0) of the first min(3, N) frames. Their pyramids are kept for alignment.
+    t = Clock::now();
+    const int candidates = used > 1 ? std::min(3, used) : 0;
+    std::vector<Pyramid> cached(static_cast<size_t>(candidates));
+    std::vector<double> sharp;
+    for (int n = 0; n < candidates; ++n) {
+        if (Status s = buildPyramid(burst.pixels.data() + frameSize * size_t(n), w, h, budget, &cached[size_t(n)]); !s.ok())
+            return s;
+        sharp.push_back(sharpness(cached[size_t(n)].levels[0]));
+    }
+    const int ref = used > 1 ? chooseReference(sharp) : 0;
+    if (ref < 0) return {StatusCode::kInternal, "no reference frame"};
+    rep.referenceIndex = ref;
+    const FrameMetadata& refMeta = burst.frames[size_t(ref)];
+    rep.timingsMs.reference = msSince(t);
+
+    PlaneNoise noise;
+    if (Status s = noiseFor(cal, refMeta, &noise); !s.ok()) return s;
+    rep.noiseSource = noise.source;
+    rep.isoUsed = noise.isoUsed;
+    rep.clamped = noise.clamped;
+    if (noise.clamped) {
+        const std::string msg = "ISO " + std::to_string(refMeta.iso) + " is outside the calibration; noise model clamped to ISO " +
+                                std::to_string(noise.isoUsed);
+        rep.calWarnings.push_back(msg);
+        rep.warnings.push_back(msg);
+    }
+
+    const ShadingDecision shading = shadingFor(cal);
+    rep.shadingApplied = shading.apply;
+    rep.shadingReason = shading.reason;
+    ColourSetup colour;
+    if (params.produceFinished) {
+        if (Status s = colourFor(refMeta, burst.color, burst.cfa, &colour); !s.ok()) return s;
+        rep.whiteBalanceGains = colour.wbPerPosition;
+        rep.matrixSource = colour.source;
+    }
+
+    // Alignment (6.4): per alternate, its pyramid (cached or built), align, residual statistics, release.
+    t = Clock::now();
+    const size_t tiles = size_t(gw / 8 + 1) * size_t(gh / 8 + 1);
+    std::vector<AlignmentField> fields(static_cast<size_t>(used));
+    Tracked records(budget);
+    const double refBlack = meanBlack(refMeta);
+    if (used > 1) {
+        const Pyramid& refPyr = cached[size_t(ref)];
+        for (int n = 0; n < used; ++n) {
+            if (!records.add(tiles * 8)) return overBudget("alignment record", tiles * 8, budget);
+            if (n == ref) {
+                fields[size_t(n)] = zeroField(gw, gh);
+            } else {
+                Pyramid built;
+                const Pyramid* alt = &built;
+                if (n < candidates) {
+                    alt = &cached[size_t(n)];
+                } else if (Status s = buildPyramid(burst.pixels.data() + frameSize * size_t(n), w, h, budget, &built); !s.ok()) {
+                    return s;
+                }
+                Tracked transient(budget);
+                const size_t transientBytes = alignTransientBytes(gw, gh);
+                if (!transient.add(transientBytes)) return overBudget("alignment temporaries", transientBytes, budget);
+                if (Status s = alignFrame(refPyr, *alt, params.align, &fields[size_t(n)]); !s.ok()) return s;
+                const ResidualStats st = residualStats(fields[size_t(n)], refPyr.levels[0], noise, refBlack);
+                rep.alignment.push_back({n, st.median, st.p90, st.meanOffsetPx, st.maxOffsetPx});
+                if (n < candidates) cached[size_t(n)] = Pyramid{};
+            }
+            // The merge needs only the offsets.
+            std::vector<float>().swap(fields[size_t(n)].distance);
+            records.release(tiles * 4);
+        }
+    }
+    cached.clear();
+    rep.timingsMs.align = msSince(t);
+
+    // Merge (6.5), then release the frames and the alignment records.
+    t = Clock::now();
+    std::optional<Image<float>> mergedOpt = Image<float>::allocate(budget, w, h, 1);
+    if (!mergedOpt) return overBudget("merged image", frameSize * sizeof(float), budget);
+    Image<float> merged = std::move(*mergedOpt);
+    if (used == 1) {
+        frameAboveBlack(burst.pixels.data(), refMeta, w, h, &merged);
+    } else {
+        Tracked mergeCopy(budget);
+        const size_t copyBytes = tiles * 4 * size_t(used) + 16 * size_t(used) + 64;   // offsets, blacks, noise
+        if (!mergeCopy.add(copyBytes)) return overBudget("merge offsets", copyBytes, budget);
+        if (Status s = mergeFrames(burst, fields, ref, noise, params.merge, &merged); !s.ok()) return s;
+    }
+    rep.framesMerged = used;
+    const FrameMetadata refKept = refMeta;   // burst.frames is released below
+    std::vector<AlignmentField>().swap(fields);
+    records.releaseAll();
+    std::vector<uint16_t>().swap(burst.pixels);
+    frames.releaseAll();
+    rep.timingsMs.merge = msSince(t);
+
+    // Linear output (6.7): DN above black over (white - black), scaled to 16 bits; the gain map it was finished with.
+    t = Clock::now();
+    Tracked linearBytes(budget);
+    if (params.produceLinear) {
+        const double span = double(refKept.whiteLevel) - meanBlack(refKept);
+        if (!std::isfinite(span) || !(span > 0))
+            return invalid("white level " + std::to_string(refKept.whiteLevel) + " is not above the black level");
+        size_t bytes = frameSize * sizeof(uint16_t);
+        if (shading.apply && cal != nullptr) bytes += cal->shading.gains.size() * sizeof(float);
+        if (!linearBytes.add(bytes)) return overBudget("linear output", bytes, budget);
+        LinearOutput lin;
+        lin.width = w;
+        lin.height = h;
+        lin.pixels.resize(frameSize);
+        const float* m = merged.data();
+        const double scale = 65535.0 / span;
+        for (size_t i = 0; i < frameSize; ++i)
+            lin.pixels[i] = uint16_t(std::lround(std::clamp(double(m[i]) * scale, 0.0, 65535.0)));
+        if (shading.apply && cal != nullptr) {
+            ShadingCalibration applied = cal->shading;
+            const double strength = params.finish.shadingStrength;
+            if (strength != 1.0)
+                for (float& g : applied.gains) g = float(std::pow(double(g), strength));
+            lin.appliedShading = std::move(applied);
+        }
+        out.linear = std::move(lin);
+    }
+    rep.timingsMs.finishOutput = msSince(t);
+
+    if (params.produceFinished) {
+        t = Clock::now();
+        std::optional<Image<float>> rgbOpt = Image<float>::allocate(budget, w, h, 3);
+        if (!rgbOpt) return overBudget("linear RGB", frameSize * 3 * sizeof(float), budget);
+        Image<float> rgb = std::move(*rgbOpt);
+        if (Status s = finishLinear(merged, refKept, burst.cfa, colour, cal, shading, params.finish, &rgb); !s.ok()) return s;
+        merged.reset();
+        rep.timingsMs.finishLinear = msSince(t);
+
+        t = Clock::now();
+        FinishedOutput fin;
+        double gain = 0;
+        if (Status s = toneAndOutput(std::move(rgb), burst.color, params.finish, budget, &fin, &gain); !s.ok()) return s;
+        rep.brightnessGain = gain;
+        out.finished = std::move(fin);
+        rep.timingsMs.toneMap = msSince(t);
+    }
+    return {};
+}
+
+}  // namespace
+
+PipelineOutput runPipeline(BurstInput&& burstIn, const Calibration* calibration, const ModeParams& params) {
+    PipelineOutput out;
+    ReportData rep;
+    const Clock::time_point t0 = Clock::now();
+    MemoryBudget budget(params.memoryBudgetBytes);
+    try {
+        BurstInput burst = std::move(burstIn);   // owned here; released after the merge
+        Run run{burst, calibration, params, budget, rep, out};
+        out.status = run.execute();
+    } catch (const std::bad_alloc&) {
+        out.status = {StatusCode::kInternal, "allocation failed"};
+    } catch (const std::exception& e) {
+        out.status = {StatusCode::kInternal, std::string("internal error: ") + e.what()};
+    } catch (...) {
+        out.status = {StatusCode::kInternal, "internal error"};
+    }
+    if (!out.status.ok()) {
+        out.linear.reset();
+        out.finished.reset();
+        rep.error = out.status;
+    }
+    rep.timingsMs.total = msSince(t0);
+    rep.trackedPeakBytes = budget.peak();
+    out.reportJson = renderReport(rep);
+    return out;
+}
+
+}  // namespace edgecam

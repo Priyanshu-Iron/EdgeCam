@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "report.h"
 #include "tiff.h"
 
 namespace fs = std::filesystem;
@@ -179,6 +180,56 @@ Status loadBurstFolder(const std::string& folder, int maxFrames, BurstInput* out
         return {StatusCode::kInternal, std::string("loadBurstFolder: ") + e.what()};
     } catch (...) {
         return {StatusCode::kInternal, "loadBurstFolder: unknown error"};
+    }
+}
+
+Status writeLinearDng(const std::string& path, const BurstInput& burstMetadata, const FrameMetadata& reference,
+                      const LinearOutput& linear) {
+    try {
+        const std::string where = "writeLinearDng " + path + ": ";
+        if (linear.width <= 0 || linear.height <= 0 || linear.pixels.size() != size_t(linear.width) * size_t(linear.height))
+            return {StatusCode::kInvalidInput, where + "linear output of " + std::to_string(linear.pixels.size()) +
+                                                   " pixels is not " + std::to_string(linear.width) + "x" +
+                                                   std::to_string(linear.height)};
+        tiff::DngWriteSpec spec;
+        spec.width = linear.width;
+        spec.height = linear.height;
+        spec.cfa = burstMetadata.cfa;
+        spec.pixels = linear.pixels.data();
+        spec.blackLevel = {0, 0, 0, 0};   // the data is DN above black (spec 6.7), scaled to 0..65535
+        spec.whiteLevel = 65535;
+        spec.asShotNeutral = reference.neutral;
+        spec.color = burstMetadata.color;
+        spec.exposureSeconds = double(reference.exposureNs) * 1e-9;
+        spec.iso = reference.iso;
+        spec.software = std::string("EdgeCam pipeline ") + kPipelineVersion;
+        if (linear.appliedShading) {
+            const ShadingCalibration& sh = *linear.appliedShading;
+            const int gw = sh.gridWidth, gh = sh.gridHeight;
+            if (gw < 2 || gh < 2 || sh.gains.size() != size_t(gw) * size_t(gh) * 4)
+                return {StatusCode::kInvalidInput, where + "applied shading has no valid " + std::to_string(gw) + "x" +
+                                                       std::to_string(gh) + " gain grid"};
+            // One GainMap per CFA position (row p / 2, column p % 2), on the calibration's corner-aligned grid.
+            for (int p = 0; p < 4; ++p) {
+                tiff::GainMapPlane plane;
+                plane.top = p / 2;
+                plane.left = p % 2;
+                plane.pointsV = gh;
+                plane.pointsH = gw;
+                plane.gains.resize(size_t(gw) * size_t(gh));
+                for (size_t i = 0; i < plane.gains.size(); ++i) plane.gains[i] = sh.gains[i * 4 + size_t(p)];
+                spec.gainMaps.push_back(std::move(plane));
+            }
+        }
+        Status s = tiff::writeDng(path, spec);
+        if (!s.ok()) return {StatusCode::kInvalidInput, where + s.message};
+        return {};
+    } catch (const std::bad_alloc&) {
+        return {StatusCode::kInternal, "writeLinearDng: out of memory"};
+    } catch (const std::exception& e) {
+        return {StatusCode::kInternal, std::string("writeLinearDng: ") + e.what()};
+    } catch (...) {
+        return {StatusCode::kInternal, "writeLinearDng: unknown error"};
     }
 }
 

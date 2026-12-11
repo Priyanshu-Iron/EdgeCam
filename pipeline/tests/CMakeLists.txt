@@ -20,6 +20,7 @@ add_executable(pipeline_tests
   colour_test.cpp
   finish_linear_test.cpp
   tone_test.cpp
+  pipeline_test.cpp
   synthetic.cpp
   halide_smoke_test.cpp
 )

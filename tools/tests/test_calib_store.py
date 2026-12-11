@@ -192,3 +192,18 @@ def test_absent_required_key_still_rejected(store):
     assert calib_store.validate(store) != []
     edit_json(store, lambda d: d["hotPixels"].pop("count"))
     assert any("hotPixels.count is missing" in p for p in calib_store.validate(store))
+
+
+# M1: a file key must be a bare name; no reader may follow it out of the camera folder.
+@pytest.mark.parametrize("key,real", [("hotPixels", "hotpixels.bin"), ("shading", "shading_gain.bin")])
+@pytest.mark.parametrize("bad", ["../{}", "/abs/{}", "sub/{}", "sub\\{}", ".", ".."])
+def test_file_key_must_be_bare_name(store, key, real, bad):
+    shutil.copy(store / real, store.parent / real)  # a real file the path would reach
+    name = bad.format(real)
+    if name.startswith("/abs/"):
+        name = str(store.parent / real)
+    edit_json(store, lambda d: d[key].update(file=name))
+    problems_for(store, f"{key}.file")
+    assert any("bare file name" in p for p in calib_store.validate(store))
+    with pytest.raises(calib_store.StoreError):
+        calib_store.read_store(store)

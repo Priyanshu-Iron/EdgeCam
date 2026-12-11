@@ -26,6 +26,12 @@ class StoreError(Exception):
     pass
 
 
+def is_bare_file_name(name):
+    """Spec 6.2: a `file` value names a file in the camera folder: no separator, not absolute, not . or .."""
+    return (isinstance(name, str) and name not in ("", ".", "..") and "/" not in name and "\\" not in name
+            and not Path(name).is_absolute())
+
+
 def write_store(camera_dir, doc, hot_pixels, shading_gains):
     camera_dir = Path(camera_dir)
     camera_dir.mkdir(parents=True, exist_ok=True)
@@ -159,7 +165,9 @@ def validate(camera_dir):
         if ok and st not in STATUSES:
             probs.append(f"{key}.status {st!r} is not one of {', '.join(STATUSES)}")
         _get(doc, f"{key}.reason", probs, _nullable(_is_str), "a string or null")
-        _get(doc, f"{key}.file", probs, _nullable(_is_str), "a string or null")
+        ok, name = _get(doc, f"{key}.file", probs, _nullable(_is_str), "a string or null")
+        if ok and name is not None and not is_bare_file_name(name):
+            probs.append(f"{key}.file {name!r} must be a bare file name (no path separator, not absolute, not . or ..)")
     _get(doc, "hotPixels.count", probs, _is_int, "an int")
     _get(doc, "hotPixels.detectionSigma", probs, _is_num, "a number")
     _get(doc, "hotPixels.isos", probs, lambda v: isinstance(v, list) and all(_is_int(x) for x in v), "a list of ints")
@@ -269,6 +277,8 @@ def _validate_hotpixels(camera_dir, doc, probs):
         probs.append("hotPixels.file is null but hotPixels.status is measured")
         return
     name = hp.get("file")
+    if not is_bare_file_name(name):
+        return  # reported by validate
     f = camera_dir / name
     if not f.is_file():
         probs.append(f"{name} is missing (hotPixels.status is measured)")
@@ -310,6 +320,8 @@ def _validate_shading(camera_dir, doc, probs):
         probs.append("shading.file is null but shading.status is measured")
         return
     name = sh.get("file")
+    if not is_bare_file_name(name):
+        return  # reported by validate
     f = camera_dir / name
     if not f.is_file():
         probs.append(f"{name} is missing (shading.status is measured)")

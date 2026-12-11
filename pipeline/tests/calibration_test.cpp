@@ -283,6 +283,27 @@ TEST_F(CalibrationLoader, MeasuredWithNullFileIsMalformed) {
     EXPECT_NE(r.message.find("hotPixels.file"), std::string::npos) << r.message;
 }
 
+// M1: a file key must be a bare file name; the loader never follows it out of the camera folder.
+TEST_F(CalibrationLoader, FileKeyMustBeABareName) {
+    fs::copy_file(dir_ / "hotpixels.bin", dir_.parent_path() / "hotpixels.bin", fs::copy_options::overwrite_existing);
+    const std::string absolute = (dir_.parent_path() / "hotpixels.bin").string();
+    for (const std::string& bad : {std::string("../hotpixels.bin"), absolute, std::string("sub/hotpixels.bin"),
+                                  std::string("sub\\hotpixels.bin"), std::string("."), std::string("..")}) {
+        for (const std::string& key : {std::string("hotPixels"), std::string("shading")}) {
+            const json original = readJson();
+            mutateJson([&](json& d) { d[key]["file"] = bad; });
+            const auto r = load();
+            EXPECT_EQ(r.error, CalibrationError::kMalformed) << key << " " << bad << ": " << r.message;
+            EXPECT_NE(r.message.find(key + ".file"), std::string::npos) << r.message;
+            EXPECT_NE(r.message.find("bare file name"), std::string::npos) << r.message;
+            EXPECT_FALSE(r.calibration.has_value());
+            writeJson(original);
+        }
+    }
+    std::error_code ec;
+    fs::remove(dir_.parent_path() / "hotpixels.bin", ec);
+}
+
 TEST_F(CalibrationLoader, TruncatedHotPixels) {
     auto data = readBytes(dir_ / "hotpixels.bin");
     data.resize(data.size() - 5);
@@ -390,6 +411,18 @@ TEST(CalibrationExternalStore, RefusesSchema2StoreWhenPresent) {
     const auto r = loadCalibration(dir);
     EXPECT_EQ(r.error, CalibrationError::kUnsupportedSchema) << r.message;
     EXPECT_EQ(r.message, "calibration schema 2 is not supported (expected 1)");
+    EXPECT_FALSE(r.calibration.has_value());
+}
+
+// A Python-written copy whose hotPixels.file or shading.file is not a bare name (the cross-reader check passes it
+// in); skipped unless EDGECAM_BAD_FILE_STORE is set.
+TEST(CalibrationExternalStore, RejectsBadFileStoreWhenPresent) {
+    const char* dir = std::getenv("EDGECAM_BAD_FILE_STORE");
+    if (dir == nullptr || dir[0] == '\0') GTEST_SKIP() << "EDGECAM_BAD_FILE_STORE not set";
+    const auto r = loadCalibration(dir);
+    EXPECT_EQ(r.error, CalibrationError::kMalformed) << r.message;
+    EXPECT_NE(r.message.find(".file"), std::string::npos) << r.message;
+    EXPECT_NE(r.message.find("bare file name"), std::string::npos) << r.message;
     EXPECT_FALSE(r.calibration.has_value());
 }
 

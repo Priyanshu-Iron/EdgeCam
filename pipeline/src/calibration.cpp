@@ -53,6 +53,12 @@ bool toInt64(const json& v, int64_t& out) {
     return false;
 }
 
+/** Spec 6.2: a `file` value names a file in the camera folder: no separator, not absolute, not . or .. */
+bool isBareFileName(const std::string& name) {
+    return !name.empty() && name != "." && name != ".." && name.find('/') == std::string::npos &&
+           name.find('\\') == std::string::npos && !fs::path(name).is_absolute();
+}
+
 bool toInt(const json& v, int& out) {
     int64_t w = 0;
     if (!toInt64(v, w) || w < std::numeric_limits<int>::min() || w > std::numeric_limits<int>::max()) return false;
@@ -168,6 +174,15 @@ public:
             return std::nullopt;
         }
         return v->get<std::string>();
+    }
+
+    /** A nullable `file` key: a string must be a bare file name. */
+    void optFileName(const json& parent, const std::string& path) {
+        const std::optional<std::string> name = optStr(parent, "file", path);
+        if (name && !isBareFileName(*name)) {
+            probs.push_back(path + " '" + *name +
+                            "' must be a bare file name (no path separator, not absolute, not . or ..)");
+        }
     }
 
     std::optional<double> optNum(const json& parent, const std::string& key, const std::string& path) {
@@ -379,7 +394,7 @@ Calibration readDocument(Reader& r, const json& doc) {
     const json& hp = r.obj(doc, "hotPixels", "hotPixels");
     c.hotPixelStatus = r.choice(hp, "status", "hotPixels.status", kStatuses);
     r.optStr(hp, "reason", "hotPixels.reason");
-    r.optStr(hp, "file", "hotPixels.file");
+    r.optFileName(hp, "hotPixels.file");
     r.integer(hp, "count", "hotPixels.count");
     c.hotPixelDetectionSigma = r.number(hp, "detectionSigma", "hotPixels.detectionSigma");
     if (const json* isos = r.arr(hp, "isos", "hotPixels.isos")) {
@@ -396,7 +411,7 @@ Calibration readDocument(Reader& r, const json& doc) {
     const json& sh = r.obj(doc, "shading", "shading");
     c.shading.status = r.choice(sh, "status", "shading.status", kStatuses);
     c.shading.reason = r.optStr(sh, "reason", "shading.reason").value_or("");
-    r.optStr(sh, "file", "shading.file");
+    r.optFileName(sh, "shading.file");
     c.shading.rawShadingApplied = r.optBool(sh, "rawShadingApplied", "shading.rawShadingApplied");
     r.optNumbers<4>(sh, "rawCornerToCentre", "shading.rawCornerToCentre");
     r.optNumbers<4>(sh, "halMapCornerToCentre", "shading.halMapCornerToCentre");
@@ -463,6 +478,10 @@ std::vector<unsigned char> readBinary(const fs::path& dir, const json& section, 
         return {};
     }
     name = it->get<std::string>();
+    if (!isBareFileName(name)) {
+        err = {CalibrationError::kMalformed, key + ".file '" + name + "' must be a bare file name"};
+        return {};
+    }
     const fs::path path = dir / name;
     std::error_code ec;
     if (!fs::is_regular_file(path, ec)) {

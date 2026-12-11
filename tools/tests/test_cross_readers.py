@@ -101,3 +101,40 @@ def test_all_readers_agree(tooling, tmp_path):
     out = _run(["ctest", "--preset", "host", "-R", "RefusesSchema2StoreWhenPresent", "-V"], pipe, env)
     assert "Passed" in out and "SKIPPED" not in out, out[-2000:]
     _kotlin_leg(gradlew, "externalSchema2StoreIsUnsupported", env)
+
+
+def _bad_file_stores(tmp_path):
+    """Python-written copies of the fixture whose file key is not a bare name; each named file really exists."""
+    out = {}
+    for label, key, real, name in [
+        ("parent", "hotPixels", "hotpixels.bin", "../hotpixels.bin"),
+        ("absolute", "shading", "shading_gain.bin", None),
+        ("subfolder", "hotPixels", "hotpixels.bin", "sub/hotpixels.bin"),
+        ("dotdot", "shading", "shading_gain.bin", ".."),
+    ]:
+        parent = tmp_path / f"bad_{label}"
+        d = parent / "0"
+        shutil.copytree(FIXTURE, d)
+        shutil.copy(d / real, parent / real)
+        (d / "sub").mkdir()
+        shutil.copy(d / real, d / "sub" / real)
+        doc, hot, gains = calib_store.read_store(d)
+        calib_store.write_store(d, doc, hot, gains)  # Python writes the store, then the key is pointed elsewhere
+        p = d / "calibration.json"
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        doc[key]["file"] = str((parent / real).resolve()) if name is None else name
+        p.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+        out[label] = d
+    return out
+
+
+def test_all_readers_reject_non_bare_file_names(tooling, tmp_path):
+    """M1: Python, C++ and Kotlin all refuse the same Python-written stores whose file key leaves the camera folder."""
+    pipe, gradlew = tooling
+    for label, d in _bad_file_stores(tmp_path).items():
+        probs = calib_store.validate(d)
+        assert any(".file" in p and "bare file name" in p for p in probs), (label, probs)
+        env = dict(os.environ, EDGECAM_BAD_FILE_STORE=str(d))
+        out = _run(["ctest", "--preset", "host", "-R", "RejectsBadFileStoreWhenPresent", "-V"], pipe, env)
+        assert "Passed" in out and "SKIPPED" not in out and "Skipped" not in out, f"C++ {label}:\n{out[-2000:]}"
+        _kotlin_leg(gradlew, "externalBadFileStoreIsInvalid", env)

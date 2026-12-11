@@ -20,15 +20,13 @@ from edgecam_tools.shift import MIN_PEAK_SHARPNESS, estimate_shift_quality  # no
 GREEN_PLANES = {"RGGB": 1, "GRBG": 0, "GBRG": 0, "BGGR": 1}  # first green in planes() order
 
 
-def profile_focal_px(data: Path):
+def profile_focal_px(data: Path, camera_id: str):
     path = data / "profile" / "device_profile.json"
     if not path.exists():
         return None
-    for camera in json.loads(path.read_text()).get("cameras", {}).values():
-        value = camera.get("tests", {}).get("ois", {}).get("evidence", {}).get("focalLengthPx")
-        if isinstance(value, (int, float)) and value > 0:
-            return float(value)
-    return None
+    camera = json.loads(path.read_text()).get("cameras", {}).get(camera_id, {})
+    value = camera.get("tests", {}).get("ois", {}).get("evidence", {}).get("focalLengthPx")
+    return float(value) if isinstance(value, (int, float)) and value > 0 else None
 
 
 def crop_origin(width: int, height: int, cw: int, ch: int) -> tuple:
@@ -40,8 +38,9 @@ def gyro_speed(gyro: list, t_from: float, t_to: float, focal_px: float):
     return sum(v) / len(v) if v else None
 
 
-def process(folder: Path, out: Path, stride: int, crop: tuple, focal_px: float) -> dict:
+def process(folder: Path, out: Path, stride: int, crop: tuple, focal_arg, data: Path) -> dict:
     manifest = burst.load_manifest(folder)
+    focal_px = focal_arg if focal_arg is not None else profile_focal_px(data, str(manifest.get("cameraId", "0")))
     cfa = manifest.get("cfa", "RGGB")
     frames = [(i, f) for i, f in enumerate(manifest["frames"]) if f.get("file") and (folder / f["file"]).exists()]
     chosen = [(i, f) for i, f in frames if i % stride == 0]
@@ -72,7 +71,7 @@ def process(folder: Path, out: Path, stride: int, crop: tuple, focal_px: float) 
         pairs.append({"from": chosen[k][0], "to": chosen[k + 1][0], "measuredPxPerS": measured,
                       "gyroPxPerS": gyro_speed(gyro, times[k], times[k + 1], focal_px)})
     first = chosen[0][1] if chosen else {}
-    return {"name": folder.name, "width": min(cw, manifest["width"]), "height": min(ch, manifest["height"]),
+    return {"name": folder.name, "focalPx": focal_px, "width": min(cw, manifest["width"]), "height": min(ch, manifest["height"]),
             "black": [float(v) for v in first.get("dynamicBlackLevel", first.get("blackLevel", [0, 0, 0, 0]))],
             "frames": entries, "pairs": pairs}
 
@@ -85,18 +84,19 @@ def main(argv: list) -> int:
     ap.add_argument("--focal-px", type=float)
     ap.add_argument("bursts", nargs="+")
     args = ap.parse_args(argv)
+    data = Path(os.environ.get("EDGECAM_DATA", str(Path.home() / "EdgeCamData")))
     focal = args.focal_px
     if focal is None:
-        focal = profile_focal_px(Path(os.environ.get("EDGECAM_DATA", str(Path.home() / "EdgeCamData"))))
-    if focal is None:
-        print("no --focal-px and no focalLengthPx in $EDGECAM_DATA/profile/device_profile.json")
-        return 2
+        cameras = {str(burst.load_manifest(Path(b)).get("cameraId", "0")) for b in args.bursts}
+        if any(profile_focal_px(data, c) is None for c in cameras):
+            print("no --focal-px and no focalLengthPx for the burst's camera in $EDGECAM_DATA/profile/device_profile.json")
+            return 2
     cw, ch = (int(v) for v in args.crop.lower().split("x"))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    bursts = [process(Path(b), out, args.stride, (cw, ch), focal) for b in args.bursts]
+    bursts = [process(Path(b), out, args.stride, (cw, ch), focal, data) for b in args.bursts]
     (out / "fixture.json").write_text(json.dumps(
-        {"focalPx": focal, "crop": [cw, ch], "stride": args.stride, "bursts": bursts}, indent=1, allow_nan=False))
+        {"focalPx": focal if focal is not None else bursts[0]["focalPx"], "crop": [cw, ch], "stride": args.stride, "bursts": bursts}, indent=1, allow_nan=False))
     return 0
 
 

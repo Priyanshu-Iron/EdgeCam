@@ -124,8 +124,40 @@ class MotionMeterTest {
     fun staticPeriodicSceneDoesNotRunAway() {
         val f = meter.flow(periodicThumb(1, 0), periodicThumb(2, dt))
         assertTrue(f == null || f.globalSpeedPxPerS <= 15.0, "global ${f?.globalSpeedPxPerS} valid ${f?.validFraction}")
-        val noPenalty = MotionMeter(MotionTuning(offsetPenalty = 0.0)).flow(periodicThumb(1, 0), periodicThumb(2, dt))
+        val noPenalty = MotionMeter(MotionTuning(offsetPenalty = 0.0, neighbourAgreement = 0)).flow(periodicThumb(1, 0), periodicThumb(2, dt))
         assertTrue(noPenalty != null && noPenalty.globalSpeedPxPerS > 100.0, "scenario no longer reproduces the failure without the penalty")
+    }
+
+    /** Pure noise has no distinct best match: tiles that pass the texture and distance gates must still be rejected. */
+    @Test
+    fun noiseOnlyTilesAreRejectedByDistinctGate() {
+        fun noise(seed: Long, ts: Long): Thumbnail {
+            val r = Random(seed)
+            return Thumbnail(512, 384, FloatArray(512 * 384) { (60 + 10 * r.nextGaussian()).toFloat() }, ts)
+        }
+        val a = noise(1, 0)
+        val b = noise(2, dt)
+        val loose = MotionTuning(textureRatio = 0.9)
+        assertNull(MotionMeter(loose).flow(a, b))
+        val ungated = MotionMeter(loose.copy(distinctRatio = 1e9, neighbourAgreement = 0)).flow(a, b)
+        assertNotNull(ungated, "scenario no longer reproduces the failure without the distinctness gate")
+    }
+
+    /** A noise-free ramp has distance 0 at every offset after mean removal: not a match, whatever the true shift. */
+    @Test
+    fun noiseFreeRampIsIndistinct() {
+        fun ramp(sx: Int, sy: Int, ts: Long) = Thumbnail(512, 384, FloatArray(512 * 384) { i -> 8f * (i % 512 - sx) + 4f * (i / 512 - sy) }, ts)
+        // Only the 52 border tiles of the 16x12 grid may be valid: their clamped samples break the plateau, interior tiles must not.
+        val f = meter.flow(ramp(0, 0, 0), ramp(3, 1, dt))
+        assertTrue(f == null || f.validTiles <= 52, "interior tiles valid: ${f?.validTiles}")
+    }
+
+    /** Pins the reach of the coarse-level penalty: 16 thumbnail px per frame (480 px/s) must still be tracked. */
+    @Test
+    fun largeShiftWithinReachIsTracked() {
+        val a = SyntheticRaw.thumb(1024, 768, 0.0, 0.0, 3.0, 1, 0)
+        val b = SyntheticRaw.thumb(1024, 768, 64.0, 0.0, 3.0, 2, dt)
+        near(480.0, assertNotNull(meter.flow(a, b)).globalSpeedPxPerS, 0.1)
     }
 
     @Test
@@ -134,6 +166,8 @@ class MotionMeterTest {
         val raw = SyntheticRaw.thumb(1024, 768, 16.0, -8.0, 3.0, 2, dt)
         val b = Thumbnail(raw.width, raw.height, FloatArray(raw.pixels.size) { raw.pixels[it] + 30f }, raw.timestampNs)
         near(134.16, assertNotNull(meter.flow(a, b)).subjectSpeedPxPerS, 0.10)
+        // Without mean removal the step alone would cost 30 DN of distance per sample, far above the 2.5 x gate limit.
+        assertTrue(30.0 > MotionTuning().matchSadFactor * maxOf(meter.noiseSigma(b), MotionTuning().sigmaFloor))
     }
 
     @Test

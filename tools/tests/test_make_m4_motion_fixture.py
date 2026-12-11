@@ -50,7 +50,7 @@ def test_focal_from_profile(tmp_path):
     data = tmp_path / "data"
     (data / "profile").mkdir(parents=True)
     (data / "profile" / "device_profile.json").write_text(json.dumps(
-        {"cameras": {"0": {"tests": {"ois": {"evidence": {"focalLengthPx": 1234.5}}}}}}))
+        {"cameras": {"1": {"tests": {"ois": {"evidence": {"focalLengthPx": 999.0}}}}, "0": {"tests": {"ois": {"evidence": {"focalLengthPx": 1234.5}}}}}}))
     r = _run(tmp_path, env_data=data)
     assert r.returncode == 0, r.stderr
     assert json.loads((tmp_path / "out" / "fixture.json").read_text())["focalPx"] == 1234.5

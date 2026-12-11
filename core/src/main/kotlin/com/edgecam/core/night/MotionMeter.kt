@@ -22,6 +22,9 @@ data class MotionTuning(
     val distinctRatio: Double = 0.8,
     /** At levels above L0 the distance gains offsetPenalty x gate sigma per pixel of |dx| + |dy|, so periodic textures and noise do not pull the search away from zero. */
     val offsetPenalty: Double = 0.5,
+    /** Offset-agreement tolerance (thumbnail px) and the number of valid 8-neighbours that must agree with a tile; both reject isolated false matches. */
+    val neighbourTolerance: Double = 1.0,
+    val neighbourAgreement: Int = 2,
 )
 
 data class FlowEstimate(
@@ -29,7 +32,10 @@ data class FlowEstimate(
     val noiseSigma: Double, val validTiles: Int, val tiles: Int,
 )
 
-/** Block-matching flow between two thumbnails. Not thread-safe: one per camera thread. */
+/**
+ * Block-matching flow between two thumbnails. Not thread-safe: one per camera thread. The previous frame's pyramid is
+ * cached by thumbnail identity, so a Thumbnail (and its pixel array) must not be mutated or reused once passed to flow.
+ */
 class MotionMeter(private val tuning: MotionTuning = MotionTuning()) {
     private class Level(val w: Int, val h: Int, val px: FloatArray)
 
@@ -156,6 +162,8 @@ class MotionMeter(private val tuning: MotionTuning = MotionTuning()) {
         val n = tx * ty
         val speeds = DoubleArray(n)
         val weights = DoubleArray(n)
+        val vx = DoubleArray(n)
+        val vy = DoubleArray(n)
         var valid = 0
         for (j in 0 until ty) for (i in 0 until tx) {
             val cx0 = i * t.tile + t.tile / 2.0
@@ -185,16 +193,18 @@ class MotionMeter(private val tuning: MotionTuning = MotionTuning()) {
                     if (better) { bd = d; bx = dx; by = dy }
                 }
                 ox = bx; oy = by; bestD = bd
-                val windowMean = windowSum / ((2 * t.radius + 1) * (2 * t.radius + 1))
                 if (l == 0) {
+                    val windowMean = windowSum / ((2 * t.radius + 1) * (2 * t.radius + 1))
                     val s0 = bd
                     val fx = subPixel(sad(curL[0], prevL[0], x0, y0, s, bx - 1, by), s0, sad(curL[0], prevL[0], x0, y0, s, bx + 1, by))
                     val fy = subPixel(sad(curL[0], prevL[0], x0, y0, s, bx, by - 1), s0, sad(curL[0], prevL[0], x0, y0, s, bx, by + 1))
                     val idx = j * tx + i
                     val ge = gradientEnergy(prevL[0], i * t.tile, j * t.tile, t.tile)
-                    val ok = ge >= texThresh && bestD <= sadThresh && bestD <= t.distinctRatio * windowMean
+                    val ok = ge >= texThresh && bestD <= sadThresh && bestD < t.distinctRatio * windowMean &&
+                        maxOf(abs(bx - sx), abs(by - sy)) < t.radius
                     if (ok) {
                         valid++
+                        vx[idx] = bx + fx; vy[idx] = by + fy
                         speeds[idx] = 4 * hypot(bx + fx, by + fy) / dtS
                         val ux = cx0 / current.width - 0.5
                         val uy = cy0 / current.height - 0.5
@@ -205,7 +215,21 @@ class MotionMeter(private val tuning: MotionTuning = MotionTuning()) {
                 }
             }
         }
-        if (valid.toDouble() / n < t.minValidFraction || valid == 0) return null
+        // Spatial consistency: an isolated tile whose offset no neighbour shares is a false match.
+        val gated = valid
+        val drop = BooleanArray(n)
+        for (j in 0 until ty) for (i in 0 until tx) {
+            val idx = j * tx + i
+            if (weights[idx] < 0) continue
+            var agree = 0
+            for (nj in maxOf(j - 1, 0)..minOf(j + 1, ty - 1)) for (ni in maxOf(i - 1, 0)..minOf(i + 1, tx - 1)) {
+                val o = nj * tx + ni
+                if (o != idx && weights[o] >= 0 && hypot(vx[o] - vx[idx], vy[o] - vy[idx]) <= t.neighbourTolerance) agree++
+            }
+            if (agree < t.neighbourAgreement) drop[idx] = true
+        }
+        for (idx in 0 until n) if (drop[idx]) { weights[idx] = -1.0; valid-- }
+        if (gated.toDouble() / n < t.minValidFraction || valid == 0) return null
         val vs = DoubleArray(valid)
         val ws = DoubleArray(valid)
         var k = 0

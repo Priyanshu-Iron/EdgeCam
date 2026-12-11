@@ -76,6 +76,19 @@ def parse_time_l(stderr: str) -> dict:
     return {"wall_s": float(wall.group(1)) if wall else None, "max_rss_bytes": int(rss.group(1)) if rss else None}
 
 
+def cli_error_message(stderr: str, report_path: Path) -> str:
+    """The CLI's error text: `error.message` from report.json when present, else the last stderr line starting
+    `pipeline-cli:` (the usage text and /usr/bin/time -l counters that follow it are skipped), else "no message"."""
+    try:
+        err = json.loads(Path(report_path).read_text()).get("error")
+        if isinstance(err, dict) and isinstance(err.get("message"), str) and err["message"].strip():
+            return err["message"].strip()
+    except (OSError, ValueError, AttributeError):
+        pass
+    tagged = [ln.strip() for ln in stderr.splitlines() if ln.strip().startswith("pipeline-cli:")]
+    return tagged[-1] if tagged else "no message"
+
+
 def alignment_summary(report: dict) -> dict:
     entries = [e for e in report.get("alignment") or [] if isinstance(e, dict)]
     med = [e["medianResidualRatio"] for e in entries if e.get("medianResidualRatio") is not None]
@@ -114,8 +127,7 @@ def evaluate_burst(cli: Path, burst_dir: Path, calibration, out_dir: Path, max_f
     timing = parse_time_l(proc.stderr)
     row["wallS"], row["maxRssBytes"] = timing["wall_s"], timing["max_rss_bytes"]
     if proc.returncode != 0:
-        lines = [ln for ln in proc.stderr.splitlines() if ln.strip() and "real" not in ln and "maximum resident" not in ln]
-        row["error"] = f"exit {proc.returncode}: {lines[0].strip() if lines else 'no message'}"
+        row["error"] = f"exit {proc.returncode}: {cli_error_message(proc.stderr, out_dir / 'report.json')}"
         return row
     try:
         report = json.loads((out_dir / "report.json").read_text())

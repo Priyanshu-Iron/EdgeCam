@@ -18,6 +18,7 @@ import com.edgecam.camera.probe.RunSequencer
 import com.edgecam.core.BurstStore
 import com.edgecam.core.ProfileStore
 import com.edgecam.core.calibration.CalibrationLoad
+import com.edgecam.core.calibration.CalibrationRunOutcome
 import com.edgecam.core.calibration.CalibrationRunStore
 import com.edgecam.core.calibration.CalibrationStore
 import com.edgecam.core.probe.ProbeRunner
@@ -70,9 +71,9 @@ class CalibrationViewModel(application: Application) : AndroidViewModel(applicat
     val error: StateFlow<String?> = _error.asStateFlow()
     private val _view = MutableStateFlow<CalibrationView?>(null)
     val view: StateFlow<CalibrationView?> = _view.asStateFlow()
-    private val _savedRun = MutableStateFlow<String?>(null)
-    /** The id of the run that just finished all its flows, for the "Run <runId> saved" line. */
-    val savedRun: StateFlow<String?> = _savedRun.asStateFlow()
+    private val _outcome = MutableStateFlow<CalibrationRunOutcome?>(null)
+    /** Each flow's verdict after a run stops, read from the run manifest; null before any run. */
+    val outcome: StateFlow<CalibrationRunOutcome?> = _outcome.asStateFlow()
     private val _canContinue = MutableStateFlow(false)
     val canContinue: StateFlow<Boolean> = _canContinue.asStateFlow()
 
@@ -108,7 +109,7 @@ class CalibrationViewModel(application: Application) : AndroidViewModel(applicat
             _error.value = null
             try {
                 val notes = store.importIncoming().filterValues { it !is CalibrationLoad.Loaded }
-                    .flatMap { (id, load) -> CalibrationStore.summary(id, load).map { (label, text) -> "Incoming $id: $label" to text } }
+                    .flatMap { (id, load) -> CalibrationStore.summary(id, load, incoming = true).map { (label, text) -> "Incoming $id: $label" to text } }
                 _view.value = CalibrationView(notes, CalibrationStore.summary(cameraId, store.load(cameraId)))
                 _canContinue.value = unfinished(cameraId) != null
             } catch (e: Exception) {
@@ -121,7 +122,7 @@ class CalibrationViewModel(application: Application) : AndroidViewModel(applicat
     /** Starts a new run of [session] on [cameraId]. */
     fun startNew(cameraId: String, session: CalibrationSession) {
         _error.value = null
-        _savedRun.value = null
+        _outcome.value = null
         launchRun(cameraId, session) {
             CalibrationRunStore.create(
                 runsRoot, LocalDateTime.now(), cameraId, appVersion(), Build.MODEL, Build.FINGERPRINT, session.id,
@@ -132,7 +133,7 @@ class CalibrationViewModel(application: Application) : AndroidViewModel(applicat
     /** Resumes the newest unfinished run of either session, in the session recorded in its manifest. */
     fun continueRun(cameraId: String) {
         _error.value = null
-        _savedRun.value = null
+        _outcome.value = null
         val run = unfinished(cameraId) ?: return
         val session = CalibrationSession.entries.first { it.id == run.manifest().session }
         launchRun(cameraId, session) { run }
@@ -161,7 +162,9 @@ class CalibrationViewModel(application: Application) : AndroidViewModel(applicat
                         val mirror = launch { newRunner.state.collect { _state.value = it } }
                         try {
                             newRunner.runAll(cameraId, resume = true)
-                            if (newRunner.state.value is ProbeState.Done) _savedRun.value = run.manifest().runId
+                            if (newRunner.state.value is ProbeState.Done) {
+                                _outcome.value = CalibrationRunOutcome.of(run.manifest(), session.flows)
+                            }
                         } finally {
                             mirror.cancel()
                             if (sequencer.handle === handle) _state.value = newRunner.state.value

@@ -32,7 +32,7 @@ fun CalibrationScreen() {
     val state by vm.state.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     val view by vm.view.collectAsStateWithLifecycle()
-    val savedRun by vm.savedRun.collectAsStateWithLifecycle()
+    val outcome by vm.outcome.collectAsStateWithLifecycle()
     val canContinue by vm.canContinue.collectAsStateWithLifecycle()
     val running by vm.running.collectAsStateWithLifecycle()
     val gateBusy by CameraGate.busy.collectAsStateWithLifecycle()
@@ -82,10 +82,13 @@ fun CalibrationScreen() {
         }
         item {
             androidx.compose.foundation.layout.Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RunProgress(state, onReady = { vm.confirmSetup() })
+                RunProgress(state, onReady = { vm.confirmSetup() }, done = { if (outcome?.allWorked == false) "Finished with problems" else "Done" })
             }
         }
-        savedRun?.let { id -> item { Text("Run $id saved. Pull it with tools/pull.sh --calibration-runs.") } }
+        outcome?.let { o ->
+            item { Text(o.headline, color = if (o.allWorked) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error) }
+            items(o.steps) { (flow, text) -> LabeledValue(flow, text) }
+        }
         error?.let { message -> item { Text(message, color = MaterialTheme.colorScheme.error) } }
     }
 }

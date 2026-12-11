@@ -135,6 +135,7 @@ TEST(Tiff, RoundTrip) {
     EXPECT_EQ(h.height, 48);
     EXPECT_EQ(h.bitsPerSample, 16);
     EXPECT_EQ(h.whiteLevel, 65535);
+    EXPECT_TRUE(h.hasAsShotNeutral);
     ASSERT_TRUE(cfaFromPattern(h.cfaPattern).has_value());
     EXPECT_EQ(*cfaFromPattern(h.cfaPattern), Cfa::kGBRG);
     EXPECT_NEAR(h.asShotNeutral[0], 0.667f, 1e-6);
@@ -158,6 +159,69 @@ TEST(Tiff, RoundTrip) {
     std::vector<uint16_t> back(64 * 48, 0xBEEF);
     ASSERT_TRUE(readDngPixels(path, h, back.data()).ok());
     EXPECT_EQ(back, px);
+}
+
+TEST(Tiff, BlackLevelRoundTrips) {
+    const auto px = testPixels(64, 48);
+    DngWriteSpec spec = roundTripSpec(px.data());
+    spec.blackLevel = {64, 65, 66, 67};
+    spec.whiteLevel = 1023;
+    const std::string path = tempPath("black.dng");
+    ASSERT_TRUE(writeDng(path, spec).ok());
+    DngHeader h;
+    ASSERT_TRUE(readDngHeader(path, &h).ok());
+    ASSERT_EQ(h.blackLevel.size(), 4u);
+    EXPECT_NEAR(h.blackLevel[0], 64, 1e-6);
+    EXPECT_NEAR(h.blackLevel[3], 67, 1e-6);
+    EXPECT_EQ(h.whiteLevel, 1023);
+
+    spec.blackLevel = {};
+    spec.whiteLevel = 1023 - 64;   // black-subtracted data: white = whiteLevel - black
+    ASSERT_TRUE(writeDng(path, spec).ok());
+    ASSERT_TRUE(readDngHeader(path, &h).ok());
+    EXPECT_EQ(h.whiteLevel, 959);
+    EXPECT_NEAR(h.blackLevel[0], 0, 1e-12);
+
+    spec.blackLevel = {2000, 0, 0, 0};
+    EXPECT_EQ(writeDng(path, spec).code, StatusCode::kInvalidInput);
+}
+
+TEST(Tiff, AsShotNeutralValidated) {
+    const auto px = testPixels(64, 48);
+    DngWriteSpec spec = roundTripSpec(px.data());
+    const std::string path = tempPath("neutral.dng");
+    ASSERT_TRUE(writeDng(path, spec).ok());
+    DngHeader h;
+    ASSERT_TRUE(readDngHeader(path, &h).ok());
+    EXPECT_TRUE(h.hasAsShotNeutral);
+
+    // Zero neutral is refused, naming the tag.
+    spec.asShotNeutral = {0.f, 1.f, 0.7f};
+    ASSERT_TRUE(writeDng(path, spec).ok());
+    Status st = readDngHeader(path, &h);
+    EXPECT_EQ(st.code, StatusCode::kInvalidInput);
+    EXPECT_NE(st.message.find("AsShotNeutral"), std::string::npos);
+
+    // Absent tag: no fake value. Patch the tag number of the entry so it is not recognised.
+    spec.asShotNeutral = {0.667f, 1.f, 0.713f};
+    ASSERT_TRUE(writeDng(path, spec).ok());
+    std::vector<uint8_t> bytes = slurp(path);
+    const uint32_t ifd = bytes[4] | (bytes[5] << 8) | (bytes[6] << 16) | (uint32_t(bytes[7]) << 24);
+    const uint32_t n = bytes[ifd] | (bytes[ifd + 1] << 8);
+    bool patched = false;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint8_t* e = &bytes[ifd + 2 + 12 * i];
+        if (e[0] == (50728 & 0xFF) && e[1] == (50728 >> 8)) { e[0] = 0x01; e[1] = 0xC0; patched = true; }
+    }
+    ASSERT_TRUE(patched);
+    spit(path, bytes);
+    ASSERT_TRUE(readDngHeader(path, &h).ok());
+    EXPECT_FALSE(h.hasAsShotNeutral);
+
+    // NaN neutral.
+    spec.asShotNeutral = {std::nanf(""), 1.f, 0.7f};
+    ASSERT_TRUE(writeDng(path, spec).ok());
+    EXPECT_EQ(readDngHeader(path, &h).code, StatusCode::kInvalidInput);
 }
 
 TEST(Tiff, WriterWithGainMapsRoundTrips) {
@@ -272,6 +336,7 @@ TEST(Tiff, GainMapOpcodeLayout) {
     EXPECT_EQ(be32(0), 1u);               // opcode count
     EXPECT_EQ(be32(4), 9u);               // GainMap
     EXPECT_EQ(be32(8), 0x01030000u);      // version 1.3.0.0
+    EXPECT_EQ(be32(12), 0u);              // flags
     EXPECT_EQ(be32(16), 92u);             // parameter size
     EXPECT_EQ(be32(20), 0u);              // Top
     EXPECT_EQ(be32(24), 0u);              // Left

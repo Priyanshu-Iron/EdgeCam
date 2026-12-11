@@ -17,7 +17,8 @@ namespace edgecam::tiff {
 struct DngHeader {
     int width = 0, height = 0, bitsPerSample = 0;
     std::array<uint8_t, 4> cfaPattern{};          // CFAPattern bytes, 0 = R, 1 = G, 2 = B, CFA position order
-    std::array<float, 3> asShotNeutral{};
+    bool hasAsShotNeutral = false;                // false when the file has no AsShotNeutral tag (asShotNeutral is then zeros)
+    std::array<float, 3> asShotNeutral{};         // finite and positive when hasAsShotNeutral
     std::vector<double> blackLevel;               // as stored (repeat 2x2 gives 4)
     int whiteLevel = 0;
     DngColorInfo color;
@@ -35,7 +36,12 @@ struct GainMapPlane { int top = 0, left = 0; int pointsV = 0, pointsH = 0; std::
 
 struct DngWriteSpec {
     int width = 0, height = 0; Cfa cfa = Cfa::kRGGB;
-    const uint16_t* pixels = nullptr; int whiteLevel = 65535;
+    const uint16_t* pixels = nullptr;
+    // Pixels are the DN stored in the file. blackLevel (CFA position order, default 0) is written as BlackLevel with
+    // BlackLevelRepeatDim 2x2 and whiteLevel as WhiteLevel, both in the same DN scale as the pixels. A GainMap in
+    // OpcodeList2 applies after black subtraction, per the DNG spec, so merged output (black 0) uses blackLevel 0.
+    std::array<double, 4> blackLevel{};
+    int whiteLevel = 65535;
     std::array<float, 3> asShotNeutral{}; DngColorInfo color;
     double exposureSeconds = 0; int iso = 0; std::string software;
     std::vector<GainMapPlane> gainMaps;           // empty = no OpcodeList2

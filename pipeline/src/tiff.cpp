@@ -348,14 +348,17 @@ Status readDngHeader(const std::string& path, DngHeader* out) {
             h.cfaPattern[size_t(i)] = uint8_t(p[size_t(i)]);
         }
 
-        h.asShotNeutral = {1.f, 1.f, 1.f};
         if (const Entry* e = f.get(kTagAsShotNeutral)) {
             std::vector<double> v;
             if (e->count != 3 || !t.numbers(*e, 3, &v)) return fail("AsShotNeutral (50728) must be 3 numbers");
-            for (size_t i = 0; i < 3; ++i) h.asShotNeutral[i] = float(v[i]);
+            for (size_t i = 0; i < 3; ++i) {
+                if (!std::isfinite(v[i]) || !(v[i] > 0) || v[i] > 1e6) return fail("AsShotNeutral (50728) must be finite and positive");
+                h.asShotNeutral[i] = float(v[i]);
+            }
+            h.hasAsShotNeutral = true;
         }
         if (const Entry* e = f.get(kTagBlackLevel)) {
-            if (!t.numbers(*e, 4096, &h.blackLevel)) return fail("BlackLevel (50714) unreadable");
+            if ((e->count != 1 && e->count != 4) || !t.numbers(*e, 4, &h.blackLevel)) return fail("BlackLevel (50714) must be 1 or 4 numbers");
         }
         h.whiteLevel = 65535;
         if (const Entry* e = f.get(kTagWhiteLevel)) {
@@ -369,10 +372,8 @@ Status readDngHeader(const std::string& path, DngHeader* out) {
         if (!matrix<9>(t, f, kTagColorMatrix2, &c.colorMatrix2)) return fail("ColorMatrix2 (50722) must be 9 numbers");
         if (!matrix<9>(t, f, kTagForwardMatrix1, &c.forwardMatrix1)) return fail("ForwardMatrix1 (50964) must be 9 numbers");
         if (!matrix<9>(t, f, kTagForwardMatrix2, &c.forwardMatrix2)) return fail("ForwardMatrix2 (50965) must be 9 numbers");
-        uint64_t v = 0;
         if (const Entry* e = f.get(kTagIlluminant1)) { std::vector<uint64_t> a; if (t.uints(*e, 1, &a) && !a.empty()) c.calibrationIlluminant1 = int(a[0]); }
         if (const Entry* e = f.get(kTagIlluminant2)) { std::vector<uint64_t> a; if (t.uints(*e, 1, &a) && !a.empty()) c.calibrationIlluminant2 = int(a[0]); }
-        (void)v;
         auto pair = [&](uint16_t tag, std::array<int, 2>* dst) {
             const Entry* e = f.get(tag);
             if (e == nullptr) return true;
@@ -383,6 +384,11 @@ Status readDngHeader(const std::string& path, DngHeader* out) {
         };
         if (!pair(kTagCropOrigin, &c.defaultCropOrigin)) return fail("DefaultCropOrigin (50719) must be 2 non-negative numbers");
         if (!pair(kTagCropSize, &c.defaultCropSize)) return fail("DefaultCropSize (50720) must be 2 non-negative numbers");
+        for (int i = 0; i < 2; ++i) {
+            const int dim = i == 0 ? h.width : h.height;
+            if (c.defaultCropSize[size_t(i)] > 0 && int64_t(c.defaultCropOrigin[size_t(i)]) + c.defaultCropSize[size_t(i)] > dim)
+                return fail("DefaultCropOrigin/DefaultCropSize (50719/50720) lie outside the image");
+        }
         if (const Entry* e = f.get(kTagMake)) t.text(*e, &c.make);
         if (const Entry* e = f.get(kTagModel)) t.text(*e, &c.model);
         if (const Entry* e = f.get(kTagUniqueModel)) t.text(*e, &c.uniqueCameraModel);
@@ -517,7 +523,7 @@ std::vector<uint8_t> encodeGainMapOpcodes(const std::vector<GainMapPlane>& plane
         const uint32_t n = uint32_t(p.pointsV) * uint32_t(p.pointsH);
         putBe32(&o, 9);             // GainMap
         putBe32(&o, 0x01030000u);   // version 1.3.0.0
-        putBe32(&o, 1);             // flags: optional
+        putBe32(&o, 0);             // flags
         putBe32(&o, 76 + 4 * n);    // parameter size
         putBe32(&o, uint32_t(p.top));
         putBe32(&o, uint32_t(p.left));
@@ -544,6 +550,8 @@ Status writeDng(const std::string& path, const DngWriteSpec& s) {
         if (s.pixels == nullptr || s.width <= 0 || s.height <= 0 || s.width > kMaxDim || s.height > kMaxDim)
             return fail("writeDng: bad size or null pixels");
         if (s.whiteLevel < 1 || s.whiteLevel > 65535) return fail("writeDng: whiteLevel out of range");
+        for (double b : s.blackLevel)
+            if (!std::isfinite(b) || b < 0 || b >= s.whiteLevel) return fail("writeDng: blackLevel must be in [0, whiteLevel)");
         for (const GainMapPlane& g : s.gainMaps)
             if (g.pointsV < 1 || g.pointsH < 1 || g.gains.size() != size_t(g.pointsV) * size_t(g.pointsH))
                 return fail("writeDng: gain map plane has the wrong number of gains");
@@ -583,12 +591,12 @@ Status writeDng(const std::string& path, const DngWriteSpec& s) {
         if (s.exposureSeconds > 0) e.push_back(wRational(kTagExposureTime, {s.exposureSeconds}));
         if (s.iso > 0) e.push_back(wShort(kTagIso, {uint16_t(std::min(s.iso, 65535))}));
         e.push_back(wByte(kTagDngVersion, {1, 4, 0, 0}));
-        e.push_back(wByte(kTagDngBackward, {1, 1, 0, 0}));
+        e.push_back(wByte(kTagDngBackward, {1, 3, 0, 0}));
         if (!c.uniqueCameraModel.empty()) e.push_back(wAscii(kTagUniqueModel, c.uniqueCameraModel));
         e.push_back(wByte(kTagCfaPlaneColor, {0, 1, 2}));
         e.push_back(wShort(kTagCfaLayout, {1}));
         e.push_back(wShort(kTagBlackRepeat, {2, 2}));
-        e.push_back(wRational(kTagBlackLevel, {0, 0, 0, 0}));
+        e.push_back(wRational(kTagBlackLevel, {s.blackLevel.begin(), s.blackLevel.end()}));
         e.push_back(wLong(kTagWhiteLevel, {uint32_t(s.whiteLevel)}));
         if (c.defaultCropSize[0] > 0 && c.defaultCropSize[1] > 0) {
             e.push_back(wLong(kTagCropOrigin, {uint32_t(std::max(0, c.defaultCropOrigin[0])), uint32_t(std::max(0, c.defaultCropOrigin[1]))}));
@@ -649,8 +657,9 @@ Status writeDng(const std::string& path, const DngWriteSpec& s) {
             }
         while (f.b.size() < stripsAt) f.u8(0);
 
-        std::unique_ptr<FILE, FileCloser> fp(std::fopen(path.c_str(), "wb"));
-        if (!fp) return fail("cannot create " + path);
+        const std::string tmp = path + ".tmp";
+        std::unique_ptr<FILE, FileCloser> fp(std::fopen(tmp.c_str(), "wb"));
+        if (!fp) return fail("cannot create " + tmp);
         bool ok = std::fwrite(f.b.data(), 1, f.b.size(), fp.get()) == f.b.size();
         std::vector<uint8_t> row;
         for (uint32_t i = 0; ok && i < nStrips; ++i) {
@@ -661,7 +670,8 @@ Status writeDng(const std::string& path, const DngWriteSpec& s) {
             ok = std::fwrite(row.data(), 1, row.size(), fp.get()) == row.size();
         }
         if (std::fclose(fp.release()) != 0) ok = false;
-        if (!ok) return fail("write failed: " + path);
+        if (ok && std::rename(tmp.c_str(), path.c_str()) != 0) ok = false;
+        if (!ok) { std::remove(tmp.c_str()); return fail("write failed: " + path); }
         return {};
     } catch (const std::exception& ex) {
         return internalFail(std::string("writeDng: ") + ex.what());

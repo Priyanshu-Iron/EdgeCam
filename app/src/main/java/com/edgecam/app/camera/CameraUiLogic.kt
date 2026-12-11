@@ -1,0 +1,212 @@
+package com.edgecam.app.camera
+
+import com.edgecam.core.hdr.HdrPlan
+import com.edgecam.core.hdr.HdrSettings
+import com.edgecam.core.hdr.Orientation
+import com.edgecam.core.jobs.JobRecord
+import com.edgecam.core.jobs.JobState
+
+sealed interface ShutterState {
+    data object Ready : ShutterState
+    data object Capturing : ShutterState
+    data class Blocked(val reason: String) : ShutterState
+    data class Unavailable(val message: String) : ShutterState
+}
+
+sealed interface ThumbState {
+    data object None : ThumbState
+    data class Processing(val count: Int) : ThumbState
+    data class Done(val uri: String) : ThumbState
+    data class Failed(val message: String) : ThumbState
+}
+
+data class CameraUiState(
+    val shutter: ShutterState,
+    val chips: List<String>,
+    val thumbnail: ThumbState,
+    val planLabel: String,
+    val iconRotation: Int,
+    val keepRaw: Boolean,
+    val lensLabels: List<String>,
+)
+
+sealed interface CameraEvent {
+    data class Opened(val calibrated: Boolean) : CameraEvent
+    data class OpenFailed(val message: String) : CameraEvent
+    data class PlanChanged(val plan: HdrPlan) : CameraEvent
+    data class ShutterReady(val ready: Boolean) : CameraEvent
+    data object ShutterPressed : CameraEvent
+    data object ShotCaptured : CameraEvent
+    data class ShotFailed(val message: String) : CameraEvent
+    data class JobsChanged(val active: Int, val lastDoneUri: String?, val lastFailed: String?) : CameraEvent
+    data class Thermal(val status: Int) : CameraEvent
+    data class OrientationChanged(val degrees: Int) : CameraEvent
+
+    /** The saved settings (base frames for the plan label, RAW pill). */
+    data class SettingsChanged(val settings: HdrSettings) : CameraEvent
+
+    /** Lens toggle labels, main camera first; empty or one entry hides the toggle. */
+    data class LensesChanged(val labels: List<String>) : CameraEvent
+}
+
+/**
+ * The camera screen's state machine (spec section 8), pure Kotlin. The view model feeds it camera, pool, job, thermal
+ * and orientation events; the screen draws [state].
+ */
+class CameraUiLogic(initial: CameraUiState = INITIAL) {
+    var state: CameraUiState = initial
+        private set
+
+    private var shutterReady = true
+    private var uncalibrated = false
+    private var plan: HdrPlan? = null
+    private var baseFrames = HdrSettings().baseFrames
+    private var hot = false
+    private var lastPhotoFailed = false
+    private var lastDoneUri: String? = null
+
+    /** Returns true when the event should start a capture (only ShutterPressed in Ready). */
+    fun on(event: CameraEvent): Boolean {
+        var startCapture = false
+        when (event) {
+            is CameraEvent.Opened -> {
+                uncalibrated = !event.calibrated
+                setShutter(if (shutterReady) ShutterState.Ready else BLOCKED)
+            }
+            is CameraEvent.OpenFailed -> setShutter(ShutterState.Unavailable(event.message))
+            is CameraEvent.PlanChanged -> plan = event.plan
+            is CameraEvent.ShutterReady -> {
+                shutterReady = event.ready
+                val s = state.shutter
+                if (!event.ready && s == ShutterState.Ready) setShutter(BLOCKED)
+                if (event.ready && s is ShutterState.Blocked) setShutter(ShutterState.Ready)
+            }
+            CameraEvent.ShutterPressed -> if (state.shutter == ShutterState.Ready) {
+                setShutter(ShutterState.Capturing)
+                startCapture = true
+            }
+            CameraEvent.ShotCaptured -> if (state.shutter == ShutterState.Capturing) {
+                setShutter(if (shutterReady) ShutterState.Ready else BLOCKED)
+            }
+            is CameraEvent.ShotFailed -> {
+                if (state.shutter == ShutterState.Capturing) setShutter(ShutterState.Ready)
+                lastPhotoFailed = true
+            }
+            is CameraEvent.JobsChanged -> {
+                if (event.lastFailed != null) {
+                    lastPhotoFailed = true
+                } else if (event.lastDoneUri != null && event.lastDoneUri != lastDoneUri) {
+                    lastPhotoFailed = false
+                }
+                lastDoneUri = event.lastDoneUri
+                state = state.copy(
+                    thumbnail = when {
+                        event.active > 0 -> ThumbState.Processing(event.active)
+                        event.lastDoneUri != null -> ThumbState.Done(event.lastDoneUri)
+                        event.lastFailed != null -> ThumbState.Failed(event.lastFailed)
+                        else -> ThumbState.None
+                    },
+                )
+            }
+            is CameraEvent.Thermal -> hot = event.status >= THERMAL_STATUS_SEVERE
+            is CameraEvent.OrientationChanged ->
+                state = state.copy(iconRotation = Orientation.iconRotation(event.degrees))
+            is CameraEvent.SettingsChanged -> {
+                baseFrames = event.settings.baseFrames
+                state = state.copy(keepRaw = event.settings.keepRaw)
+            }
+            is CameraEvent.LensesChanged -> state = state.copy(lensLabels = event.labels)
+        }
+        state = state.copy(chips = chips(), planLabel = planLabel())
+        return startCapture
+    }
+
+    private fun setShutter(s: ShutterState) {
+        state = state.copy(shutter = s)
+    }
+
+    private fun chips(): List<String> = buildList {
+        if (uncalibrated) add("Uncalibrated")
+        if (plan?.viewfinderDarker == true) add("Viewfinder darker than photo")
+        if (plan?.exposureLimited == true) add("Dark scene: exposure limited")
+        if (hot) add("Phone is hot")
+        if (lastPhotoFailed) add("Last photo failed")
+    }
+
+    private fun planLabel(): String = if (plan?.long != null) "HDR $baseFrames+1" else "HDR $baseFrames"
+
+    companion object {
+        const val PROCESSING_PREVIOUS = "Processing previous photo"
+        private val BLOCKED = ShutterState.Blocked(PROCESSING_PREVIOUS)
+
+        /** PowerManager.THERMAL_STATUS_SEVERE, repeated so this file stays plain JVM. */
+        const val THERMAL_STATUS_SEVERE = 3
+
+        val INITIAL = CameraUiState(
+            shutter = ShutterState.Ready,
+            chips = emptyList(),
+            thumbnail = ThumbState.None,
+            planLabel = "HDR ${HdrSettings().baseFrames}",
+            iconRotation = 0,
+            keepRaw = false,
+            lensLabels = emptyList(),
+        )
+
+        /** Spec 8: at most two chips, then "+n". */
+        fun visibleChips(chips: List<String>): List<String> =
+            if (chips.size <= 2) chips else chips.take(2) + "+${chips.size - 2}"
+
+        /**
+         * A tap at ([u], [v]) in 0..1 of the portrait viewfinder to 0..1 of the sensor's active array, for a sensor
+         * mounted at [sensorOrientation] degrees (the image is shown rotated clockwise by that much).
+         */
+        fun viewToSensor(u: Float, v: Float, sensorOrientation: Int): Pair<Float, Float> =
+            when (Math.floorMod(sensorOrientation, 360)) {
+                90 -> v to 1f - u
+                180 -> 1f - u to 1f - v
+                270 -> 1f - v to u
+                else -> u to v
+            }
+
+        /**
+         * [jobs] newest first (ProcessingHub.jobs). lastDoneUri: the newest done job's photo; lastFailed: the error of
+         * the newest finished job when it failed, else null.
+         */
+        fun jobsEvent(jobs: List<JobRecord>): CameraEvent.JobsChanged {
+            val active = jobs.count { it.state == JobState.QUEUED || it.state == JobState.RUNNING }
+            val done = jobs.firstOrNull { it.state == JobState.DONE && it.outputUri != null }
+            val newestFinished = jobs.firstOrNull { it.state == JobState.DONE || it.state == JobState.FAILED }
+            val failed = newestFinished?.takeIf { it.state == JobState.FAILED }?.let { it.error ?: "failed" }
+            return CameraEvent.JobsChanged(active, done?.outputUri, failed)
+        }
+    }
+}
+
+/** The developer Processing tab's text for one job record (spec 10); every honesty field is spelled out. */
+object JobSummary {
+    fun lines(r: JobRecord): List<String> = buildList {
+        add("${r.jobId}  ${r.state.name.lowercase()}  ${r.hotPath}")
+        val shutter = r.timings.shutterNs
+        val saved = r.timings.savedNs
+        if (shutter != null && saved != null) add("shutter to saved ${(saved - shutter) / 1_000_000} ms")
+        val ready = r.timings.shutterReadyNs
+        if (shutter != null && ready != null) add("shutter to shutter ${(ready - shutter) / 1_000_000} ms")
+        when (r.ultraHdr) {
+            true -> add("Ultra HDR")
+            false -> add("not Ultra HDR (SDR JPEG)")
+            null -> {}
+        }
+        r.calibration?.let { add(if (it == "none") "calibration: none (uncalibrated)" else "calibration: $it") }
+        r.framesUsed?.let { n ->
+            add(
+                when (r.longFrame) {
+                    true -> "frames used: $n, long frame fused"
+                    false -> "frames used: $n, no long frame"
+                    null -> "frames used: $n"
+                },
+            )
+        }
+        r.warnings.forEach { add("warning: $it") }
+        r.error?.let { add("error: $it") }
+    }
+}

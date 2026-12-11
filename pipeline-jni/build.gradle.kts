@@ -13,6 +13,7 @@ android {
     defaultConfig {
         minSdk = 33
         ndk { abiFilters += "arm64-v8a" }
+        consumerProguardFiles("consumer-rules.pro")
     }
 
     compileOptions {
@@ -24,36 +25,71 @@ android {
 }
 
 val pipelineDir = rootProject.file("pipeline")
+val androidJniLib = pipelineDir.resolve("build/android-arm64/jni/libedgecam_jni.so")
+// macOS only (the brief's host): Linux would need libedgecam_jni.so here.
+val hostJniLib = pipelineDir.resolve("build/host/jni/libedgecam_jni.dylib")
+
+// Everything the native libraries are built from; build/ and the Python/test trees are not inputs.
+val nativeSources = fileTree(pipelineDir) {
+    include("src/**", "include/**", "jni/**", "generators/**", "cmake/**", "**/CMakeLists.txt", "CMakePresets.json")
+    exclude("build/**")
+}
+
+// The cmake presets need tools/env.sh (cmake on PATH, the NDK, Halide, the JDK). The Gradle daemon keeps the
+// environment of the shell that started it, so a daemon started unsourced must be stopped (./gradlew --stop).
+fun Task.requireNativeEnv() = doFirst {
+    val missing = buildList {
+        for (name in listOf("ANDROID_NDK_HOME", "HALIDE_ROOT", "JAVA_HOME")) {
+            if (System.getenv(name).isNullOrEmpty()) add(name)
+        }
+        val path = System.getenv("PATH").orEmpty().split(File.pathSeparator)
+        if (path.none { File(it, "cmake").canExecute() }) add("cmake on PATH")
+    }
+    if (missing.isNotEmpty()) {
+        throw GradleException(
+            "pipeline-jni: run `source tools/env.sh` first (missing ${missing.joinToString()}); " +
+                "if a Gradle daemon was started without it, run ./gradlew --stop",
+        )
+    }
+}
+
+val buildHostJni = tasks.register<Exec>("buildHostJni") {
+    description = "Builds the host libedgecam_jni.dylib the JVM unit tests load (needs source tools/env.sh)."
+    inputs.files(nativeSources).withPropertyName("nativeSources")
+    outputs.file(hostJniLib).withPropertyName("hostJniLib")
+    workingDir = pipelineDir
+    commandLine("bash", "-c", "cmake --preset host && cmake --build --preset host --target edgecam_jni")
+    requireNativeEnv()
+}
 
 val buildAndroidJni = tasks.register<Exec>("buildAndroidJni") {
     description = "Builds libedgecam_jni.so for arm64-v8a with pipeline/'s CMake presets (needs source tools/env.sh)."
+    inputs.files(nativeSources).withPropertyName("nativeSources")
+    outputs.file(androidJniLib).withPropertyName("androidJniLib")
+    // Both tasks configure and build the host preset in the same directory: never at the same time.
+    mustRunAfter(buildHostJni)
     workingDir = pipelineDir
     commandLine(
         "bash", "-c",
         "cmake --preset host && cmake --build --preset host --target edgecam_generators && " +
             "cmake --preset android-arm64 && cmake --build --preset android-arm64 --target edgecam_jni",
     )
+    requireNativeEnv()
 }
 
 val copyAndroidJni = tasks.register<Copy>("copyAndroidJni") {
     dependsOn(buildAndroidJni)
-    from(pipelineDir.resolve("build/android-arm64/jni/libedgecam_jni.so"))
+    from(androidJniLib)
     into(layout.projectDirectory.dir("build/jniLibs/arm64-v8a"))
 }
 
 tasks.named("preBuild") { dependsOn(copyAndroidJni) }
 
-val buildHostJni = tasks.register<Exec>("buildHostJni") {
-    description = "Builds the host libedgecam_jni.dylib the JVM unit tests load (needs source tools/env.sh)."
-    workingDir = pipelineDir
-    commandLine("bash", "-c", "cmake --preset host && cmake --build --preset host --target edgecam_jni")
-}
-
-val hostJniLib: String = pipelineDir.resolve("build/host/jni/libedgecam_jni.dylib").absolutePath
-
 tasks.withType<Test>().configureEach {
     dependsOn(buildHostJni)
-    systemProperty("edgecam.jniLib", hostJniLib)
+    // The library is an input, so a rebuilt .dylib reruns the tests (the property alone is only a string).
+    inputs.file(hostJniLib).withPropertyName("hostJniLib").withPathSensitivity(PathSensitivity.NONE)
+    systemProperty("edgecam.jniLib", hostJniLib.absolutePath)
 }
 
 dependencies {

@@ -21,6 +21,9 @@ import kotlinx.serialization.json.JsonElement
     companion object {
         private val json = Json { ignoreUnknownKeys = true }
 
+        /** What a job reports when its result string could not be allocated. */
+        val OUT_OF_MEMORY = PipelineResult(PipelineStatus("internal", "out of memory"))
+
         fun parse(text: String): PipelineResult = json.decodeFromString(serializer(), text)
     }
 }

@@ -133,6 +133,17 @@ struct Selection {
     std::vector<int> candidates;  // reference candidates: indices into base (so, after selection, into the kept frames)
 };
 
+// The refusals of runPipeline before it consumes the burst; they only read it (checkPipelineInput runs them alone).
+struct Checks {
+    const BurstInput& burst;
+    size_t pixelCount;            // burst.pixels.size() (given apart, so a metadata copy can be checked)
+    const Calibration* cal;
+    const ModeParams& params;
+    ReportData& rep;
+
+    Status run(Selection* sel);
+};
+
 struct Run {
     BurstInput& burst;
     const Calibration* cal;
@@ -141,12 +152,23 @@ struct Run {
     ReportData& rep;
     PipelineOutput& out;
 
-    Status checks(Selection* sel);
     Status execute();
 };
 
+// Report fields known before the checks: what runPipeline writes for any burst.
+void reportBurstIdentity(const BurstInput& burst, ReportData& rep) {
+    rep.folder = burst.sourceFolder;
+    rep.cameraId = burst.cameraId;
+    rep.model = burst.model;
+    rep.buildFingerprint = burst.buildFingerprint;
+    // framesAvailable counts base frames only (M3 5.1), also when a check fails before the roles are split.
+    int baseCount = 0;
+    for (const FrameMetadata& m : burst.frames) baseCount += m.role == FrameRole::kBase ? 1 : 0;
+    rep.framesAvailable = std::max(burst.framesAvailable, baseCount);
+}
+
 // Spec 6.1 step 2 (M2) and M3 6.3 step 1, in their order; nothing is allocated before these pass.
-Status Run::checks(Selection* sel) {
+Status Checks::run(Selection* sel) {
     const int available = int(burst.frames.size());
     if (available < 1) return invalid("no complete frames");
     if (params.maxFrames < 1) return invalid("maxFrames " + std::to_string(params.maxFrames) + " must be at least 1");
@@ -154,8 +176,8 @@ Status Run::checks(Selection* sel) {
     if (w < 16 || h < 16 || w % 2 != 0 || h % 2 != 0)
         return invalid("frame size " + std::to_string(w) + "x" + std::to_string(h) + " must be even and at least 16x16");
     const size_t frameSize = size_t(w) * size_t(h);
-    if (burst.pixels.size() != frameSize * size_t(available))
-        return invalid("pixel count " + std::to_string(burst.pixels.size()) + " is not " + std::to_string(available) +
+    if (pixelCount != frameSize * size_t(available))
+        return invalid("pixel count " + std::to_string(pixelCount) + " is not " + std::to_string(available) +
                        " frames of " + std::to_string(w) + "x" + std::to_string(h));
 
     // Roles: base frames are merged; at most one long frame.
@@ -288,19 +310,12 @@ Status Run::checks(Selection* sel) {
 }
 
 Status Run::execute() {
-    rep.folder = burst.sourceFolder;
-    rep.cameraId = burst.cameraId;
-    rep.model = burst.model;
-    rep.buildFingerprint = burst.buildFingerprint;
-    // framesAvailable counts base frames only (M3 5.1), also when a check fails before the roles are split.
-    int baseCount = 0;
-    for (const FrameMetadata& m : burst.frames) baseCount += m.role == FrameRole::kBase ? 1 : 0;
-    rep.framesAvailable = std::max(burst.framesAvailable, baseCount);
+    reportBurstIdentity(burst, rep);
     // Report indices are manifest indices; a frame not from a folder is known by its position at entry.
     for (size_t n = 0; n < burst.frames.size(); ++n)
         if (burst.frames[n].manifestIndex < 0) burst.frames[n].manifestIndex = int(n);
     Selection sel;
-    if (Status s = checks(&sel); !s.ok()) return s;
+    if (Status s = Checks{burst, burst.pixels.size(), cal, params, rep}.run(&sel); !s.ok()) return s;
     const int used = int(sel.base.size());
 
     const int w = burst.width, h = burst.height, gw = w / 2, gh = h / 2;
@@ -635,6 +650,48 @@ PipelineOutput runPipeline(BurstInput&& burstIn, const Calibration* calibration,
         }
     }
     return out;
+}
+
+Status checkPipelineInput(const BurstInput& burst, const Calibration* calibration, const ModeParams& params,
+                          std::string* reportJson) {
+    Status status;
+    try {
+        ReportData rep;
+        rep.gainMap.enabled = params.gainMap.enabled;
+        rep.gainMap.maxBoost = params.gainMap.maxBoost;
+        reportBurstIdentity(burst, rep);
+        Selection sel;
+        bool stamped = true;
+        for (const FrameMetadata& m : burst.frames) stamped = stamped && m.manifestIndex >= 0;
+        if (stamped) {
+            status = Checks{burst, burst.pixels.size(), calibration, params, rep}.run(&sel);
+        } else {
+            // runPipeline names a frame without a manifestIndex by its position; check a metadata copy stamped so.
+            BurstInput meta;
+            meta.cameraId = burst.cameraId; meta.model = burst.model; meta.buildFingerprint = burst.buildFingerprint;
+            meta.sourceFolder = burst.sourceFolder; meta.width = burst.width; meta.height = burst.height;
+            meta.cfa = burst.cfa; meta.frames = burst.frames; meta.color = burst.color;
+            meta.framesAvailable = burst.framesAvailable; meta.shutterTimestampNs = burst.shutterTimestampNs;
+            for (size_t n = 0; n < meta.frames.size(); ++n)
+                if (meta.frames[n].manifestIndex < 0) meta.frames[n].manifestIndex = int(n);
+            status = Checks{meta, burst.pixels.size(), calibration, params, rep}.run(&sel);
+        }
+        if (reportJson != nullptr) {
+            if (!status.ok()) rep.error = status;
+            *reportJson = renderReport(rep);
+        }
+    } catch (...) {
+        status.code = StatusCode::kInternal;
+        status.message.clear();   // a std::string assignment could throw again; the code says enough
+        if (reportJson != nullptr) {
+            try {
+                *reportJson = kFallbackReport;
+            } catch (...) {
+                reportJson->clear();
+            }
+        }
+    }
+    return status;
 }
 
 }  // namespace edgecam

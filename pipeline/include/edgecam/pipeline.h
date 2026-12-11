@@ -125,6 +125,16 @@ struct PipelineOutput {
  *  in the report until the checks have decided it. Never throws. */
 PipelineOutput runPipeline(BurstInput&& burst, const Calibration* calibration, const ModeParams& params);
 
+/** Every refusal runPipeline makes before it consumes the burst, in its order, without consuming or changing it
+ *  (M3 Task 5, ruling P1): frame count and size, pixel count, roles, base exposures, parameters, the long frame's ratio,
+ *  calibration schema and identity, HAL noise profiles when uncalibrated, and the memory budget. Returns the status
+ *  runPipeline would return for these checks (kOk when they pass; runPipeline may still fail later, e.g. kInternal).
+ *  Frames without a manifestIndex are named by their position, as runPipeline names them. When reportJson is not null it
+ *  receives the report runPipeline would write for a refusal (with "error"), or for a pass the report so far (no
+ *  "error"). Never throws (kInternal with an empty message if memory runs out). */
+Status checkPipelineInput(const BurstInput& burst, const Calibration* calibration, const ModeParams& params,
+                          std::string* reportJson = nullptr);
+
 /** The spelling of a StatusCode in report.json error.code (spec 6.8, 9), shared by the library and pipeline-cli:
  *  "ok", "invalidInput", "unsupportedCalibrationSchema", "calibrationMismatch", "budgetExceeded", "internal". */
 const char* statusCodeName(StatusCode code);

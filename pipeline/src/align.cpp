@@ -2,10 +2,14 @@
 
 #include <HalideBuffer.h>
 
+#include <algorithm>
+#include <cmath>
 #include <optional>
 #include <string>
 #include <utility>
 
+#include "hl_align_l1.h"
+#include "hl_align_l2.h"
 #include "hl_bayer_to_grey.h"
 #include "hl_downsample2.h"
 
@@ -54,7 +58,175 @@ Status build(const uint16_t* bayer, int width, int height, MemoryBudget& budget,
     return {};
 }
 
+// ---- Alignment ----
+
+constexpr int kCoarseTile = 8, kStride = 8, kFineOrigin = -8;
+constexpr int kFactor[4] = {2, 4, 4, 0};   // kFactor[l]: size ratio of level l + 1 to level l
+
+int ceilDiv(int a, int b) { return (a + b - 1) / b; }
+
+AlignmentField emptyField(int tilesX, int tilesY) {
+    AlignmentField f;
+    f.tilesX = tilesX;
+    f.tilesY = tilesY;
+    f.offsets.assign(size_t(tilesX) * tilesY * 2, 0);
+    f.distance.assign(size_t(tilesX) * tilesY, 0.f);
+    return f;
+}
+
+// One generator call on level images ref and alt with the start field init (same grid as out).
+Status search(bool fine, const Image<uint16_t>& ref, const Image<uint16_t>& alt, const AlignmentField& init, int radius,
+              AlignmentField* out) {
+    *out = emptyField(init.tilesX, init.tilesY);
+    // The generated functions only read ref, alt and init; the const_casts are confined to these views.
+    Halide::Runtime::Buffer<uint16_t> r(const_cast<uint16_t*>(ref.data()), ref.width(), ref.height());
+    Halide::Runtime::Buffer<uint16_t> a(const_cast<uint16_t*>(alt.data()), alt.width(), alt.height());
+    Halide::Runtime::Buffer<int16_t> in(const_cast<int16_t*>(init.offsets.data()), init.tilesX, init.tilesY, 2);
+    Halide::Runtime::Buffer<int16_t> offs(out->offsets.data(), out->tilesX, out->tilesY, 2);
+    Halide::Runtime::Buffer<float> dist(out->distance.data(), out->tilesX, out->tilesY);
+    const int err = fine ? hl_align_l1(r, a, in, radius, kStride, kFineOrigin, offs, dist)
+                         : hl_align_l2(r, a, in, radius, kStride, 0, offs, dist);
+    if (err != 0) return {StatusCode::kInternal, std::string(fine ? "hl_align_l1" : "hl_align_l2") + " failed (" + std::to_string(err) + ")"};
+    return {};
+}
+
+// Index of the coarser tile holding fine coordinate c (fine pixels), and the neighbour on c's side, both clamped to
+// [0, n). The coarser grid has 8-pixel tiles from 0; factor is the size ratio.
+void coarseTiles(int c, int factor, int n, int* holder, int* neighbour) {
+    const int span = kCoarseTile * factor;           // one coarser tile in fine pixels
+    const int k = c >= 0 ? c / span : -((-c + span - 1) / span);
+    const int side = (c - k * span) < span / 2 ? -1 : 1;
+    *holder = std::clamp(k, 0, n - 1);
+    *neighbour = std::clamp(k + side, 0, n - 1);
+}
+
+// The start field of a finer level: for each tile, the best of the three candidates from the coarser field.
+Status startField(bool fine, const Image<uint16_t>& ref, const Image<uint16_t>& alt, const AlignmentField& coarse,
+                  int factor, int tilesX, int tilesY, AlignmentField* start) {
+    const int tile = fine ? 16 : kCoarseTile, origin = fine ? kFineOrigin : 0;
+    const size_t cPlane = size_t(coarse.tilesX) * coarse.tilesY, plane = size_t(tilesX) * tilesY;
+    AlignmentField cand[3] = {emptyField(tilesX, tilesY), emptyField(tilesX, tilesY), emptyField(tilesX, tilesY)};
+    for (int j = 0; j < tilesY; ++j) {
+        int ky = 0, ny = 0;
+        coarseTiles(kStride * j + origin + tile / 2, factor, coarse.tilesY, &ky, &ny);
+        for (int i = 0; i < tilesX; ++i) {
+            int kx = 0, nx = 0;
+            coarseTiles(kStride * i + origin + tile / 2, factor, coarse.tilesX, &kx, &nx);
+            const size_t src[3] = {size_t(ky) * coarse.tilesX + kx, size_t(ky) * coarse.tilesX + nx,
+                                   size_t(ny) * coarse.tilesX + kx};
+            const size_t t = size_t(j) * tilesX + i;
+            for (int n = 0; n < 3; ++n) {
+                cand[n].offsets[t] = int16_t(coarse.offsets[src[n]] * factor);
+                cand[n].offsets[plane + t] = int16_t(coarse.offsets[cPlane + src[n]] * factor);
+            }
+        }
+    }
+    AlignmentField scored[3];
+    for (int n = 0; n < 3; ++n) {
+        Status s = search(fine, ref, alt, cand[n], 0, &scored[n]);
+        if (!s.ok()) return s;
+    }
+    *start = emptyField(tilesX, tilesY);
+    for (size_t t = 0; t < plane; ++t) {
+        int bestN = 0;
+        for (int n = 1; n < 3; ++n)
+            if (scored[n].distance[t] < scored[bestN].distance[t]) bestN = n;
+        start->offsets[t] = scored[bestN].offsets[t];
+        start->offsets[plane + t] = scored[bestN].offsets[plane + t];
+    }
+    return {};
+}
+
+Status align(const Pyramid& ref, const Pyramid& alt, const AlignParams& params, AlignmentField* out) {
+    // L3: one search from offset 0.
+    const Image<uint16_t>& r3 = ref.levels[3];
+    AlignmentField field;
+    Status s = search(false, r3, alt.levels[3], emptyField(ceilDiv(r3.width(), kCoarseTile), ceilDiv(r3.height(), kCoarseTile)),
+                      params.searchRadiusCoarse, &field);
+    if (!s.ok()) return s;
+    for (int l = 2; l >= 0; --l) {
+        const bool fine = l == 0;
+        const Image<uint16_t>& r = ref.levels[l];
+        const int tilesX = fine ? r.width() / kStride + 1 : ceilDiv(r.width(), kCoarseTile);
+        const int tilesY = fine ? r.height() / kStride + 1 : ceilDiv(r.height(), kCoarseTile);
+        AlignmentField start;
+        s = startField(fine, r, alt.levels[l], field, kFactor[l], tilesX, tilesY, &start);
+        if (!s.ok()) return s;
+        s = search(fine, r, alt.levels[l], start, fine ? params.searchRadiusFine : params.searchRadiusCoarse, &field);
+        if (!s.ok()) return s;
+    }
+    *out = std::move(field);
+    return {};
+}
+
 }  // namespace
+
+AlignmentField zeroField(int greyWidth, int greyHeight) {
+    return emptyField(std::max(greyWidth, 0) / kStride + 1, std::max(greyHeight, 0) / kStride + 1);
+}
+
+Status alignFrame(const Pyramid& ref, const Pyramid& alt, const AlignParams& params, AlignmentField* out) {
+    if (out == nullptr) return {StatusCode::kInvalidInput, "alignFrame: no output field"};
+    *out = AlignmentField{};
+    const int radii[2] = {params.searchRadiusCoarse, params.searchRadiusFine};
+    for (int r : radii)
+        if (r < 0 || r > 4) return {StatusCode::kInvalidInput, "alignFrame: search radius " + std::to_string(r) + " is outside [0, 4]"};
+    for (int l = 0; l < 4; ++l) {
+        const Image<uint16_t>& a = ref.levels[l];
+        const Image<uint16_t>& b = alt.levels[l];
+        if (a.width() <= 0 || a.height() <= 0 || b.width() <= 0 || b.height() <= 0)
+            return {StatusCode::kInvalidInput, "alignFrame: pyramid level " + std::to_string(l) + " is empty"};
+        if (a.width() != b.width() || a.height() != b.height())
+            return {StatusCode::kInvalidInput, "alignFrame: pyramid level " + std::to_string(l) + " sizes differ (" +
+                                                   std::to_string(a.width()) + "x" + std::to_string(a.height()) + " and " +
+                                                   std::to_string(b.width()) + "x" + std::to_string(b.height()) + ")"};
+    }
+    AlignmentField f;
+    Status s = align(ref, alt, params, &f);
+    if (!s.ok()) return s;
+    *out = std::move(f);
+    return {};
+}
+
+ResidualStats residualStats(const AlignmentField& f, const Image<uint16_t>& refGrey, const PlaneNoise& noise, double blackMean) {
+    ResidualStats out;
+    const size_t plane = size_t(f.tilesX) * f.tilesY;
+    if (plane == 0 || f.offsets.size() != 2 * plane || f.distance.size() != plane) return out;
+    const int w = refGrey.width(), h = refGrey.height();
+    const uint16_t* g = refGrey.data();
+    std::vector<double> ratios;
+    ratios.reserve(plane);
+    double sumOffset = 0;
+    for (int j = 0; j < f.tilesY; ++j) {
+        for (int i = 0; i < f.tilesX; ++i) {
+            const size_t t = size_t(j) * f.tilesX + i;
+            const double ox = f.offsets[t], oy = f.offsets[plane + t];
+            const double len = std::sqrt(ox * ox + oy * oy);
+            sumOffset += len;
+            out.maxOffsetPx = std::max(out.maxOffsetPx, len);
+            if (w <= 0 || h <= 0) continue;
+            double sum = 0;
+            for (int y = kStride * j + kFineOrigin; y < kStride * j + kFineOrigin + 16; ++y) {
+                const uint16_t* row = g + size_t(std::clamp(y, 0, h - 1)) * w;
+                for (int x = kStride * i + kFineOrigin; x < kStride * i + kFineOrigin + 16; ++x) sum += row[std::clamp(x, 0, w - 1)];
+            }
+            const double signal = std::max(0.0, sum / 256.0 - blackMean);
+            double var = 0;
+            for (int p = 0; p < 4; ++p) var += pixelVariance(noise, p, signal);
+            const double sigmaG = std::sqrt(std::max(0.0, noise.correlationFactor * var / 16.0));
+            const double expected = 2.0 / std::sqrt(M_PI) * sigmaG;
+            if (expected > 0) ratios.push_back(double(f.distance[t]) / expected);
+        }
+    }
+    out.meanOffsetPx = sumOffset / double(plane);
+    if (!ratios.empty()) {
+        std::sort(ratios.begin(), ratios.end());
+        const size_t n = ratios.size();
+        out.median = n % 2 ? ratios[n / 2] : 0.5 * (ratios[n / 2 - 1] + ratios[n / 2]);
+        out.p90 = ratios[size_t(std::ceil(0.9 * double(n))) - 1];
+    }
+    return out;
+}
 
 Status buildPyramid(const uint16_t* bayer, int width, int height, MemoryBudget& budget, Pyramid* out) {
     if (out == nullptr) return {StatusCode::kInvalidInput, "buildPyramid: no output pyramid"};

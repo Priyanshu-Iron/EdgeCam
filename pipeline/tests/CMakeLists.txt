@@ -13,6 +13,7 @@ add_executable(pipeline_tests
   hot_pixels_test.cpp
   memory_test.cpp
   pyramid_test.cpp
+  align_test.cpp
   reference_test.cpp
   synthetic.cpp
   halide_smoke_test.cpp

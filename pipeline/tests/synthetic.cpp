@@ -36,6 +36,45 @@ const char* cfaName(Cfa cfa) {
 
 int wrap(int v, int n) { return ((v % n) + n) % n; }
 
+// Textured periodic scene (SyntheticSpec::textured): 120 waves, |f| log-uniform in [1, min(w, h) / 6] cycles, in
+// proportion to each side so that both axes reach wavelengths of about 6 raw pixels; amplitude 1 / sqrt(|f|); the sum
+// is scaled to mean meanDn and standard deviation 0.4 meanDn (floored at 0.05 meanDn). Fine detail at every pyramid
+// level, so tile alignment has texture to lock on at L0 and content at L3.
+std::vector<double> makeTexturedScene(int width, int height, uint32_t seed, double meanDn) {
+    std::mt19937 rng(seed * 7919u + 17u);
+    std::uniform_real_distribution<double> uni(0.0, 1.0);
+    const int kWaves = 120;
+    struct Wave { int fx, fy; double phase, amp; };
+    std::vector<Wave> waves;
+    const double side = std::min(width, height);
+    const double fmax = std::max(2.0, side / 6.0);
+    for (int i = 0; i < kWaves; ++i) {
+        Wave w;
+        const double r = std::exp(uni(rng) * std::log(fmax)), theta = uni(rng) * M_PI;
+        w.fx = static_cast<int>(std::lround(r * std::cos(theta) * width / side));
+        w.fy = static_cast<int>(std::lround(r * std::sin(theta) * height / side));
+        if (w.fx == 0 && w.fy == 0) w.fx = 1;
+        w.phase = uni(rng) * 2 * M_PI;
+        w.amp = 1.0 / std::sqrt(std::hypot(w.fx, w.fy));
+        waves.push_back(w);
+    }
+    std::vector<double> scene(static_cast<size_t>(width) * height);
+    double sum = 0, sumSq = 0;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x) {
+            double v = 0;
+            for (const Wave& w : waves)
+                v += w.amp * std::cos(2 * M_PI * (double(w.fx) * x / width + double(w.fy) * y / height) + w.phase);
+            scene[static_cast<size_t>(y) * width + x] = v;
+            sum += v;
+            sumSq += v * v;
+        }
+    const double n = static_cast<double>(scene.size()), mean = sum / n;
+    const double sd = std::sqrt(std::max(1e-12, sumSq / n - mean * mean));
+    for (double& v : scene) v = std::max(meanDn * (1.0 + 0.4 * (v - mean) / sd), 0.05 * meanDn);
+    return scene;
+}
+
 // Periodic scene on the width x height torus: a sum of sinusoids with at most 12 cycles across the frame, so a
 // shifted frame is an exact integer-shifted copy and the content is band-limited (wavelength >= ~16 px).
 std::vector<double> makeScene(int width, int height, uint32_t seed, double meanDn) {
@@ -75,7 +114,8 @@ SyntheticBurst makeSyntheticBurst(const SyntheticSpec& spec) {
     BurstInput& in = out.input;
     const int w = spec.width, h = spec.height;
     const size_t frameSize = static_cast<size_t>(w) * h;
-    const std::vector<double> scene = makeScene(w, h, spec.seed, spec.meanDn);
+    const std::vector<double> scene = spec.textured ? makeTexturedScene(w, h, spec.seed, spec.meanDn)
+                                                    : makeScene(w, h, spec.seed, spec.meanDn);
     in.cameraId = "0"; in.model = "synthetic"; in.buildFingerprint = "synthetic/fingerprint";
     in.width = w; in.height = h; in.cfa = spec.cfa;
     in.pixels.assign(frameSize * spec.frames, 0);

@@ -24,6 +24,10 @@ struct SyntheticSpec {
     std::array<double, 8> noiseShape{1, 1, 1, 1, 1, 1, 1, 1};   // written into the calibration
     bool noise = true; uint32_t seed = 1; int iso = 1600; int64_t exposureNs = 10'000'000;
     std::optional<MovingRegion> moving; bool colorTransform = true;
+    /** false: the smooth scene (40 waves, at most 12 cycles across the frame). true: a textured scene for alignment
+     *  tests, 120 waves with |f| log-uniform from 1 to min(width, height) / 6 cycles (wavelengths down to 6 raw
+     *  pixels), amplitude 1 / sqrt(|f|), scaled to a standard deviation of 0.4 meanDn. Both are periodic on the frame. */
+    bool textured = false;
 };
 
 struct SyntheticBurst { BurstInput input; std::vector<float> cleanReference; };   // clean frame 0, DN above black

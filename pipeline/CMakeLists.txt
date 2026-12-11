@@ -42,6 +42,8 @@ target_link_libraries(edgecam_pipeline PUBLIC Halide::Runtime)
 # AOT Halide stages of the pipeline (generators in generators/).
 edgecam_halide_library(hl_bayer_to_grey GENERATOR hl_bayer_to_grey)
 edgecam_halide_library(hl_downsample2 GENERATOR hl_downsample2)
+edgecam_halide_library(hl_align_l2 GENERATOR hl_align_l2)
+edgecam_halide_library(hl_align_l1 GENERATOR hl_align_l1)
 
 if(EDGECAM_BUILD_TESTS)
   enable_testing()

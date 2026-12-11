@@ -14,7 +14,6 @@ import android.hardware.camera2.params.RggbChannelVector
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
-import android.util.Rational
 import android.util.Size
 import android.view.Surface
 import com.edgecam.core.BurstManifest
@@ -279,10 +278,6 @@ class BurstCapturer(
         val results: List<Pair<Long, TotalCaptureResult?>> =
             outcome.metadata.results.mapNotNull { r -> r.get(CaptureResult.SENSOR_TIMESTAMP)?.let { it to r } } +
                 outcome.metadata.failedTimestampsNs.map { it to null }
-        val blackLevel = characteristics.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { pattern ->
-            IntArray(4).also { pattern.copyTo(it, 0) }.toList()
-        }
-        val whiteLevel = characteristics.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)
         var readableVendorTags: List<VendorTagInfo>? = null
         return FramePairing.pair(records, results).map { paired ->
             val record = paired.frame
@@ -293,34 +288,14 @@ class BurstCapturer(
                     if (readableVendorTags == null) readableVendorTags = catalog.filter { it.name in found }
                 }
             }.orEmpty()
-            FrameEntry(
+            FrameEntries.fromResult(
+                characteristics = characteristics,
+                result = r,
+                timestampNs = paired.timestampNs,
                 file = (record as? FrameRecord.Delivered)?.file,
                 complete = record is FrameRecord.Delivered && r != null,
                 dropped = record is FrameRecord.Dropped,
-                sensorTimestampNs = paired.timestampNs,
-                exposureTimeNs = r?.get(CaptureResult.SENSOR_EXPOSURE_TIME),
-                iso = r?.get(CaptureResult.SENSOR_SENSITIVITY),
-                frameDurationNs = r?.get(CaptureResult.SENSOR_FRAME_DURATION),
-                focusDistanceDioptres = r?.get(CaptureResult.LENS_FOCUS_DISTANCE),
-                lensState = r?.get(CaptureResult.LENS_STATE),
-                noiseProfile = r?.get(CaptureResult.SENSOR_NOISE_PROFILE)?.flatMap { listOf(it.first, it.second) },
-                blackLevel = blackLevel,
-                dynamicBlackLevel = r?.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.toList(),
-                whiteLevel = whiteLevel,
-                dynamicWhiteLevel = r?.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL),
-                colorGains = r?.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let {
-                    listOf(it.red, it.greenEven, it.greenOdd, it.blue)
-                },
-                colorTransform = r?.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { transform ->
-                    arrayOfNulls<Rational>(9).also { transform.copyElements(it, 0) }.map { it!!.toFloat() }
-                },
-                neutralPoint = r?.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.map { it.toFloat() },
                 shadingFile = (record as? FrameRecord.Delivered)?.shadingFile,
-                rollingShutterSkewNs = r?.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),
-                aeState = r?.get(CaptureResult.CONTROL_AE_STATE),
-                awbState = r?.get(CaptureResult.CONTROL_AWB_STATE),
-                afState = r?.get(CaptureResult.CONTROL_AF_STATE),
-                oisMode = r?.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE),
                 vendorTags = vendorTags,
             )
         }
@@ -361,30 +336,30 @@ class BurstCapturer(
         }
     }
 
-    private companion object {
-        const val TAG = "EdgeCam"
-        const val MAX_FRAMES = 30
-        const val OWN_PREVIEW_WIDTH = 1920
-        const val OWN_PREVIEW_HEIGHT = 1080
-        const val BURST_BASE_TIMEOUT_MS = 5_000L
+    internal companion object {
+        private const val TAG = "EdgeCam"
+        private const val MAX_FRAMES = 30
+        private const val OWN_PREVIEW_WIDTH = 1920
+        private const val OWN_PREVIEW_HEIGHT = 1080
+        private const val BURST_BASE_TIMEOUT_MS = 5_000L
 
         /** Auto mode takes exposure and ISO from the preview, so it waits longer for 3A than manual mode, which takes only colour and focus. */
-        const val AUTO_CONVERGE_MS = 5_000L
-        const val MANUAL_CONVERGE_MS = 2_000L
+        private const val AUTO_CONVERGE_MS = 5_000L
+        private const val MANUAL_CONVERGE_MS = 2_000L
 
         /** RequestedSettings.extraTags key recording whether 3A settled before the burst ("true" or "false"). */
-        const val CONVERGED_TAG = "converged"
-        const val SENSOR_MARGIN_NS = 500_000_000L
-        const val GYRO_WAIT_MS = 1_000L
-        const val GYRO_POLL_MS = 10L
-        const val THERMAL_PERIOD_NS = 1_000_000_000L
-        val VENDOR_PREFIXES = listOf("com.lenovo.moto.", "org.codeaurora.qcamera3.", "org.quic.camera")
+        private const val CONVERGED_TAG = "converged"
+        private const val SENSOR_MARGIN_NS = 500_000_000L
+        private const val GYRO_WAIT_MS = 1_000L
+        private const val GYRO_POLL_MS = 10L
+        private const val THERMAL_PERIOD_NS = 1_000_000_000L
+        private val VENDOR_PREFIXES = listOf("com.lenovo.moto.", "org.codeaurora.qcamera3.", "org.quic.camera")
 
         /**
          * The requested size if listed (or if [CaptureSettings.allowUnadvertisedSize]), else the largest listed.
          * Throws IllegalArgumentException if not advertised.
          */
-        fun streamSize(characteristics: CameraCharacteristics, settings: CaptureSettings): Size {
+        internal fun streamSize(characteristics: CameraCharacteristics, settings: CaptureSettings): Size {
             val key = if (settings.maximumResolution) {
                 CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION
             } else {
@@ -401,7 +376,7 @@ class BurstCapturer(
             return requested
         }
 
-        fun cfaName(characteristics: CameraCharacteristics): String =
+        internal fun cfaName(characteristics: CameraCharacteristics): String =
             when (val cfa = characteristics.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)) {
                 CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_RGGB -> "RGGB"
                 CameraMetadata.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT_GRBG -> "GRBG"

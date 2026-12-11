@@ -17,6 +17,8 @@ add_executable(pipeline_tests
   align_test.cpp
   merge_test.cpp
   reference_test.cpp
+  colour_test.cpp
+  finish_linear_test.cpp
   synthetic.cpp
   halide_smoke_test.cpp
 )

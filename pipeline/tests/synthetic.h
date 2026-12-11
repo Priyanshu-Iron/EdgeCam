@@ -1,7 +1,8 @@
 #pragma once
 
 // Synthetic bursts for tests: a periodic band-limited random scene, mosaiced, shifted per frame, with noise
-// variance a * s + b (s = clean signal in DN above black). Colour gains: R 1.0, G 0.8, B 0.6 applied to the scene.
+// variance a * s + b (s = clean signal in DN above black). Colour gains: R 1.0, G 0.8, B 0.6 applied to the scene;
+// the frames' neutral is the matching (1.25, 1, 0.75), so white balance (gain_c = neutral_G / neutral_c) makes it grey.
 
 #include <array>
 #include <cstdint>

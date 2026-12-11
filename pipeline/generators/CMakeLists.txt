@@ -7,6 +7,7 @@ add_halide_generator(edgecam_generators
     downsample_generator.cpp
     align_generator.cpp
     merge_generator.cpp
+    finish_linear_generator.cpp
     dft_test_generator.cpp
   PACKAGE_NAME EdgeCamHalideGenerators
 )

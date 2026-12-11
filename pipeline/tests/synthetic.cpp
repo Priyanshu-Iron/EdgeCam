@@ -149,7 +149,7 @@ SyntheticBurst makeSyntheticBurst(const SyntheticSpec& spec) {
         m.whiteLevel = kWhite;
         m.halNoiseProfile = std::array<double, 8>{spec.a / span, spec.b / (span * span), spec.a / span, spec.b / (span * span),
                                                   spec.a / span, spec.b / (span * span), spec.a / span, spec.b / (span * span)};
-        m.neutral = {0.667f, 1.0f, 0.713f};
+        m.neutral = {float(kGain[0] / kGain[1]), 1.0f, float(kGain[2] / kGain[1])};   // camera response to grey, G = 1
         if (spec.colorTransform) m.colorTransform = std::array<float, 9>{1.859375f, -0.890625f, 0.0234375f, -0.234375f, 1.578125f, -0.34375f, 0.0859375f, -0.8203125f, 1.734375f};
         in.frames.push_back(m);
     }

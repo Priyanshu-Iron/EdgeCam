@@ -28,6 +28,8 @@ add_library(edgecam_pipeline STATIC
   src/reference.cpp
   src/align.cpp
   src/merge.cpp
+  src/colour.cpp
+  src/finish.cpp
 )
 target_include_directories(edgecam_pipeline PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_include_directories(edgecam_pipeline PRIVATE ${PROJECT_SOURCE_DIR}/src)
@@ -46,6 +48,7 @@ edgecam_halide_library(hl_downsample2 GENERATOR hl_downsample2)
 edgecam_halide_library(hl_align_l2 GENERATOR hl_align_l2)
 edgecam_halide_library(hl_align_l1 GENERATOR hl_align_l1)
 edgecam_halide_library(hl_merge GENERATOR hl_merge)
+edgecam_halide_library(hl_finish_linear GENERATOR hl_finish_linear)
 
 if(EDGECAM_BUILD_TESTS)
   enable_testing()

@@ -7,6 +7,7 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
@@ -116,6 +117,7 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
     private var reader: ImageReader? = null
     private var rawSpec: RawStreamSpec? = null
     private var previewSurface: Surface? = null
+    private var maximumResolution = false
     private var pool: BufferPool? = null
     private var activeBurst: BurstState? = null
 
@@ -188,8 +190,15 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
     /**
      * Creates the session with a RAW stream, a preview surface, or both (at least one is required).
      * [sessionParameters] is applied to the session-parameter request (vendor session keys go here).
+     * With [maximumResolution] the RAW stream is declared for the maximum-resolution sensor pixel mode, and the
+     * repeating request of [awaitConvergedOrLatest] asks for that mode; the caller sets it on burst requests.
      */
-    suspend fun configure(raw: RawStreamSpec?, preview: Surface?, sessionParameters: (CaptureRequest.Builder) -> Unit = {}) {
+    suspend fun configure(
+        raw: RawStreamSpec?,
+        preview: Surface?,
+        sessionParameters: (CaptureRequest.Builder) -> Unit = {},
+        maximumResolution: Boolean = false,
+    ) {
         require(raw != null || preview != null) { "configure needs a RAW stream, a preview surface, or both" }
         require(raw == null || raw.format == ImageFormat.RAW_SENSOR || raw.format == ImageFormat.RAW10) {
             "RAW format must be RAW_SENSOR or RAW10, was ${raw?.format}"
@@ -208,12 +217,19 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
             reader = rawReader
             rawSpec = raw
             previewSurface = preview
+            this.maximumResolution = maximumResolution
             pool = raw?.let { BufferPool(packedBytes(it), MAX_WAITING_FRAMES + 1) }
         }
         rawReader?.setOnImageAvailableListener(::onImageAvailable, handler)
 
         val configured = CompletableDeferred<CameraCaptureSession>()
-        val outputs = listOfNotNull(rawReader?.surface, preview).map { OutputConfiguration(it) }
+        val outputs = listOfNotNull(rawReader?.surface, preview).map { surface ->
+            OutputConfiguration(surface).also {
+                if (maximumResolution && surface == rawReader?.surface) {
+                    it.addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
+                }
+            }
+        }
         val config = SessionConfiguration(
             SessionConfiguration.SESSION_REGULAR,
             outputs,
@@ -271,7 +287,10 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
             }
         }
         camera2 {
-            val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply { addTarget(target) }.build()
+            val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                addTarget(target)
+                if (maximumResolution) set(CaptureRequest.SENSOR_PIXEL_MODE, CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
+            }.build()
             s.setRepeatingRequest(request, callback, handler)
         }
         awaitCameraOrNull(converged, timeoutMs)?.let { return ConvergenceResult(it, converged = true) }

@@ -52,6 +52,10 @@ data class CaptureSettings(
     val standardExposureControls: Boolean = true,
     /** The real time per frame when exposureTimeNs/frameDurationNs do not carry it (vendor exposure keys); widens the burst timeout. */
     val expectedFrameTimeNs: Long? = null,
+    /** Sizes come from the maximum-resolution stream configuration map and the stream and requests use that sensor pixel mode. */
+    val maximumResolution: Boolean = false,
+    /** Accept a [size] that no stream configuration map lists (the full-resolution probe); the session may then fail to configure. */
+    val allowUnadvertisedSize: Boolean = false,
 )
 
 data class CapturedBurst(val folder: File?, val manifest: BurstManifest)
@@ -108,7 +112,9 @@ class BurstCapturer(
             val delivered = ConcurrentHashMap<Long, FrameRecord.Delivered>()
             val outcome = CameraSessionController(appContext, settings.cameraId).use { controller ->
                 controller.open()
-                controller.configure(RawStreamSpec(settings.format, size.width, size.height), preview, settings.sessionParameters)
+                controller.configure(
+                    RawStreamSpec(settings.format, size.width, size.height), preview, settings.sessionParameters, settings.maximumResolution,
+                )
                 val convergence = controller.awaitConvergedOrLatest(if (settings.manual) MANUAL_CONVERGE_MS else AUTO_CONVERGE_MS)
                 converged = convergence.converged
                 val locked = lockedValues(settings, convergence.result)
@@ -215,6 +221,9 @@ class BurstCapturer(
         builder.set(CaptureRequest.HOT_PIXEL_MODE, settings.hotPixelMode)
         builder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
         builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+        if (settings.maximumResolution) {
+            builder.set(CaptureRequest.SENSOR_PIXEL_MODE, CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
+        }
 
         if (settings.standardExposureControls) {
             builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
@@ -347,12 +356,21 @@ class BurstCapturer(
         const val THERMAL_PERIOD_NS = 1_000_000_000L
         val VENDOR_PREFIXES = listOf("com.lenovo.moto.", "org.codeaurora.qcamera3.", "org.quic.camera")
 
-        /** The advertised RAW size: the requested one if listed, else the largest. Throws IllegalArgumentException if not advertised. */
+        /**
+         * The requested size if listed (or if [CaptureSettings.allowUnadvertisedSize]), else the largest listed.
+         * Throws IllegalArgumentException if not advertised.
+         */
         fun streamSize(characteristics: CameraCharacteristics, settings: CaptureSettings): Size {
-            val sizes = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                ?.getOutputSizes(settings.format).orEmpty()
+            val key = if (settings.maximumResolution) {
+                CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION
+            } else {
+                CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP
+            }
+            val sizes = characteristics.get(key)?.getOutputSizes(settings.format).orEmpty()
+            val requested = settings.size
+            if (requested != null && settings.allowUnadvertisedSize) return requested
             require(sizes.isNotEmpty()) { "camera ${settings.cameraId} does not advertise format ${settings.format}" }
-            val requested = settings.size ?: return sizes.maxBy { it.width.toLong() * it.height }
+            requested ?: return sizes.maxBy { it.width.toLong() * it.height }
             require(requested in sizes) {
                 "camera ${settings.cameraId} does not advertise ${requested.width}x${requested.height} for format ${settings.format}"
             }

@@ -179,15 +179,63 @@ class MotionMeterTest {
     }
 }
 
+class MotionMeterFastPathTest {
+    private val dt = SyntheticRaw.DT_NS
+
+    private fun assertSame(ref: FlowEstimate?, fast: FlowEstimate?, label: String) {
+        assertEquals(ref == null, fast == null, "$label: null mismatch")
+        if (ref == null || fast == null) return
+        assertEquals(ref.validTiles, fast.validTiles, "$label tiles")
+        assertEquals(ref.subjectSpeedPxPerS, fast.subjectSpeedPxPerS, 1e-6 * maxOf(1.0, ref.subjectSpeedPxPerS), "$label subject")
+        assertEquals(ref.globalSpeedPxPerS, fast.globalSpeedPxPerS, 1e-6 * maxOf(1.0, ref.globalSpeedPxPerS), "$label global")
+        assertEquals(ref.noiseSigma, fast.noiseSigma, 0.0)
+    }
+
+    @Test
+    fun summedAreaDistanceMatchesReferenceOnSyntheticScenes() {
+        val scenes = listOf(
+            Triple(16.0, -8.0, 0.0), Triple(6.0, 0.0, 15.0), Triple(-30.0, 22.0, 5.0), Triple(0.0, 0.0, 15.0), Triple(64.0, 0.0, 3.0),
+        )
+        for ((i, sc) in scenes.withIndex()) {
+            val a = SyntheticRaw.thumb(1024, 768, 0.0, 0.0, sc.third, 1, 0)
+            val b = SyntheticRaw.thumb(1024, 768, sc.first, sc.second, sc.third, 2, dt)
+            val ref = MotionMeter().also { it.referenceDistance = true }.flow(a, b)
+            assertSame(ref, MotionMeter().flow(a, b), "scene $i")
+        }
+        val region = SyntheticRaw.Region(384, 256, 640, 512, 40.0, 0.0)
+        val a = SyntheticRaw.thumb(1024, 768, 0.0, 0.0, 0.0, 1, 0)
+        val b = SyntheticRaw.thumb(1024, 768, 0.0, 0.0, 0.0, 2, dt, region)
+        assertSame(MotionMeter().also { it.referenceDistance = true }.flow(a, b), MotionMeter().flow(a, b), "moving subject")
+    }
+
+    @Test
+    fun minKeptTilesGivesNull() {
+        val a = SyntheticRaw.thumb(1024, 768, 0.0, 0.0, 5.0, 1, 0)
+        val b = SyntheticRaw.thumb(1024, 768, 16.0, -8.0, 5.0, 2, dt)
+        val kept = assertNotNull(MotionMeter().flow(a, b)).validTiles
+        assertNotNull(MotionMeter(MotionTuning(minKeptTiles = kept)).flow(a, b))
+        assertNull(MotionMeter(MotionTuning(minKeptTiles = kept + 1)).flow(a, b))
+        assertEquals(3, MotionTuning().minKeptTiles)
+    }
+}
+
 class MotionMeterTimingTest {
     @Test
     fun bigFrameTiming() {
         val a = SyntheticRaw.frame(4096, 3072, 0.0, 0.0, 5.0, 1)
         val b = SyntheticRaw.frame(4096, 3072, 16.0, -8.0, 5.0, 2)
-        val t0 = System.nanoTime()
         val ta = MotionThumbnail.fromRaw16(a, 4096, 3072, SyntheticRaw.black, 0)
-        val tb = MotionThumbnail.fromRaw16(b, 4096, 3072, SyntheticRaw.black, SyntheticRaw.DT_NS)
-        val f = MotionMeter().flow(ta, tb)
-        println("TIMING 4096x3072 fromRaw16 x2 + flow: ${(System.nanoTime() - t0) / 1_000_000} ms, flow=$f")
+        for (mode in listOf(true, false)) {
+            val m = MotionMeter()
+            m.referenceDistance = mode
+            val times = ArrayList<Long>()
+            for (k in 0 until 25) {
+                val t0 = System.nanoTime()
+                val tb = MotionThumbnail.fromRaw16(b, 4096, 3072, SyntheticRaw.black, SyntheticRaw.DT_NS)
+                m.flow(ta, tb)
+                if (k >= 10) times.add((System.nanoTime() - t0) / 1_000_000)
+            }
+            println("TIMING steady-state fromRaw16 + flow, reference=$mode: median ${times.sorted()[times.size / 2]} ms of ${times.size} after 10 warm-up (4096x3072 raw)")
+        }
     }
 }

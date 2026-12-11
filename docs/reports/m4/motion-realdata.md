@@ -33,7 +33,9 @@ Subject speed (90th percentile) before and after the outlier fix, pooled median 
 | neighbour agreement 1, tolerance 1.0 | 0.75 | 2.39 | not recorded |
 | bound rejection + agreement 2, tolerance 1.0, minValid before filter (current) | 0.84 | 1.81 | 20 / 21 |
 
-Metering cost on the JVM (cold, one run per Gradle invocation, 3 runs): 4096x3072 `fromRaw16` twice plus `flow` took 210, 215 and 220 ms after the mean-removed distance was added (the Task 2 figure for the same test was 69 ms, one run). Not an ART number.
+Steady-state metering cost (HotSpot, one `fromRaw16` of a 4096x3072 frame plus one `flow`, median of 15 after 10 warm-up runs, previous pyramid rebuilt each run): 91 ms with the two-pass reference distance, 47 ms with the summed-area single-pass distance (results unchanged: subject/measured 1.81, global/measured 0.84, 20 of 21 pairs).
+
+Metering cost on the JVM before that change (cold, one run per Gradle invocation, 3 runs): 4096x3072 `fromRaw16` twice plus `flow` took 210, 215 and 220 ms after the mean-removed distance was added (the Task 2 figure for the same test was 69 ms, one run). Not an ART number.
 
 ## Noise sigma and valid fraction, all bursts in `motion-fixture-all` (21 of 22 bursts have frame pairs; 21-53-50 has none at stride 4)
 
@@ -41,7 +43,6 @@ Sigma is the Immerkaer value of the current thumbnail (the gate uses `max(sigma,
 
 | burst | frame pairs | sigma min..max | pairs with sigma >= 3.0 | pairs with a flow | valid fraction (flow pairs) | median global | median measured | median gyro (mean abs xy) |
 |---|---|---|---|---|---|---|---|---|
-| .DS_Store | 0 | - | - | - | - | - | - | - |
 | 2026-12-11_21-17-27 | 2 | 2.01..2.01 | 0 | 0 | - | NaN | 0.11 (invalid) | 10.87 |
 | 2026-12-11_21-21-40 | 2 | 2.02..2.03 | 0 | 0 | - | NaN | 0.09 (invalid) | 27.55 |
 | 2026-12-11_21-49-30 | 1 | 0.17..0.17 | 0 | 0 | - | NaN | NaN | 42.08 |

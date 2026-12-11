@@ -26,19 +26,25 @@ class ZslRing<T>(val capacity: Int, private val pool: FramePool) {
 
     private val lock = Any()
     private val slots = ArrayList<Slot<T>>()
+    // Buffers handed out by bufferForNext and not yet committed or abandoned.
+    private val outstanding = java.util.IdentityHashMap<ByteBuffer, Boolean>()
 
     /** From the pool, else the oldest ring entry's buffer (that entry is dropped). Null only if both are empty. */
     fun bufferForNext(): ByteBuffer? = synchronized(lock) {
-        pool.acquire() ?: run {
+        val b = pool.acquire() ?: run {
             if (slots.isEmpty()) return null
-            val b = slots.removeAt(0).buffer
-            b.clear()
-            b.order(java.nio.ByteOrder.LITTLE_ENDIAN)
-            b
+            val old = slots.removeAt(0).buffer
+            old.clear()
+            old.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            old
         }
+        outstanding[b] = true
+        b
     }
 
+    /** [buffer] must come from [bufferForNext] and not yet be committed or abandoned, else IllegalArgumentException. */
     fun commit(buffer: ByteBuffer, entry: RingEntry, payload: T) = synchronized(lock) {
+        require(outstanding.remove(buffer) != null) { "buffer was not handed out by bufferForNext (or already committed/abandoned)" }
         var i = slots.size
         while (i > 0 && slots[i - 1].entry.timestampNs > entry.timestampNs) i--
         slots.add(i, Slot(buffer, entry, payload))
@@ -46,7 +52,10 @@ class ZslRing<T>(val capacity: Int, private val pool: FramePool) {
     }
 
     /** A buffer from [bufferForNext] that will not be committed goes back to the pool. */
-    fun abandon(buffer: ByteBuffer) = pool.release(buffer)
+    fun abandon(buffer: ByteBuffer) = synchronized(lock) {
+        require(outstanding.remove(buffer) != null) { "buffer was not handed out by bufferForNext (or already committed/abandoned)" }
+        pool.release(buffer)
+    }
 
     fun entries(): List<RingEntry> = synchronized(lock) { slots.map { it.entry } }
 
@@ -61,6 +70,24 @@ class ZslRing<T>(val capacity: Int, private val pool: FramePool) {
         require(picked.toSet().size == picked.size) { "duplicate timestamps" }
         slots.removeAll(picked.toSet())
         picked.map { DetachedFrame(it.buffer, it.entry, it.payload, pool) }
+    }
+
+    /** Result of [selectAndDetach]: the selection and the frames now owned by the caller (release each exactly once). */
+    class Shot<T>(val selection: Selection, val frames: List<DetachedFrame<T>>)
+
+    /**
+     * Selects and detaches in one critical section, so no commit can evict a selected frame in between.
+     * Ready: all selected frames, ascending. Wait: the frames in `have` are detached now (the caller then waits for
+     * post-shutter frames, which it detaches with [detach] as they commit). Empty: nothing detached.
+     */
+    fun selectAndDetach(shutterNs: Long, frames: Int, minFrames: Int = 3): Shot<T> = synchronized(lock) {
+        val sel = ZslSelector.select(slots.map { it.entry }, shutterNs, frames, minFrames)
+        val stamps = when (sel) {
+            is Selection.Ready -> sel.timestampsNs
+            is Selection.Wait -> sel.have
+            Selection.Empty -> emptyList()
+        }
+        Shot(sel, detach(stamps))
     }
 
     fun canShoot(shotFrames: Int): Boolean = pool.free >= shotFrames

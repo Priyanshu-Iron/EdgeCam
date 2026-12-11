@@ -113,12 +113,61 @@ class ZslRingTest {
     }
 
     @Test
+    fun misuseOfBuffersThrowsAtTheCall() {
+        val pool = pool(3)
+        val ring = ZslRing<Int>(2, pool)
+        val b = ring.bufferForNext()!!
+        ring.abandon(b)
+        assertFailsWith<IllegalArgumentException> { ring.commit(b, entry(1), 1) }
+        assertFailsWith<IllegalArgumentException> { ring.abandon(b) }
+        val c = ring.bufferForNext()!!
+        ring.commit(c, entry(2), 2)
+        assertFailsWith<IllegalArgumentException> { ring.commit(c, entry(3), 3) }
+        assertFailsWith<IllegalArgumentException> { ring.commit(ByteBuffer.allocate(16), entry(4), 4) }
+        assertFailsWith<IllegalArgumentException> { ring.abandon(ByteBuffer.allocate(16)) }
+        assertEquals(listOf(2L), ring.entries().map { it.timestampNs })
+        assertEquals(2, pool.free)
+    }
+
+    @Test
+    fun selectAndDetachSurvivesCommitsBetweenSelectAndDetach() {
+        // frames == capacity: in the old three-step API a commit after select evicted the oldest selected frame.
+        val pool = pool(17)
+        val ring = ZslRing<Int>(8, pool)
+        for (i in 1L..8) ring.push(i * 10)
+        val shot = ring.selectAndDetach(shutterNs = 1000, frames = 8)
+        assertEquals(Selection.Ready((1L..8).map { it * 10 }), shot.selection)
+        ring.push(1001)   // a commit landing afterwards cannot evict what was detached
+        ring.push(1002)
+        assertEquals((1L..8).map { it * 10 }, shot.frames.map { it.entry.timestampNs })
+        assertEquals(listOf(1001L, 1002L), ring.entries().map { it.timestampNs })
+        shot.frames.forEach { it.release() }
+        ring.detach(listOf(1001, 1002)).forEach { it.release() }
+        assertEquals(17, pool.free)
+    }
+
+    @Test
+    fun selectAndDetachWaitTakesHaveAndEmptyTakesNothing() {
+        val pool = pool(5)
+        val ring = ZslRing<Int>(4, pool)
+        assertEquals(Selection.Empty, ring.selectAndDetach(100, 4).selection)
+        ring.commit(ring.bufferForNext()!!, RingEntry(10, 1_000_000L, 100, true), 0)
+        val shot = ring.selectAndDetach(100, 4)
+        assertEquals(Selection.Wait(listOf(10L), 2, 1_000_000L, 100), shot.selection)
+        assertEquals(listOf(10L), shot.frames.map { it.entry.timestampNs })
+        assertTrue(ring.entries().isEmpty())
+        shot.frames.forEach { it.release() }
+        assertEquals(5, pool.free)
+    }
+
+    @Test
     fun concurrentProducerAndShooterReturnEveryBuffer() {
         val pool = pool(17)
         val ring = ZslRing<Int>(8, pool)
         val ex = Executors.newFixedThreadPool(2)
         val stop = java.util.concurrent.atomic.AtomicBoolean(false)
         val errors = AtomicInteger()
+        val shots = AtomicInteger()
         val start = CountDownLatch(1)
         val producer = ex.submit {
             start.await()
@@ -126,30 +175,40 @@ class ZslRingTest {
             while (!stop.get()) {
                 val b = ring.bufferForNext() ?: continue
                 ts++
+                b.putLong(0, ts)
                 ring.commit(b, entry(ts), ts.toInt())
             }
         }
         val shooter = ex.submit {
-            start.await()
-            repeat(3_000) {
-                if (ring.canShoot(9)) {
-                    val long = pool.acquire()
-                    val stamps = ring.entries().takeLast(8).map { it.timestampNs }
-                    // The producer may evict some of these between entries() and detach.
-                    val frames = try { ring.detach(stamps) } catch (e: IllegalArgumentException) { emptyList() }
-                    frames.forEach { f -> if (f.payload.toLong() != f.entry.timestampNs) errors.incrementAndGet() }
-                    frames.forEach { it.release() }
-                    if (long != null) pool.release(long)
+            try {
+                start.await()
+                repeat(3_000) {
+                    if (ring.canShoot(9)) {
+                        val long = pool.acquire()
+                        val shot = ring.selectAndDetach(Long.MAX_VALUE, 8, 3)
+                        shots.incrementAndGet()
+                        // Contents must still be the stamp written at commit, while we hold them.
+                        shot.frames.forEach { f ->
+                            if (f.payload.toLong() != f.entry.timestampNs || f.buffer.getLong(0) != f.entry.timestampNs) {
+                                errors.incrementAndGet()
+                            }
+                        }
+                        Thread.yield()
+                        shot.frames.forEach { f -> if (f.buffer.getLong(0) != f.entry.timestampNs) errors.incrementAndGet() }
+                        shot.frames.forEach { it.release() }
+                        if (long != null) pool.release(long)
+                    }
                 }
+            } finally {
+                stop.set(true)
             }
-            stop.set(true)
         }
         start.countDown()
         shooter.get(60, TimeUnit.SECONDS)
         producer.get(60, TimeUnit.SECONDS)
         ex.shutdown()
         assertEquals(0, errors.get())
-        // Drain the ring: everything must be back in the pool.
+        assertTrue(shots.get() > 0)
         ring.detach(ring.entries().map { it.timestampNs }).forEach { it.release() }
         assertEquals(17, pool.free)
     }

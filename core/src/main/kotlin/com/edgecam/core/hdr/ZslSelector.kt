@@ -17,16 +17,17 @@ object ZslSelector {
     private const val EXPOSURE_TOLERANCE = 0.01
 
     /**
-     * Target = newest complete entry with timestamp <= shutterNs. Matches: complete, same ISO, exposure within 1% of the
+     * Target = newest complete entry with timestamp <= shutterNs. Matches: complete, ISO and exposure within 1% of the
      * target's, timestamp <= shutterNs; newest first, up to [frames]. At least [minFrames] -> Ready; 1 until [minFrames]
      * -> Wait(needed = minFrames - count); none -> Empty.
      */
     fun select(ring: List<RingEntry>, shutterNs: Long, frames: Int, minFrames: Int = 3): Selection {
+        require(frames >= 1 && minFrames in 1..frames) { "need frames >= 1 and minFrames in 1..frames" }
         val eligible = ring.filter { it.complete && it.timestampNs <= shutterNs }.sortedByDescending { it.timestampNs }
         val target = eligible.firstOrNull() ?: return Selection.Empty
         val matches = eligible
             .filter {
-                it.iso == target.iso &&
+                Math.abs(it.iso - target.iso) <= EXPOSURE_TOLERANCE * target.iso &&
                     Math.abs(it.exposureNs - target.exposureNs) <= EXPOSURE_TOLERANCE * target.exposureNs
             }
             .take(frames)

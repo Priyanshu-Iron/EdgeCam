@@ -72,4 +72,18 @@ class ZslSelectorTest {
         assertEquals(Selection.Empty, ZslSelector.select(ring(), -1, 8))
         assertEquals(Selection.Empty, ZslSelector.select(ring(complete = { false }), shutter, 8))
     }
+
+    @Test
+    fun isoToleranceIsOnePercent() {
+        fun e(iso: Int) = listOf(RingEntry(t(0), 5_000_000L, iso, true), RingEntry(t(1), 5_000_000L, 1000, true))
+        assertTrue(ZslSelector.select(e(1005), t(1), 8, 2) is Selection.Ready)
+        assertTrue(ZslSelector.select(e(1015), t(1), 8, 2) is Selection.Wait)
+    }
+
+    @Test
+    fun argumentsAreValidated() {
+        kotlin.test.assertFailsWith<IllegalArgumentException> { ZslSelector.select(ring(), shutter, 0) }
+        kotlin.test.assertFailsWith<IllegalArgumentException> { ZslSelector.select(ring(), shutter, 2, 3) }
+        kotlin.test.assertFailsWith<IllegalArgumentException> { ZslSelector.select(ring(), shutter, 8, 0) }
+    }
 }

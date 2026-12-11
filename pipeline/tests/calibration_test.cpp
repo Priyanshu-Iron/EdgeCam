@@ -407,6 +407,9 @@ TEST(RealDataCalibration, LoadsProvisionalStoreWhenPresent) {
     }
     const auto r = loadCalibration(dir.string());
     ASSERT_EQ(r.error, CalibrationError::kNone) << r.message;
+    std::ifstream in(dir / "calibration.json");
+    const json doc = json::parse(in);
+    EXPECT_EQ(r.calibration->sensor.width, doc.at("sensor").at("width").get<int>());
     EXPECT_GT(r.calibration->sensor.width, 0);
     EXPECT_FALSE(r.calibration->noise.empty());
 }

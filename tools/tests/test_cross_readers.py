@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import shutil
+import xml.etree.ElementTree as ET
 import subprocess
 import sys
 
@@ -23,6 +24,21 @@ def _run(cmd, cwd, env):
     assert r.returncode == 0, f"{' '.join(cmd)} failed:\n{r.stdout[-3000:]}\n{r.stderr[-1500:]}"
     return r.stdout
 
+
+def _kotlin_leg(gradlew, test, env):
+    """Run one CalibrationStoreTest method, forcing a rerun, and prove it ran (not skipped by Assume)."""
+    results = ROOT / "core" / "build" / "test-results" / "test"
+    for old in results.glob("TEST-*CalibrationStoreTest.xml"):
+        old.unlink()
+    _run([str(gradlew), ":core:test", "--rerun", "--tests",
+          f"com.edgecam.core.calibration.CalibrationStoreTest.{test}"], ROOT, env)
+    xmls = list(results.glob("TEST-*CalibrationStoreTest.xml"))
+    assert xmls, f"no CalibrationStoreTest result XML for {test}"
+    cases = [c for c in ET.parse(xmls[0]).getroot().iter("testcase") if c.get("name") == test]
+    assert len(cases) == 1, f"{test} did not run"
+    c = cases[0]
+    assert c.find("skipped") is None, f"{test} was skipped"
+    assert c.find("failure") is None and c.find("error") is None, f"{test} failed"
 
 
 @pytest.fixture(scope="module")
@@ -79,11 +95,9 @@ def test_all_readers_agree(tooling, tmp_path):
         env.pop("EDGECAM_SCHEMA2_STORE", None)
         out = _run(["ctest", "--preset", "host", "-R", "LoadsProvisionalStoreWhenPresent", "-V"], pipe, env)
         assert "Passed" in out and "Skipped" not in out and "SKIPPED" not in out, f"C++ {name}:\n{out[-2000:]}"
-        _run([str(gradlew), ":core:test", "--tests", "com.edgecam.core.calibration.CalibrationStoreTest.externalProvisionalStoreLoads"],
-             ROOT, env)
+        _kotlin_leg(gradlew, "externalProvisionalStoreLoads", env)
     env = dict(os.environ, EDGECAM_SCHEMA2_STORE=str(schema2))
     env.pop("EDGECAM_STORE", None)
     out = _run(["ctest", "--preset", "host", "-R", "RefusesSchema2StoreWhenPresent", "-V"], pipe, env)
     assert "Passed" in out and "SKIPPED" not in out, out[-2000:]
-    _run([str(gradlew), ":core:test", "--tests", "com.edgecam.core.calibration.CalibrationStoreTest.externalSchema2StoreIsUnsupported"],
-         ROOT, env)
+    _kotlin_leg(gradlew, "externalSchema2StoreIsUnsupported", env)

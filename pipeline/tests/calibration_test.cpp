@@ -447,4 +447,21 @@ TEST(RealDataCalibration, LoadsProvisionalStoreWhenPresent) {
     EXPECT_FALSE(r.calibration->noise.empty());
 }
 
+TEST(Testdata, TestdataEnvOverride) {
+    // EDGECAM_TESTDATA, when set, replaces the compile-time folder: load the fixture from a temporary copy.
+    const fs::path root = fs::temp_directory_path() / ("edgecam_testdata_env_" + std::to_string(std::random_device{}()));
+    fs::remove_all(root);
+    fs::create_directories(root / "calibration_v1");
+    fs::copy(fixtureDir(), root / "calibration_v1" / "0", fs::copy_options::recursive);
+    const char* old = std::getenv("EDGECAM_TESTDATA");
+    const std::string saved = old != nullptr ? old : "";
+    setenv("EDGECAM_TESTDATA", root.c_str(), 1);
+    EXPECT_EQ(edgecam::test::testdataDir(), root.string());
+    const auto r = loadCalibration(fixtureDir().string());
+    if (old != nullptr) setenv("EDGECAM_TESTDATA", saved.c_str(), 1); else unsetenv("EDGECAM_TESTDATA");
+    fs::remove_all(root);
+    ASSERT_TRUE(r.calibration.has_value());
+    EXPECT_GT(r.calibration->sensor.width, 0);
+}
+
 }  // namespace

@@ -110,6 +110,14 @@ def not_determined(profile: dict, camera_id: str) -> list:
             for n, r in _tests(profile, camera_id).items() if r["verdict"] == "inconclusive"]
 
 
+def _exposure_text(seconds) -> str:
+    if seconds is None:
+        return "-"
+    if 0 < seconds < 1:
+        return f"1/{round(1 / seconds)} s"
+    return f"{seconds:g} s"
+
+
 def _stock_section(stock) -> list:
     if not stock:
         return ["No stock photos were supplied."]
@@ -117,6 +125,15 @@ def _stock_section(stock) -> list:
            f"{stock.get('exposure_min_s')} s to {stock.get('exposure_max_s')} s.",
            "Within the review range (ISO 10,000 to 18,000, 1/25 to 1/17 s): "
            + ("yes" if stock.get("within_review_range") else "no") + "."]
+    photos = stock.get("photos") or []
+    if photos:
+        out += ["", "| File | ISO | Exposure |", "|---|---|---|"]
+        for r in photos:
+            if "error" in r:
+                out.append(f"| {_cell(r['file'])} | unreadable | {_cell(r['error'])} |")
+            else:
+                iso = r.get("iso")
+                out.append(f"| {_cell(r['file'])} | {'-' if iso is None else iso} | {_exposure_text(r.get('exposure_s'))} |")
     return out
 
 

@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "tools"))
 
 from edgecam_tools import report  # noqa: E402
 
@@ -74,3 +75,28 @@ def test_fallbacks_cover_every_probe_test_name():
     assert len(names) == 10
     for n in names:
         assert n in report.FALLBACKS, n
+
+
+def test_stock_section_lists_photos_with_fractions():
+    stock = {"iso_min": 400, "iso_max": 12800, "exposure_min_s": 0.01, "exposure_max_s": 0.05,
+             "within_review_range": True,
+             "photos": [{"file": "a.jpg", "iso": 12800, "exposure_s": 0.05},
+                        {"file": "b.jpg", "iso": 400, "exposure_s": 0.01},
+                        {"file": "c.jpg", "error": "bad"}]}
+    text = report.render(PROFILE, {"0": "main"}, stock, None)
+    section = text.split("## Stock camera baseline")[1].split("## Cross-check")[0]
+    assert "| a.jpg | 12800 | 1/20 s |" in section
+    assert "| b.jpg | 400 | 1/100 s |" in section
+    assert "c.jpg" in section
+
+
+def test_roles_main_ultrawide_front():
+    import m0_report
+
+    def cam(facing, size, focal):
+        return {"advertised": {"android.lens.facing": facing, "android.sensor.info.physicalSize": size,
+                               "android.lens.info.availableFocalLengths": focal}, "tests": {}}
+
+    profile = {"cameras": {"0": cam(1, [9.0, 7.0], [5.4]), "2": cam(1, [4.0, 3.0], [2.0]),
+                           "3": cam(0, [4.0, 3.0], [2.5])}}
+    assert m0_report.roles_from(profile) == {"0": "main", "2": "ultrawide", "3": "front"}

@@ -11,14 +11,27 @@ from edgecam_tools import report  # noqa: E402
 
 
 def roles_from(profile: dict) -> dict:
-    """Role label from the advertised lens facing and focal length; the profile stores no role."""
-    facing = {0: "front", 1: "back", 2: "external"}
-    roles = {}
-    for cid, cam in profile["cameras"].items():
-        adv = cam.get("advertised", {})
-        focal = adv.get("android.lens.info.availableFocalLengths")
-        side = facing.get(adv.get("android.lens.facing"), "unknown facing")
-        roles[cid] = f"{side}, focal length {focal[0]} mm" if isinstance(focal, list) and focal else side
+    """Port of CameraRoles.resolve: main = back camera with the largest sensor area, ultrawide = another back camera
+    with the shortest focal length; anything else is labelled by facing."""
+    facing_names = {0: "front", 1: "back", 2: "external"}
+    cams = {cid: cam.get("advertised", {}) for cid, cam in profile["cameras"].items()}
+
+    def area(adv):
+        size = adv.get("android.sensor.info.physicalSize")
+        return size[0] * size[1] if isinstance(size, list) and len(size) == 2 else 0.0
+
+    def focal(adv):
+        values = adv.get("android.lens.info.availableFocalLengths")
+        return min(values) if isinstance(values, list) and values else float("inf")
+
+    back = [c for c, adv in cams.items() if adv.get("android.lens.facing") == 1]
+    roles = {c: facing_names.get(adv.get("android.lens.facing"), "unknown facing") for c, adv in cams.items()}
+    if back:
+        main = max(back, key=lambda c: area(cams[c]))
+        roles[main] = "main"
+        others = [c for c in back if c != main]
+        if others:
+            roles[min(others, key=lambda c: focal(cams[c]))] = "ultrawide"
     return roles
 
 
@@ -30,7 +43,10 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     profile = json.loads(Path(args.profile).read_text())
-    stock = exif_baseline.compare_with_reviews(exif_baseline.read_exposures(Path(args.stock))) if args.stock else None
+    stock = None
+    if args.stock:
+        rows = exif_baseline.read_exposures(Path(args.stock))
+        stock = dict(exif_baseline.compare_with_reviews(rows), photos=rows)
     isp = json.loads(Path(args.isp_crosscheck).read_text()) if args.isp_crosscheck else None
     text = report.render(profile, roles_from(profile), stock, isp)
     out = Path(args.out)

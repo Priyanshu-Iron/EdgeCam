@@ -24,7 +24,7 @@ import kotlin.test.assertTrue
  * `$EDGECAM_DATA/m4/motion-fixture` (asserted bursts) and optionally `$EDGECAM_DATA/m4/motion-fixture-all` (logged only).
  */
 class MotionMeterRealDataTest {
-    private class Pair(
+    private class PairResult(
         val burst: String, val from: Int, val to: Int, val flow: FlowEstimate?, val sigma: Double,
         val measured: Double?, val gyro: Double?,
     )
@@ -37,9 +37,9 @@ class MotionMeterRealDataTest {
     private fun num(e: kotlinx.serialization.json.JsonElement?): Double? =
         if (e == null || e is JsonNull) null else (e as JsonPrimitive).doubleOrNull
 
-    private fun run(dir: File, only: Set<String>?): List<Pair> {
+    private fun run(dir: File, only: Set<String>?): List<PairResult> {
         val root = Json.parseToJsonElement(File(dir, "fixture.json").readText()).jsonObject
-        val out = ArrayList<Pair>()
+        val out = ArrayList<PairResult>()
         for (b in root["bursts"]!!.jsonArray) {
             val bo = b.jsonObject
             val name = bo["name"]!!.jsonPrimitive.content
@@ -61,7 +61,7 @@ class MotionMeterRealDataTest {
                 val to = po["to"]!!.jsonPrimitive.int
                 val a = thumbs[from]!!
                 val c = thumbs[to]!!
-                out.add(Pair(name, from, to, meter.flow(a, c), meter.noiseSigma(c), num(po["measuredPxPerS"]), num(po["gyroPxPerS"])))
+                out.add(PairResult(name, from, to, meter.flow(a, c), meter.noiseSigma(c), num(po["measuredPxPerS"]), num(po["gyroPxPerS"])))
             }
         }
         return out
@@ -70,7 +70,7 @@ class MotionMeterRealDataTest {
     private fun median(v: List<Double>): Double =
         if (v.isEmpty()) Double.NaN else v.sorted().let { if (it.size % 2 == 1) it[it.size / 2] else (it[it.size / 2 - 1] + it[it.size / 2]) / 2 }
 
-    private fun log(pairs: List<Pair>) {
+    private fun log(pairs: List<PairResult>) {
         val floor = MotionTuning().sigmaFloor
         for ((name, ps) in pairs.groupBy { it.burst }) {
             val flows = ps.mapNotNull { it.flow }
@@ -100,6 +100,9 @@ class MotionMeterRealDataTest {
         val measured = median(asserted.mapNotNull { it.measured }.filter { it.isFinite() })
         println("MOTION asserted medianGlobal=$global medianMeasured=$measured")
         assertTrue(global / measured in (1 / 1.5)..1.5, "median global $global vs median measured $measured")
+        val subject = median(asserted.mapNotNull { it.flow?.subjectSpeedPxPerS })
+        println("MOTION asserted medianSubject=$subject medianMeasured=$measured ratio=${subject / measured}")
+        assertTrue(subject <= 2.0 * measured, "median subject $subject vs median measured $measured (limit 2x)")
         val validShare = asserted.count { it.flow != null }.toDouble() / asserted.size
         assertTrue(validShare >= 0.8, "non-null flow share $validShare")
     }

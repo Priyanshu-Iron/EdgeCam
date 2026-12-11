@@ -22,6 +22,9 @@ struct Status {
 
 enum class Cfa { kRGGB, kGRBG, kGBRG, kBGGR };
 
+/** A frame's part in an HDR bracket (M3): the underexposed base frames that are merged, and at most one long frame. */
+enum class FrameRole { kBase, kLong };
+
 struct FrameMetadata {
     int64_t timestampNs = 0, exposureNs = 0;
     int iso = 0;
@@ -32,6 +35,7 @@ struct FrameMetadata {
     std::optional<std::array<float, 9>> colorTransform;     // row-major, WB'd camera RGB to linear sRGB
     int manifestIndex = -1;                                 // index of this frame's entry in burst.json "frames"
                                                             // (loadBurstFolder); -1 = not from a folder: its position
+    FrameRole role = FrameRole::kBase;                      // burst.json "bracketRole"; absent means base
 };
 
 struct DngColorInfo {                                       // from the reference frame's DNG
@@ -50,7 +54,10 @@ struct BurstInput {
     DngColorInfo color;
     int framesAvailable = 0;                                // usable frames in the source burst (complete, not dropped,
                                                             // with a file; set by loadBurstFolder, which may load fewer).
-                                                            // 0 = frames.size(). Reported as burst.framesAvailable
+                                                            // 0 = frames.size(). Reported as burst.framesAvailable.
+                                                            // Base frames only (a long frame is not counted)
+    int64_t shutterTimestampNs = 0;                         // sensor time of the shutter press; 0 = none: the first
+                                                            // maxFrames base frames and the reference among the first 3
 };
 
 struct AlignParams { int searchRadiusCoarse = 4; int searchRadiusFine = 2; };
@@ -59,11 +66,17 @@ struct FinishParams {
     std::optional<double> brightness;                       // empty = auto (section 6.6 step 6)
     double maxAutoGain = 8.0, compression = 4.0, contrast = 0.2, sharpenAmount = 0.3, sharpenSigma = 1.0, shadingStrength = 1.0;
 };
+/** Fusion of the long frame (M3 spec 6.3). Valid: 0 < clipFraction <= 1, motionSigma > 0, ratioTolerance >= 0,
+ *  minRatio > 1 (validateModeParams in params.h). */
+struct BracketParams { bool enabled = true; double clipFraction = 0.9; double motionSigma = 3.0; double ratioTolerance = 0.1; double minRatio = 1.5; };
+/** The Ultra HDR gain map (M3 spec 6.5). Valid: maxBoost > 1, downscale >= 1, epsilon > 0. */
+struct GainMapParams { bool enabled = true; double maxBoost = 4.0; int downscale = 4; double epsilon = 1.0 / 64; };
 struct ModeParams {
-    int maxFrames = 15;
+    int maxFrames = 15;                                     // base frames; a long frame is not counted
     size_t memoryBudgetBytes = size_t(1288490189);          // 1.2 GiB
     AlignParams align; MergeParams merge; FinishParams finish;
     bool produceLinear = true, produceFinished = true;
+    BracketParams bracket; GainMapParams gainMap;
 };
 
 struct LinearOutput {                                       // merged Bayer for the DNG
@@ -72,22 +85,37 @@ struct LinearOutput {                                       // merged Bayer for 
     std::optional<ShadingCalibration> appliedShading;       // set when the finish applied the gain map
 };
 struct FinishedOutput { int width = 0, height = 0; std::vector<uint8_t> rgb; };   // cropped, interleaved sRGB
+struct GainMapOutput {                                      // Ultra HDR gain map (M3 spec 6.5)
+    int width = 0, height = 0;
+    std::vector<uint8_t> values;                            // row-major, one channel
+    double ratioMin = 1, ratioMax = 4, gamma = 1, epsilonSdr = 1.0 / 64, epsilonHdr = 1.0 / 64;
+};
 
 struct PipelineOutput {
     Status status;
     std::optional<LinearOutput> linear;
     std::optional<FinishedOutput> finished;
+    std::optional<GainMapOutput> gainMap;                   // M3; not produced yet
     std::string reportJson;                                 // section 6.8; present even on failure (with the error)
 };
 
-/** Takes ownership of the burst and its frames. Only the first min(params.maxFrames, frames.size()) frames are used; the
- *  rest are freed at once, before any work (the used frames are moved into an exactly-sized buffer; this copies them
- *  once when frames are dropped). The used frames are corrected in place and released after the merge. calibration may
- *  be null (uncalibrated, D12); every one of the first min(3, N) frames (the reference candidates) then needs a
- *  halNoiseProfile, since the check runs before the reference is chosen.
+/** Takes ownership of the burst and its frames. Frames are base frames (merged) or at most one long frame (M3).
+ *  Frames without a manifestIndex get their position in burst.frames, before anything else.
+ *  Base selection: of the N base frames, min(params.maxFrames, N) are used: the first ones when shutterTimestampNs is 0,
+ *  else those nearest the shutter (absolute timestamp difference, ties to the earlier frame), in timestamp order. The rest
+ *  are freed at once, before any work (the used frames are moved into an exactly-sized buffer; this copies them once
+ *  when frames are dropped); a long frame is moved into a buffer of its own. The used base frames must agree in exposure
+ *  and ISO within 1 % of the first of them, a long frame's nominal ratio (t_l iso_l) / (t_b iso_b) must be at least
+ *  params.bracket.minRatio (kInvalidInput). Until bracket fusion is built, a valid long frame is dropped with the warning
+ *  "long frame ignored: bracketing not built". The reference is the sharpest of the reference candidates: the first
+ *  min(3, used) base frames (report referenceRule "first3"), or with a shutter time the 3 used base frames nearest it
+ *  ("nearestShutter3"). The used frames are corrected in place and released after the merge. calibration may be null
+ *  (uncalibrated, D12); every reference candidate then needs a halNoiseProfile, since the check runs before the
+ *  reference is chosen.
  *  Frames must have even sizes of at least 16x16 (one L0 tile), else kInvalidInput. params.finish.shadingStrength must
- *  be finite and >= 0 (kInvalidInput). The report's frame indices (framesUsed, referenceIndex, alignment[].frameIndex)
- *  are FrameMetadata::manifestIndex values, i.e. burst.json "frames" entries. Never throws. */
+ *  be finite and >= 0, and the M3 parameters valid (validateModeParams; kInvalidInput). The report's frame indices
+ *  (framesUsed, referenceIndex, alignment[].frameIndex) are FrameMetadata::manifestIndex values, i.e. burst.json "frames"
+ *  entries; framesUsed lists base frames only. Never throws. */
 PipelineOutput runPipeline(BurstInput&& burst, const Calibration* calibration, const ModeParams& params);
 
 /** The spelling of a StatusCode in report.json error.code (spec 6.8, 9), shared by the library and pipeline-cli:

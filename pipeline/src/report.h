@@ -53,6 +53,7 @@ struct ReportData {
     int64_t exposureNs = 0;
 
     std::optional<int> referenceIndex;
+    std::string referenceRule = "first3";   // "first3" or "nearestShutter3" (M3)
     int framesMerged = 0;
 
     // calibration: none when calibrated is false

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 
 #include <nlohmann/json.hpp>
@@ -164,6 +165,47 @@ SyntheticBurst makeSyntheticBurst(const SyntheticSpec& spec) {
     return out;
 }
 
+void appendLongFrame(SyntheticBurst& burst, const SyntheticSpec& spec, const LongFrameSpec& longSpec) {
+    BurstInput& in = burst.input;
+    const int w = spec.width, h = spec.height;
+    const size_t frameSize = static_cast<size_t>(w) * h;
+    const std::vector<double> scene = spec.textured ? makeTexturedScene(w, h, spec.seed, spec.meanDn)
+                                                    : makeScene(w, h, spec.seed, spec.meanDn);
+    std::mt19937 rng(longSpec.seed);
+    std::normal_distribution<double> gauss(0.0, 1.0);
+    const size_t offset = in.pixels.size();
+    in.pixels.resize(offset + frameSize);
+    uint16_t* dst = in.pixels.data() + offset;
+    const std::optional<MovingRegion>& mv = longSpec.moving;
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            int sx = x - longSpec.shiftRaw[0], sy = y - longSpec.shiftRaw[1];
+            double scale = 1.0;
+            if (mv && x >= mv->x0 && x < mv->x0 + mv->width && y >= mv->y0 && y < mv->y0 + mv->height) {
+                sx -= mv->shiftRaw[0]; sy -= mv->shiftRaw[1];
+                scale = mv->brightness;
+            }
+            const double s = longSpec.ratio * scale * scene[static_cast<size_t>(wrap(sy, h)) * w + wrap(sx, w)] *
+                             kGain[cfaColour(spec.cfa, x, y)];
+            double v = s;
+            if (spec.noise) v += std::sqrt(std::max(0.0, spec.a * s + spec.b)) * gauss(rng);
+            dst[static_cast<size_t>(y) * w + x] = static_cast<uint16_t>(std::lround(std::clamp(kBlack + v, 0.0, double(kWhite))));
+        }
+    FrameMetadata m = in.frames.empty() ? FrameMetadata{} : in.frames.front();
+    m.timestampNs = (in.frames.empty() ? 1'000'000'000LL : in.frames.back().timestampNs) + 33'333'333LL;
+    m.exposureNs = static_cast<int64_t>(std::llround(double(spec.exposureNs) * longSpec.ratio));
+    m.iso = spec.iso;
+    m.manifestIndex = -1;
+    m.role = FrameRole::kLong;
+    in.frames.push_back(m);
+}
+
+std::string readFile(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return {};
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
 Status writeSyntheticFolder(const SyntheticBurst& burst, const std::string& folder) {
     try {
         const BurstInput& in = burst.input;
@@ -189,6 +231,7 @@ Status writeSyntheticFolder(const SyntheticBurst& burst, const std::string& fold
                       {"neutralPoint", m.neutral}};
             if (m.halNoiseProfile) f["noiseProfile"] = *m.halNoiseProfile;
             if (m.colorTransform) f["colorTransform"] = *m.colorTransform;
+            if (m.role == FrameRole::kLong) f["bracketRole"] = "long";
             frames.push_back(f);
         }
         doc["frames"] = frames;

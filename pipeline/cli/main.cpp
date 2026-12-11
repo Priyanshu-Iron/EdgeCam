@@ -4,11 +4,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <functional>
 #include <fstream>
 #include <iostream>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -16,6 +16,7 @@
 
 #include "edgecam/calibration.h"
 #include "edgecam/io.h"
+#include "edgecam/params.h"
 #include "edgecam/pipeline.h"
 
 namespace fs = std::filesystem;
@@ -34,86 +35,9 @@ struct UsageError {
     std::string message;
 };
 
-// ---- --params: merge a JSON object into ModeParams by field name; unknown fields and wrong types are usage errors. ----
+// ---- --params: a JSON file or an inline object, merged by applyParamsJson; any refusal is a usage error (exit 2). ----
 
-[[noreturn]] void bad(const std::string& path, const std::string& what) { throw UsageError{"--params: " + path + ": " + what}; }
-
-std::string join(const std::string& prefix, const std::string& key) { return prefix.empty() ? key : prefix + "." + key; }
-
-template <class T>
-void setNumber(const json& v, const std::string& path, T* dst) {
-    if (!v.is_number()) bad(path, "expected a number");
-    const double d = v.get<double>();
-    if (!std::isfinite(d)) bad(path, "expected a finite number");
-    if constexpr (std::is_integral_v<T>) {
-        if (!v.is_number_integer() || d < 0 || d > 9.0e15) bad(path, "expected a non-negative integer");
-        *dst = static_cast<T>(v.get<int64_t>());
-    } else {
-        *dst = static_cast<T>(d);
-    }
-}
-
-void setBool(const json& v, const std::string& path, bool* dst) {
-    if (!v.is_boolean()) bad(path, "expected true or false");
-    *dst = v.get<bool>();
-}
-
-void applyObject(const json& obj, const std::string& prefix, const std::string& what,
-                 const std::vector<std::pair<std::string, std::function<void(const json&, const std::string&)>>>& fields) {
-    if (!obj.is_object()) bad(prefix.empty() ? "(top level)" : prefix, "expected an object for " + what);
-    for (auto it = obj.begin(); it != obj.end(); ++it) {
-        bool found = false;
-        for (const auto& f : fields) {
-            if (f.first == it.key()) {
-                f.second(it.value(), join(prefix, it.key()));
-                found = true;
-                break;
-            }
-        }
-        if (!found) bad(join(prefix, it.key()), "unknown field");
-    }
-}
-
-void applyParams(const json& j, ModeParams* p) {
-    using F = std::function<void(const json&, const std::string&)>;
-    auto num = [](auto* dst) -> F { return [dst](const json& v, const std::string& path) { setNumber(v, path, dst); }; };
-    auto flag = [](bool* dst) -> F { return [dst](const json& v, const std::string& path) { setBool(v, path, dst); }; };
-    applyObject(j, "", "ModeParams",
-                {{"maxFrames", num(&p->maxFrames)},
-                 {"memoryBudgetBytes", num(&p->memoryBudgetBytes)},
-                 {"produceLinear", flag(&p->produceLinear)},
-                 {"produceFinished", flag(&p->produceFinished)},
-                 {"align", [p, num](const json& v, const std::string& path) {
-                      applyObject(v, path, "AlignParams",
-                                  {{"searchRadiusCoarse", num(&p->align.searchRadiusCoarse)},
-                                   {"searchRadiusFine", num(&p->align.searchRadiusFine)}});
-                  }},
-                 {"merge", [p, num](const json& v, const std::string& path) {
-                      applyObject(v, path, "MergeParams",
-                                  {{"temporalStrength", num(&p->merge.temporalStrength)},
-                                   {"spatialStrength", num(&p->merge.spatialStrength)}});
-                  }},
-                 {"finish", [p, num](const json& v, const std::string& path) {
-                      applyObject(v, path, "FinishParams",
-                                  {{"brightness", [p](const json& b, const std::string& bp) {
-                                        if (b.is_null()) {
-                                            p->finish.brightness.reset();
-                                        } else {
-                                            double d = 0;
-                                            setNumber(b, bp, &d);
-                                            p->finish.brightness = d;
-                                        }
-                                    }},
-                                   {"maxAutoGain", num(&p->finish.maxAutoGain)},
-                                   {"compression", num(&p->finish.compression)},
-                                   {"contrast", num(&p->finish.contrast)},
-                                   {"sharpenAmount", num(&p->finish.sharpenAmount)},
-                                   {"sharpenSigma", num(&p->finish.sharpenSigma)},
-                                   {"shadingStrength", num(&p->finish.shadingStrength)}});
-                  }}});
-}
-
-json parseParams(const std::string& arg) {
+void applyParamsArg(const std::string& arg, ModeParams* params) {
     std::string text;
     if (!arg.empty() && arg[0] == '{') {
         text = arg;
@@ -124,9 +48,9 @@ json parseParams(const std::string& arg) {
         ss << f.rdbuf();
         text = ss.str();
     }
-    json j = json::parse(text, nullptr, false);
-    if (j.is_discarded()) throw UsageError{"--params: not valid JSON"};
-    return j;
+    const Status s = applyParamsJson(text, params);
+    if (s.code == StatusCode::kInvalidInput) throw UsageError{"--params: " + s.message};
+    if (!s.ok()) throw std::runtime_error("--params: " + s.message);   // out of memory: exit 1
 }
 
 // ---- helpers ----
@@ -213,7 +137,7 @@ int run(int argc, char** argv) {
     if (noCal && !calDir.empty()) throw UsageError{"--calibration and --no-calibration are exclusive"};
 
     ModeParams params;
-    if (!paramsArg.empty()) applyParams(parseParams(paramsArg), &params);
+    if (!paramsArg.empty()) applyParamsArg(paramsArg, &params);
     if (maxFrames) params.maxFrames = *maxFrames;
     if (noDng) params.produceLinear = false;
     if (noFinish) params.produceFinished = false;

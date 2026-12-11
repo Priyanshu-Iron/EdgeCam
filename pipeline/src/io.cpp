@@ -6,6 +6,8 @@
 #include <limits>
 #include <new>
 #include <numeric>
+#include <optional>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -62,7 +64,33 @@ struct Candidate {
     std::string file;
     int64_t timestampNs;
     int manifestIndex;
+    FrameRole role;
 };
+
+// "bracketRole": "base" | "long"; absent or null means base.
+FrameRole parseRole(const json& f, const std::string& where) {
+    const auto it = f.find("bracketRole");
+    if (it == f.end() || it->is_null()) return FrameRole::kBase;
+    if (it->is_string()) {
+        if (*it == "base") return FrameRole::kBase;
+        if (*it == "long") return FrameRole::kLong;
+    }
+    fail(where + ".bracketRole must be \"base\" or \"long\", not " + it->dump());
+}
+
+// The burst-level fields of burst.json (everything but the frames).
+void parseHeader(const json& doc, BurstInput* burst) {
+    if (!doc.is_object()) fail("top level is not an object");
+    burst->cameraId = need(doc, "cameraId", "burst.json").get<std::string>();
+    burst->model = need(doc, "model", "burst.json").get<std::string>();
+    burst->buildFingerprint = need(doc, "buildFingerprint", "burst.json").get<std::string>();
+    const int64_t w = asInt(need(doc, "width", "burst.json"), "width");
+    const int64_t h = asInt(need(doc, "height", "burst.json"), "height");
+    if (w < 2 || h < 2 || w > 16384 || h > 16384 || (w & 1) || (h & 1)) fail("width/height out of range or odd");
+    burst->width = static_cast<int>(w);
+    burst->height = static_cast<int>(h);
+    burst->cfa = parseCfa(need(doc, "cfa", "burst.json").get<std::string>());
+}
 
 bool flag(const json& f, const char* key, bool dflt) {
     const auto it = f.find(key);
@@ -87,6 +115,7 @@ FrameMetadata parseFrame(const json& f, const std::string& where) {
     m.neutral = asArray<3, float>(need(f, "neutralPoint", where), where + ".neutralPoint");
     if (f.contains("colorTransform") && !f["colorTransform"].is_null())
         m.colorTransform = asArray<9, float>(f["colorTransform"], where + ".colorTransform");
+    m.role = parseRole(f, where);
     return m;
 }
 
@@ -107,16 +136,7 @@ Status load(const std::string& folder, int maxFrames, BurstInput* out) {
     std::vector<FrameMetadata> metas;
     std::vector<std::string> files;
     try {
-        if (!doc.is_object()) fail("top level is not an object");
-        burst.cameraId = need(doc, "cameraId", "burst.json").get<std::string>();
-        burst.model = need(doc, "model", "burst.json").get<std::string>();
-        burst.buildFingerprint = need(doc, "buildFingerprint", "burst.json").get<std::string>();
-        const int64_t w = asInt(need(doc, "width", "burst.json"), "width");
-        const int64_t h = asInt(need(doc, "height", "burst.json"), "height");
-        if (w < 2 || h < 2 || w > 16384 || h > 16384 || (w & 1) || (h & 1)) fail("width/height out of range or odd");
-        burst.width = static_cast<int>(w);
-        burst.height = static_cast<int>(h);
-        burst.cfa = parseCfa(need(doc, "cfa", "burst.json").get<std::string>());
+        parseHeader(doc, &burst);
         const json& frames = need(doc, "frames", "burst.json");
         if (!frames.is_array()) fail("frames is not an array");
 
@@ -132,13 +152,20 @@ Status load(const std::string& folder, int maxFrames, BurstInput* out) {
             const std::string name = file->get<std::string>();
             if (name.empty() || name != fs::path(name).filename().string() || name == "." || name == "..")
                 fail(where + ".file \"" + name + "\" is not a plain file name");
-            cands.push_back({&f, name, asInt(need(f, "sensorTimestampNs", where), where + ".sensorTimestampNs"), static_cast<int>(i)});
+            cands.push_back({&f, name, asInt(need(f, "sensorTimestampNs", where), where + ".sensorTimestampNs"),
+                             static_cast<int>(i), parseRole(f, where)});
         }
         if (cands.empty()) return invalid(manifestName + ": no complete frames");
-        burst.framesAvailable = static_cast<int>(cands.size());
         std::stable_sort(cands.begin(), cands.end(), [](const Candidate& a, const Candidate& b) { return a.timestampNs < b.timestampNs; });
-        if (static_cast<int>(cands.size()) > maxFrames) cands.resize(static_cast<size_t>(maxFrames));
+        // maxFrames counts base frames (the first ones in time); long frames are always kept. Timestamp order stays.
+        int bases = 0;
+        std::vector<Candidate> kept;
         for (const Candidate& c : cands) {
+            if (c.role == FrameRole::kBase && ++bases > maxFrames) continue;
+            kept.push_back(c);
+        }
+        burst.framesAvailable = bases;
+        for (const Candidate& c : kept) {
             metas.push_back(parseFrame(*c.frame, "frame " + c.file));
             metas.back().manifestIndex = c.manifestIndex;
             files.push_back(c.file);
@@ -182,7 +209,140 @@ Status load(const std::string& folder, int maxFrames, BurstInput* out) {
     return {};
 }
 
+// burstInputFromManifest: every frame complete, not dropped, in ascending timestamp order; no files, no pixels.
+Status fromManifest(const std::string& text, const DngColorInfo& color, BurstInput* out) {
+    if (out == nullptr) return {StatusCode::kInternal, "burstInputFromManifest: out is null"};
+    const json doc = json::parse(text, nullptr, false);
+    if (doc.is_discarded()) return invalid("burst.json is not valid JSON");
+    BurstInput burst;
+    try {
+        parseHeader(doc, &burst);
+        const json& frames = need(doc, "frames", "burst.json");
+        if (!frames.is_array()) fail("frames is not an array");
+        if (frames.empty()) fail("no frames");
+        int bases = 0;
+        for (size_t i = 0; i < frames.size(); ++i) {
+            const json& f = frames[i];
+            const std::string where = "frames[" + std::to_string(i) + "]";
+            if (!f.is_object()) fail(where + " is not an object");
+            if (flag(f, "dropped", false)) fail("memory frames must not be dropped (frame " + std::to_string(i) + ")");
+            if (!flag(f, "complete", true)) fail("memory frames must be complete (frame " + std::to_string(i) + ")");
+            FrameMetadata m = parseFrame(f, where);
+            m.manifestIndex = static_cast<int>(i);
+            if (!burst.frames.empty() && m.timestampNs <= burst.frames.back().timestampNs)
+                fail("frames not in timestamp order (frame " + std::to_string(i) + ")");
+            bases += m.role == FrameRole::kBase ? 1 : 0;
+            burst.frames.push_back(m);
+        }
+        burst.framesAvailable = bases;
+    } catch (const ManifestError& e) {
+        return invalid("burst.json: " + e.message);
+    } catch (const json::exception& e) {
+        return invalid(std::string("burst.json: ") + e.what());
+    }
+    burst.color = color;
+    *out = std::move(burst);
+    return {};
+}
+
+// DngColorInfo as JSON: every key present; matrices are 9 numbers or null.
+const char* const kMatrixKeys[4] = {"colorMatrix1", "colorMatrix2", "forwardMatrix1", "forwardMatrix2"};
+
+std::array<int, 2> asIntPair(const json& v, const std::string& what) {
+    if (!v.is_array() || v.size() != 2) fail(what + " must be an array of 2 integers");
+    std::array<int, 2> out{};
+    for (size_t i = 0; i < 2; ++i) {
+        const int64_t x = asInt(v[i], what);
+        if (x < 0 || x > std::numeric_limits<int>::max()) fail(what + " out of range");
+        out[i] = static_cast<int>(x);
+    }
+    return out;
+}
+
+Status colorFromJson(const std::string& text, DngColorInfo* out) {
+    if (out == nullptr) return {StatusCode::kInternal, "dngColorInfoFromJson: out is null"};
+    const json doc = json::parse(text, nullptr, false);
+    if (doc.is_discarded()) return invalid("colour info is not valid JSON");
+    DngColorInfo c;
+    try {
+        if (!doc.is_object()) fail("not an object");
+        auto key = [&](const char* k) -> const json& {
+            const auto it = doc.find(k);
+            if (it == doc.end()) fail(std::string("missing \"") + k + "\"");
+            return *it;
+        };
+        std::optional<std::array<double, 9>>* matrices[4] = {&c.colorMatrix1, &c.colorMatrix2, &c.forwardMatrix1, &c.forwardMatrix2};
+        for (int i = 0; i < 4; ++i) {
+            const json& v = key(kMatrixKeys[i]);
+            if (!v.is_null()) *matrices[i] = asArray<9, double>(v, kMatrixKeys[i]);
+        }
+        for (const auto& [k, dst] : {std::pair<const char*, int*>{"calibrationIlluminant1", &c.calibrationIlluminant1},
+                                     {"calibrationIlluminant2", &c.calibrationIlluminant2}}) {
+            const int64_t v = asInt(key(k), k);
+            if (v < 0 || v > 65535) fail(std::string(k) + " out of range");
+            *dst = static_cast<int>(v);
+        }
+        c.defaultCropOrigin = asIntPair(key("defaultCropOrigin"), "defaultCropOrigin");
+        c.defaultCropSize = asIntPair(key("defaultCropSize"), "defaultCropSize");
+        for (const auto& [k, dst] : {std::pair<const char*, std::string*>{"make", &c.make}, {"model", &c.model},
+                                     {"uniqueCameraModel", &c.uniqueCameraModel}}) {
+            const json& v = key(k);
+            if (!v.is_string()) fail(std::string(k) + " is not a string");
+            *dst = v.get<std::string>();
+        }
+    } catch (const ManifestError& e) {
+        return invalid("colour info: " + e.message);
+    } catch (const json::exception& e) {
+        return invalid(std::string("colour info: ") + e.what());
+    }
+    *out = std::move(c);
+    return {};
+}
+
 }  // namespace
+
+Status burstInputFromManifest(const std::string& burstJson, const DngColorInfo& color, BurstInput* out) {
+    try {
+        return fromManifest(burstJson, color, out);
+    } catch (const std::bad_alloc&) {
+        return {StatusCode::kInternal, "burstInputFromManifest: out of memory"};
+    } catch (const std::exception& e) {
+        return {StatusCode::kInternal, std::string("burstInputFromManifest: ") + e.what()};
+    } catch (...) {
+        return {StatusCode::kInternal, "burstInputFromManifest: unknown error"};
+    }
+}
+
+Status dngColorInfoFromJson(const std::string& text, DngColorInfo* out) {
+    try {
+        return colorFromJson(text, out);
+    } catch (const std::bad_alloc&) {
+        return {StatusCode::kInternal, "dngColorInfoFromJson: out of memory"};
+    } catch (const std::exception& e) {
+        return {StatusCode::kInternal, std::string("dngColorInfoFromJson: ") + e.what()};
+    } catch (...) {
+        return {StatusCode::kInternal, "dngColorInfoFromJson: unknown error"};
+    }
+}
+
+std::string dngColorInfoToJson(const DngColorInfo& c) {
+    try {
+        json j = json::object();
+        const std::optional<std::array<double, 9>>* matrices[4] = {&c.colorMatrix1, &c.colorMatrix2, &c.forwardMatrix1, &c.forwardMatrix2};
+        for (int i = 0; i < 4; ++i) j[kMatrixKeys[i]] = *matrices[i] ? json(**matrices[i]) : json(nullptr);
+        j["calibrationIlluminant1"] = c.calibrationIlluminant1;
+        j["calibrationIlluminant2"] = c.calibrationIlluminant2;
+        j["defaultCropOrigin"] = c.defaultCropOrigin;
+        j["defaultCropSize"] = c.defaultCropSize;
+        j["make"] = c.make;
+        j["model"] = c.model;
+        j["uniqueCameraModel"] = c.uniqueCameraModel;
+        // Doubles are written to round-trip exactly; invalid UTF-8 is replaced rather than thrown on.
+        return j.dump(-1, ' ', false, json::error_handler_t::replace);
+    } catch (...) {
+        return {};
+    }
+}
 
 Status loadBurstFolder(const std::string& folder, int maxFrames, BurstInput* out) {
     try {

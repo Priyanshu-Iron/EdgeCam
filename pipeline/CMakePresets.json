@@ -13,7 +13,8 @@
       "displayName": "Host (RelWithDebInfo)",
       "inherits": "base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "Halide_TARGET": "arm-64-osx"
       }
     },
     {
@@ -22,14 +23,29 @@
       "inherits": "base",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
+        "Halide_TARGET": "arm-64-osx",
         "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer",
         "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined"
+      }
+    },
+    {
+      "name": "android-arm64",
+      "displayName": "Android arm64-v8a (NDK cross build; build the host preset first)",
+      "inherits": "base",
+      "toolchainFile": "$env{ANDROID_NDK_HOME}/build/cmake/android.toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "ANDROID_ABI": "arm64-v8a",
+        "ANDROID_PLATFORM": "android-33",
+        "Halide_TARGET": "arm-64-android",
+        "EdgeCamHalideGenerators_ROOT": "${sourceDir}/build/host"
       }
     }
   ],
   "buildPresets": [
     { "name": "host", "configurePreset": "host" },
-    { "name": "host-debug", "configurePreset": "host-debug" }
+    { "name": "host-debug", "configurePreset": "host-debug" },
+    { "name": "android-arm64", "configurePreset": "android-arm64" }
   ],
   "testPresets": [
     {

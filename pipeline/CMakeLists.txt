@@ -25,6 +25,10 @@ target_include_directories(edgecam_pipeline PUBLIC ${PROJECT_SOURCE_DIR}/include
 target_link_libraries(edgecam_pipeline PRIVATE nlohmann_json::nlohmann_json)
 edgecam_warnings(edgecam_pipeline)
 
+# Halide generators, the shared runtime and edgecam_halide_library() (links AOT libraries
+# into edgecam_pipeline).
+include(cmake/Halide.cmake)
+
 if(EDGECAM_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)

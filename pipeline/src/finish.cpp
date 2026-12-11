@@ -248,7 +248,11 @@ bool finite(double v) { return std::isfinite(v); }
 }  // namespace
 
 float linearLuma(float r, float g, float b) {
-    // Separate statements: no multiply-add contraction, the same rounding as the generator's (a r + b g) + c b.
+    // No multiply-add contraction (explicitly off, and separate statements besides): the same rounding as the
+    // generator's strict_float (a r + b g) + c b.
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
     const float pr = 0.2126f * r;
     const float pg = 0.7152f * g;
     const float pb = 0.0722f * b;
@@ -297,7 +301,10 @@ Status toneAndOutput(Image<float>&& rgbIn, const DngColorInfo& dng, const Finish
 
     // Parameters.
     if (!finite(params.compression) || params.compression < 1) return toneInvalid("compression must be finite and >= 1");
-    if (!finite(params.contrast)) return toneInvalid("contrast must be finite");
+    // x + c (3x^2 - 2x^3 - x) has slope 1 + c (6x - 6x^2 - 1) in [1 - c, 1 + c / 2] on [0, 1]: monotone exactly for c in
+    // [-2, 1]. Outside that the global tone curve folds over (tones invert), so it is refused.
+    if (!finite(params.contrast) || params.contrast < -2 || params.contrast > 1)
+        return toneInvalid("contrast " + std::to_string(params.contrast) + " must be in [-2, 1] (a monotone tone curve)");
     if (!finite(params.sharpenAmount) || params.sharpenAmount < 0) return toneInvalid("sharpenAmount must be finite and >= 0");
     if (!finite(params.sharpenSigma) || !(params.sharpenSigma > 0) || std::ceil(3 * params.sharpenSigma) > kMaxKernelRadius)
         return toneInvalid("sharpenSigma " + std::to_string(params.sharpenSigma) + " must be in (0, " +

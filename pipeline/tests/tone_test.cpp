@@ -23,6 +23,7 @@
 #include "edgecam/io.h"
 #include "edgecam/pipeline.h"
 #include "finish.h"
+#include "hl_finish_output.h"
 #include "hl_fusion_inputs.h"
 #include "hl_pyr_down_f32.h"
 #include "hl_pyr_up_f32.h"
@@ -100,6 +101,120 @@ std::string tempPath(const std::string& name) {
     const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("edgecam_tone_test_" + std::to_string(::getpid()));
     std::filesystem::create_directories(dir);
     return (dir / name).string();
+}
+
+// ---- Whole-image C++ reference of spec 6.6 steps 7 to 10 (plain loops, no strips, double precision) ----
+
+using Plane = std::vector<double>;
+struct Level {
+    int w = 0, h = 0;
+    Plane v;
+    double at(int x, int y) const {   // edges repeated
+        return v[size_t(std::clamp(y, 0, h - 1)) * size_t(w) + size_t(std::clamp(x, 0, w - 1))];
+    }
+};
+constexpr double kTap[5] = {1 / 16.0, 4 / 16.0, 6 / 16.0, 4 / 16.0, 1 / 16.0};
+
+Level refDown(const Level& in) {
+    Level o{(in.w + 1) / 2, (in.h + 1) / 2, {}};
+    o.v.resize(size_t(o.w) * size_t(o.h));
+    for (int j = 0; j < o.h; ++j)
+        for (int i = 0; i < o.w; ++i) {
+            double s = 0;
+            for (int b = 0; b < 5; ++b)
+                for (int a = 0; a < 5; ++a) s += kTap[a] * kTap[b] * in.at(2 * i + a - 2, 2 * j + b - 2);
+            o.v[size_t(j) * size_t(o.w) + size_t(i)] = s;
+        }
+    return o;
+}
+
+// Literal zero insertion of the edge-extended coarse level, the blur, times 4.
+Level refUp(const Level& c, int w, int h) {
+    auto floorHalf = [](int a) { return a >= 0 ? a / 2 : -((1 - a) / 2); };
+    Level o{w, h, Plane(size_t(w) * size_t(h))};
+    for (int y = 0; y < h; ++y)
+        for (int x = 0; x < w; ++x) {
+            double s = 0;
+            for (int b = 0; b < 5; ++b)
+                for (int a = 0; a < 5; ++a) {
+                    const int u = x + a - 2, v = y + b - 2;
+                    if ((u & 1) || (v & 1)) continue;
+                    s += kTap[a] * kTap[b] * c.at(floorHalf(u), floorHalf(v));
+                }
+            o.v[size_t(y) * size_t(w) + size_t(x)] = 4 * s;
+        }
+    return o;
+}
+
+double srgbInv(double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); }
+
+// rgb planar (x, y, c) float as given to toneAndOutput; returns interleaved 8-bit codes of the whole image.
+std::vector<int> referenceOutput(const std::vector<float>& rgb, int w, int h, double gain, const FinishParams& p) {
+    const size_t P = size_t(w) * size_t(h);
+    Level s{w, h, Plane(P)}, l{w, h, Plane(P)}, wt{w, h, Plane(P)};
+    Plane y(P);
+    for (size_t i = 0; i < P; ++i) {
+        y[i] = 0.2126 * rgb[i] + 0.7152 * rgb[P + i] + 0.0722 * rgb[2 * P + i];
+        s.v[i] = srgb(std::clamp(gain * y[i], 0.0, 1.0));
+        l.v[i] = srgb(std::clamp(p.compression * gain * y[i], 0.0, 1.0));
+        const double ws = std::exp(-(s.v[i] - 0.5) * (s.v[i] - 0.5) / 0.08), wl = std::exp(-(l.v[i] - 0.5) * (l.v[i] - 0.5) / 0.08);
+        wt.v[i] = ws / (ws + wl + 1e-6);
+    }
+    std::vector<Level> gs{s}, gl{l}, gw{wt};
+    while (std::min(gs.back().w, gs.back().h) > 32) {
+        gs.push_back(refDown(gs.back()));
+        gl.push_back(refDown(gl.back()));
+        gw.push_back(refDown(gw.back()));
+    }
+    const size_t top = gs.size() - 1;
+    Level f = gs[top];
+    for (size_t i = 0; i < f.v.size(); ++i) f.v[i] = gw[top].v[i] * gs[top].v[i] + (1 - gw[top].v[i]) * gl[top].v[i];
+    for (size_t k = top; k-- > 0;) {
+        const int lw = gs[k].w, lh = gs[k].h;
+        const Level us = refUp(gs[k + 1], lw, lh), ul = refUp(gl[k + 1], lw, lh), uf = refUp(f, lw, lh);
+        Level next{lw, lh, Plane(size_t(lw) * size_t(lh))};
+        for (size_t i = 0; i < next.v.size(); ++i)
+            next.v[i] = gw[k].v[i] * (gs[k].v[i] - us.v[i]) + (1 - gw[k].v[i]) * (gl[k].v[i] - ul.v[i]) + uf.v[i];
+        f = next;
+    }
+    // Steps 7 (ratio), 8, 9, 10.
+    std::array<Level, 3> t;
+    Level lum{w, h, Plane(P)};
+    for (int c = 0; c < 3; ++c) t[size_t(c)] = Level{w, h, Plane(P)};
+    for (size_t i = 0; i < P; ++i) {
+        const double r = srgbInv(std::clamp(f.v[i], 0.0, 1.0)) / std::max(gain * y[i], 1e-6);
+        double sum = 0;
+        for (int c = 0; c < 3; ++c) {
+            const double e = srgb(std::clamp(double(rgb[size_t(c) * P + i]) * gain * r, 0.0, 1.0));
+            sum += t[size_t(c)].v[i] = e + p.contrast * (3 * e * e - 2 * e * e * e - e);
+        }
+        lum.v[i] = sum / 3;
+    }
+    const int radius = int(std::ceil(3 * p.sharpenSigma));
+    std::vector<double> k(size_t(2 * radius + 1));
+    double ks = 0;
+    for (int i = -radius; i <= radius; ++i) ks += k[size_t(i + radius)] = std::exp(-double(i) * i / (2 * p.sharpenSigma * p.sharpenSigma));
+    for (double& v : k) v /= ks;
+    std::vector<int> out(P * 3);
+    for (int yy = 0; yy < h; ++yy)
+        for (int x = 0; x < w; ++x) {
+            double g = 0;
+            for (int b = -radius; b <= radius; ++b)
+                for (int a = -radius; a <= radius; ++a) g += k[size_t(a + radius)] * k[size_t(b + radius)] * lum.at(x + a, yy + b);
+            const size_t i = size_t(yy) * size_t(w) + size_t(x);
+            for (int c = 0; c < 3; ++c) {
+                const double d = std::clamp(t[size_t(c)].v[i] + p.sharpenAmount * (lum.v[i] - g), 0.0, 1.0);
+                out[i * 3 + size_t(c)] = int(std::floor(255 * d + 0.5));
+            }
+        }
+    return out;
+}
+
+// Largest |difference| between the pipeline's output and the reference.
+int worstDiff(const FinishedOutput& o, const std::vector<int>& ref) {
+    int worst = 0;
+    for (size_t i = 0; i < ref.size(); ++i) worst = std::max(worst, std::abs(int(o.rgb[i]) - ref[i]));
+    return worst;
 }
 
 }  // namespace
@@ -394,4 +509,114 @@ TEST(Tone, WritersRefuseBadInput) {
     const Status s = writePng("/nonexistent-edgecam-dir/x.png", img);
     EXPECT_EQ(s.code, StatusCode::kInvalidInput);
     EXPECT_NE(s.message.find("/nonexistent-edgecam-dir/x.png"), std::string::npos);
+}
+
+TEST(Tone, StripFusionMatchesWholeImageReference) {
+    // Textured in both x and y, taller than several 32-row strips at levels 0 and 1, compression 4: short != long, so
+    // a wrong strip offset or row in up(G_{k+1}) does not cancel (it does with compression 1).
+    const int w = 200, h = 150;
+    MemoryBudget budget(kBudget);
+    Image<float> rgb = makeRgb(budget, w, h, [](int x, int y, int c) {
+        const double base = 0.004 + 0.6 * (0.5 + 0.5 * std::sin(0.13 * x + 0.4 * c) * std::cos(0.21 * y - 0.3 * c));
+        return float(base * (y < 75 ? 1.0 : 0.15) * (1.0 + 0.2 * ((x / 7 + y / 5) % 2)));
+    });
+    const std::vector<float> copy(rgb.data(), rgb.data() + size_t(w) * h * 3);
+    FinishParams p;
+    p.brightness = 1.5;
+    p.compression = 4;
+    p.contrast = 0.2;
+    p.sharpenAmount = 0.3;
+    const ToneRun r = tone(std::move(rgb), DngColorInfo{}, p, budget);
+    ASSERT_TRUE(r.status.ok()) << r.status.message;
+    EXPECT_LE(worstDiff(r.out, referenceOutput(copy, w, h, 1.5, p)), 1);
+}
+
+TEST(Tone, RoundsHalfUp) {
+    // hl_finish_output alone, set up so the quantiser sees an exact k + 0.5: r = 1 exactly (Y equals srgb_inverse(F) on
+    // the linear segment), contrast and sharpening 0, so d = 12.92 x. Search x with fl(fl(12.92 x) 255) == k + 0.5.
+    const float fusedV = 0.04f, yV = fusedV * (1.f / 12.92f);
+    std::optional<std::pair<float, int>> found;   // x, k
+    for (int k : {2, 4, 6, 8, 0}) {               // even k: half-to-even would give k, truncation k, half-up k + 1
+        const float target = (float(k) + 0.5f) / (255.f * 12.92f);
+        float x = target;
+        for (int i = 0; i < 64 && !found; ++i, x = std::nextafter(x, 1.f)) {
+            const float d = 12.92f * x;
+            if (d * 255.f == float(k) + 0.5f) found = std::make_pair(x, k);
+        }
+        x = target;
+        for (int i = 0; i < 64 && !found; ++i, x = std::nextafter(x, 0.f)) {
+            const float d = 12.92f * x;
+            if (d * 255.f == float(k) + 0.5f) found = std::make_pair(x, k);
+        }
+        if (found) break;
+    }
+    ASSERT_TRUE(found.has_value()) << "no float input lands exactly on a half code";
+    Halide::Runtime::Buffer<float> rgb(1, 1, 3), y(1, 1), fused(1, 1), kernel(1);
+    rgb.fill(found->first);
+    y.fill(yV);
+    fused.fill(fusedV);
+    kernel.fill(1.f);
+    std::vector<uint8_t> px3(3);
+    auto out = Halide::Runtime::Buffer<uint8_t>::make_interleaved(px3.data(), 1, 1, 3);
+    ASSERT_EQ(hl_finish_output(rgb, y, fused, 1.f, 0.f, 0.f, kernel, 0, 0, 1, 1, out), 0);
+    for (int c = 0; c < 3; ++c) EXPECT_EQ(int(px3[size_t(c)]), found->second + 1) << "k = " << found->second;
+}
+
+TEST(Tone, SharpenColourEdgeIsLumaOnly) {
+    // A colour step: sharpening adds amount (L - gauss L) of the encoded mean to every channel alike (spec 6.6 step 9),
+    // so channel differences are unchanged; magnitudes against the whole-image reference.
+    const int w = 64, h = 48;
+    auto edge = [](int x, int, int c) {
+        static constexpr float kDark[3] = {0.06f, 0.03f, 0.015f}, kBright[3] = {0.25f, 0.4f, 0.55f};
+        return x < 32 ? kDark[c] : kBright[c];
+    };
+    auto run = [&](double amount, std::vector<float>* copy) {
+        MemoryBudget budget(kBudget);
+        FinishParams p = neutralParams();
+        p.sharpenAmount = amount;
+        Image<float> rgb = makeRgb(budget, w, h, edge);
+        if (copy) copy->assign(rgb.data(), rgb.data() + size_t(w) * h * 3);
+        ToneRun r = tone(std::move(rgb), DngColorInfo{}, p, budget);
+        EXPECT_TRUE(r.status.ok()) << r.status.message;
+        return r.out;
+    };
+    std::vector<float> copy;
+    const FinishedOutput plain = run(0.0, nullptr), sharp = run(0.3, &copy);
+    FinishParams p = neutralParams();
+    p.sharpenAmount = 0.3;
+    EXPECT_LE(worstDiff(sharp, referenceOutput(copy, w, h, 1.0, p)), 1);
+    // Overshoot magnitude next to the edge, from the reference's L - gauss(L): clearly more than a code.
+    const int under = px(plain, 31, 20, 1) - px(sharp, 31, 20, 1), over = px(sharp, 32, 20, 1) - px(plain, 32, 20, 1);
+    EXPECT_GE(under, 3);
+    EXPECT_GE(over, 3);
+    for (int x : {29, 30, 31, 32, 33, 34}) {
+        const int dR = px(sharp, x, 20, 0) - px(plain, x, 20, 0), dG = px(sharp, x, 20, 1) - px(plain, x, 20, 1),
+                  dB = px(sharp, x, 20, 2) - px(plain, x, 20, 2);
+        EXPECT_LE(std::abs(dR - dG), 1) << x;   // the same delta on each channel (quantisation aside)
+        EXPECT_LE(std::abs(dB - dG), 1) << x;
+    }
+}
+
+TEST(Tone, ContrastCurveMonotone) {
+    // x + c (3x^2 - 2x^3 - x) has slope 1 + c (6x - 6x^2 - 1), between 1 - c and 1 + c / 2 on [0, 1]: monotone exactly
+    // for c in [-2, 1]. Outside that the curve folds over and is refused.
+    const int w = 256, h = 8;
+    for (double c : {-2.0, -0.5, 0.0, 0.2, 1.0}) {
+        MemoryBudget budget(kBudget);
+        FinishParams p = neutralParams();
+        p.contrast = c;
+        ToneRun r = tone(greyRgb(budget, w, h, [&](int x, int) { return float(x) / (w - 1); }), DngColorInfo{}, p, budget);
+        ASSERT_TRUE(r.status.ok()) << r.status.message;
+        for (int x = 1; x < w; ++x) ASSERT_GE(px(r.out, x, 4, 1), px(r.out, x - 1, 4, 1)) << "contrast " << c << " at " << x;
+        EXPECT_EQ(px(r.out, 0, 4, 1), 0);
+        EXPECT_EQ(px(r.out, w - 1, 4, 1), 255);
+    }
+    for (double c : {1.01, -2.01}) {
+        MemoryBudget budget(kBudget);
+        FinishParams p = neutralParams();
+        p.contrast = c;
+        EXPECT_EQ(tone(greyRgb(budget, 16, 16, [](int, int) { return 0.2f; }), DngColorInfo{}, p, budget).status.code,
+                  StatusCode::kInvalidInput)
+            << c;
+    }
 }

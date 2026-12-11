@@ -68,6 +68,7 @@ class ProcessingHub private constructor(context: Context) {
         cleanup = InputCleanup(inputs, File(filesRoot, "bursts")),
         now = SystemClock::elapsedRealtimeNanos,
         warn = { Log.w(TAG, it) },
+        inputsDir = File(filesRoot, "hdr-inputs"), // CameraViewModel's BurstStore root
     ) { checkpoint ->
         HdrJobRunner(
             pipeline = NativePipelineGateway(),

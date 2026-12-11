@@ -31,4 +31,24 @@ class InputCleanup(private val inputs: MemoryInputRegistry<ShotInput>, private v
             "input folder not removed: ${e::class.java.simpleName}: ${e.message}"
         }
     }
+
+    /**
+     * Start-up sweep (final review T12 a): deletes every entry of [inputsDir] (hdr-inputs/) whose path is not in
+     * [protected] (the folders of jobs still queued or running, and of finished jobs kept with "Keep input burst").
+     * Such folders are left by a crash between a record's write and its disposal, a pruned record, or a capture
+     * cancelled while its burst was written. Returns a warning per entry that could not be deleted. Never throws.
+     */
+    fun sweepOrphans(inputsDir: File, protected: Set<String>): List<String> {
+        val keep = protected.map(::norm).toSet()
+        val entries = inputsDir.listFiles() ?: return emptyList()
+        return entries.filter { norm(it.path) !in keep }.mapNotNull { entry ->
+            try {
+                if (entry.deleteRecursively()) null else "orphan input not deleted: ${entry.path}"
+            } catch (e: Exception) {
+                "orphan input not deleted: ${entry.path}: ${e::class.java.simpleName}: ${e.message}"
+            }
+        }
+    }
+
+    private fun norm(path: String): String = File(path).absoluteFile.normalize().path
 }

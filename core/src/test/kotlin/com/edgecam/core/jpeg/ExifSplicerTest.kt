@@ -94,4 +94,11 @@ class ExifSplicerTest {
         assertFailsWith<IllegalArgumentException> { ExifSplicer.insert(byteArrayOf(1, 2, 3, 4), fields()) }
         assertFailsWith<IllegalArgumentException> { ExifSplicer.insert(ByteArray(0), fields()) }
     }
+
+    @Test fun rationalsFitUint32() {
+        val (tiff, ifd0) = parse(ExifSplicer.insert(JpegFixtures.plain(), fields(exposureNs = 9_000_000_007L)))
+        val (n, d) = tiff.rational(tiff.ifd(tiff.b.getInt(ifd0.getValue(0x8769) + 8)).getValue(0x829A))
+        assertEquals(true, n in 1..0xFFFFFFFFL && d in 1..0xFFFFFFFFL)
+        assertFailsWith<IllegalArgumentException> { ExifSplicer.insert(JpegFixtures.plain(), fields(exposureNs = -1)) }
+    }
 }

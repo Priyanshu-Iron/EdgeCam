@@ -13,6 +13,7 @@ data class ExifFields(
 
 object ExifSplicer {
     private val EXIF_ID = "Exif\u0000\u0000".toByteArray(Charsets.ISO_8859_1)
+    private val MPF_ID = "MPF\u0000".toByteArray(Charsets.ISO_8859_1)
     private val DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss")
 
     /**
@@ -34,7 +35,20 @@ object ExifSplicer {
         out.write(0xFF); out.write(0xE1); out.write(length shr 8); out.write(length and 0xFF)
         out.write(EXIF_ID); out.write(tiff)
         out.write(jpeg, 2, jpeg.size - 2)
-        return out.toByteArray()
+        val result = out.toByteArray()
+        // The primary image grew by the inserted segment: patch MP Entry 0's size (offset stays 0).
+        for (s in JpegWalker.segments(result)) {
+            if (s.marker == 0xE2 && JpegWalker.startsWith(result, s.payloadStart, s.payloadEnd, MPF_ID)) {
+                val mpf = UltraHdrInspector.parseMpf(result, s.payloadStart + MPF_ID.size, s.payloadEnd) ?: break
+                val buf = ByteBuffer.wrap(result).order(mpf.order)
+                val p = mpf.entriesAbs + 4
+                val old = buf.getInt(p).toLong() and 0xFFFFFFFFL
+                require(old + length + 2 <= 0xFFFFFFFFL) { "primary image too large" }
+                buf.putInt(p, (old + length + 2).toInt())
+                break
+            }
+        }
+        return result
     }
 
     private class Entry(val tag: Int, val type: Int, val count: Int, val data: ByteArray, val pointer: Boolean = false)
@@ -44,7 +58,14 @@ object ExifSplicer {
         return Entry(tag, 2, d.size, d)
     }
     private fun short(tag: Int, v: Int) = Entry(tag, 3, 1, le(2) { putShort(v.toShort()) })
-    private fun rational(tag: Int, n: Long, d: Long) = Entry(tag, 5, 1, le(8) { putInt(n.toInt()); putInt(d.toInt()) })
+    /** Rational with both terms in uint32: reduced exactly only when needed, or scaled down together when they cannot fit. */
+    private fun rational(tag: Int, n0: Long, d0: Long): Entry {
+        require(n0 >= 0 && d0 > 0) { "invalid rational" }
+        var n = n0; var d = d0
+        if (n > 0xFFFFFFFFL || d > 0xFFFFFFFFL) { val g = gcd(n, d); n /= g; d /= g }
+        while (n > 0xFFFFFFFFL || d > 0xFFFFFFFFL) { n = n shr 1; d = maxOf(d shr 1, 1) }
+        return Entry(tag, 5, 1, le(8) { putInt(n.toInt()); putInt(d.toInt()) })
+    }
     private fun le(size: Int, f: ByteBuffer.() -> Unit): ByteArray =
         ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).also(f).array()
 
@@ -79,6 +100,7 @@ object ExifSplicer {
 
     private fun buildTiff(f: ExifFields): ByteArray {
         val date = f.dateTime.format(DATE_FORMAT)
+        require(f.exposureNs >= 0) { "negative exposure" }
         val g = gcd(f.exposureNs, 1_000_000_000L).coerceAtLeast(1)
         val exif = buildList {
             add(rational(0x829A, f.exposureNs / g, 1_000_000_000L / g))

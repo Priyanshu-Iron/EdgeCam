@@ -45,11 +45,14 @@ edgecam_warnings(pipeline_tests)
 
 # PRE_TEST discovery: listing tests at build time would run the binary, which
 # breaks cross builds (Android arm64).
-gtest_discover_tests(pipeline_tests
-  DISCOVERY_MODE PRE_TEST
-  TEST_FILTER "RealData*"
-  PROPERTIES LABELS realdata
-)
+# Real-data tests read bursts from the host disk, so they are not registered when cross-compiling.
+if(NOT CMAKE_CROSSCOMPILING)
+  gtest_discover_tests(pipeline_tests
+    DISCOVERY_MODE PRE_TEST
+    TEST_FILTER "RealData*"
+    PROPERTIES LABELS realdata
+  )
+endif()
 gtest_discover_tests(pipeline_tests
   DISCOVERY_MODE PRE_TEST
   TEST_FILTER "-RealData*"

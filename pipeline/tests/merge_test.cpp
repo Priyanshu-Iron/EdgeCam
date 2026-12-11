@@ -419,6 +419,51 @@ TEST(Merge, ShapeChangesShrinkage) {
     EXPECT_LE(shaped, average * 1.0001);
 }
 
+// The frequency path's radial bin lookup (spec 6.5 step 3, M1 spec 6.5): frequency k = (kx, ky) of a 16-point tile uses
+// noiseShape bin j with 2 j^2 <= kx^2 + ky^2 < 2 (j + 1)^2 (7 from 98 up). The alternate differs from a flat reference
+// by one plane wave of k cycles per 16 plane pixels (zero mean over every tile, so the tile-mean path sees nothing).
+// With a tiny shape everywhere the shrinkage keeps the reference; a huge value in one bin makes that bin's coefficients
+// average (A -> 0). Only the bins of k and of its window leakage (k +- 1 per axis, both signs) may move the result.
+TEST(Merge, RadialBinLookup) {
+    auto binOf = [](int kx, int ky) {   // independent of the generator: floor(sqrt(r^2 / 2)), at most 7
+        return std::min(7, int(std::floor(std::sqrt((kx * kx + ky * ky) / 2.0) + 1e-9)));
+    };
+    auto wrap = [](int k) { return ((k + 8) % 16 + 16) % 16 - 8; };   // into -8..7
+    const std::array<std::array<int, 2>, 8> probes = {{{1, 0}, {2, 1}, {3, 1}, {4, 2}, {5, 3}, {6, 4}, {7, 5}, {7, 7}}};
+    for (int j = 0; j < 8; ++j) ASSERT_EQ(binOf(probes[size_t(j)][0], probes[size_t(j)][1]), j);
+    const int w = 256, h = 192;
+    for (const auto& k : probes) {
+        const BurstInput in = customBurst(w, h, 2, 0.5, 4, false, 1, [&](int n, int x, int y) {
+            return n == 0 ? 200.0 : 200.0 + 20.0 * std::cos(2 * M_PI * (k[0] * (x / 2) + k[1] * (y / 2)) / 16.0);
+        });
+        const std::vector<float> ref = frameAboveBlack(in, 0), alt = frameAboveBlack(in, 1);
+        std::array<bool, 8> touched{};
+        for (int sign : {-1, 1})
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) touched[size_t(binOf(wrap(sign * k[0] + dx), wrap(sign * k[1] + dy)))] = true;
+        for (int hot = 0; hot < 8; ++hot) {
+            std::array<double, 8> shape;
+            shape.fill(1e-5);
+            shape[size_t(hot)] = 1e5;
+            const std::vector<float> m = merge(in, zeroFields(in), 0, noiseModel(0.5, 4, shape), params(8, 0));
+            // Fraction of the alternate's difference that reached the output, over the interior.
+            double num = 0, den = 0;
+            for (int y = 32; y < h - 32; ++y)
+                for (int x = 32; x < w - 32; ++x) {
+                    const size_t i = size_t(y) * w + x;
+                    num += std::pow(m[i] - ref[i], 2);
+                    den += std::pow(alt[i] - ref[i], 2);
+                }
+            const double moved = std::sqrt(num / den);
+            if (hot == binOf(k[0], k[1])) {
+                EXPECT_GT(moved, 0.2) << "k (" << k[0] << ", " << k[1] << "), its own bin " << hot;
+            } else if (!touched[size_t(hot)]) {
+                EXPECT_LT(moved, 0.03) << "k (" << k[0] << ", " << k[1] << "), bin " << hot;
+            }
+        }
+    }
+}
+
 TEST(Merge, DefaultSpatialStepKeepsFlatMean) {
     const BurstInput in = customBurst(256, 192, 1, 0.5, 4, true, 3, [](int, int, int) { return 200.0; });
     const std::vector<float> m = merge(in, zeroFields(in), 0, noiseModel(0.5, 4), MergeParams{});

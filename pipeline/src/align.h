@@ -41,9 +41,15 @@ struct AlignmentField {
  *  (the coarser tile holding the tile's centre, and its horizontal and vertical neighbours on the centre's side,
  *  clamped to the grid), scaled by 4, 4, 2; each is scored with radius 0, the lowest exact integer distance wins per tile
  *  (ties: that candidate order), and one search of the level's radius runs around it. Both pyramids must come from
- *  frames of the same size. kInvalidInput for a radius outside [0, 4], a null out, or empty or mismatched pyramids;
- *  kInternal if a Halide stage fails. On error out is left empty. */
-Status alignFrame(const Pyramid& ref, const Pyramid& alt, const AlignParams& params, AlignmentField* out);
+ *  frames of the same size.
+ *  Zero-bias (spec 6.4): after the L0 search, offset 0 is also scored (one radius-0 L1 call from a zero start), and a
+ *  tile keeps offset (0, 0), with its zero distance, unless the best distance is lower than the zero distance by more
+ *  than 0.15 x 256 x expected (exact integer sums), expected being the residual normaliser of residualStats below at the
+ *  tile's mean signal (noise, blackMean). This is what makes spec 11's "nothing better than zero -> zero offsets" hold.
+ *  kInvalidInput for a radius outside [0, 4], a null out, or empty or mismatched pyramids; kInternal if a Halide stage
+ *  fails. On error out is left empty. */
+Status alignFrame(const Pyramid& ref, const Pyramid& alt, const AlignParams& params, const PlaneNoise& noise, double blackMean,
+                  AlignmentField* out);
 
 namespace detail {
 /** Candidate tiles of spec 6.4, exposed for tests. For fine coordinate c (fine pixels; a tile's centre) and a coarser

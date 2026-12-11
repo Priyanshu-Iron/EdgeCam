@@ -61,6 +61,51 @@ Status build(const uint16_t* bayer, int width, int height, MemoryBudget& budget,
 // ---- Alignment ----
 
 constexpr int kCoarseTile = 8, kStride = 8, kFineOrigin = -8;
+constexpr double kZeroBias = 0.15;   // spec 6.4 zero-bias, in units of 256 x expected
+
+// Spec 6.4's residual normaliser of L0 tile (i, j): expected = (2 / sqrt(pi)) sigma_g at the tile's mean signal, the
+// mean of refGrey over the tile's clamped support minus blackMean (at least 0). 0 for an empty image.
+double tileExpected(const Image<uint16_t>& refGrey, int i, int j, const PlaneNoise& noise, double blackMean) {
+    const int w = refGrey.width(), h = refGrey.height();
+    if (w <= 0 || h <= 0) return 0;
+    const uint16_t* g = refGrey.data();
+    double sum = 0;
+    for (int y = kStride * j + kFineOrigin; y < kStride * j + kFineOrigin + 16; ++y) {
+        const uint16_t* row = g + size_t(std::clamp(y, 0, h - 1)) * w;
+        for (int x = kStride * i + kFineOrigin; x < kStride * i + kFineOrigin + 16; ++x) sum += row[std::clamp(x, 0, w - 1)];
+    }
+    const double signal = std::max(0.0, sum / 256.0 - blackMean);
+    double var = 0;
+    for (int p = 0; p < 4; ++p) var += pixelVariance(noise, p, signal);
+    const double sigmaG = std::sqrt(std::max(0.0, noise.correlationFactor * var / 16.0));
+    return 2.0 / std::sqrt(M_PI) * sigmaG;
+}
+
+// Spread of a tile distance relative to a whole tile: sqrt(256 / n_eff), n_eff = (sum m)^2 / sum m^2 over the sample
+// multiplicities m of the tile's support after edge clamping (separable). 1 for a tile inside the image; larger at the
+// border, where the clamped row or column is counted up to 9 times and the distance is correspondingly noisier.
+double clampSpread(int i, int j, int w, int h) {
+    auto neff1d = [](int start, int size) {
+        double s = 0, s2 = 0;
+        int run = 0, last = -1;
+        for (int k = start; k < start + 16; ++k) {
+            const int c = std::clamp(k, 0, size - 1);
+            if (c == last) {
+                ++run;
+            } else {
+                s2 += double(run) * run;
+                run = 1;
+                last = c;
+            }
+            s += 1;
+        }
+        s2 += double(run) * run;
+        return s * s / s2;
+    };
+    if (w <= 0 || h <= 0) return 1;
+    const double neff = neff1d(kStride * i + kFineOrigin, w) * neff1d(kStride * j + kFineOrigin, h);
+    return std::sqrt(256.0 / neff);
+}
 constexpr int kFactor[4] = {2, 4, 4, 0};   // kFactor[l]: size ratio of level l + 1 to level l
 
 int ceilDiv(int a, int b) { return (a + b - 1) / b; }
@@ -152,7 +197,32 @@ Status startField(bool fine, const Image<uint16_t>& ref, const Image<uint16_t>& 
     return {};
 }
 
-Status align(const Pyramid& ref, const Pyramid& alt, const AlignParams& params, AlignmentField* out) {
+// Spec 6.4 zero-bias: offset 0 is scored at L0 (radius 0 from a zero start); tile t keeps offset (0, 0) unless the
+// search's best distance beats it by more than kZeroBias x 256 x expected_t (x clampSpread for border tiles, whose
+// clamped support makes the distance noisier; 1 inside the image). Distances are exact integer sums.
+Status zeroBias(const Image<uint16_t>& r0, const Image<uint16_t>& a0, const std::vector<uint64_t>& best, const PlaneNoise& noise,
+                double blackMean, AlignmentField* field) {
+    std::vector<uint64_t> d0;
+    AlignmentField zero;
+    Status s = search(true, r0, a0, emptyField(field->tilesX, field->tilesY), 0, &zero, &d0);
+    if (!s.ok()) return s;
+    const size_t plane = size_t(field->tilesX) * field->tilesY;
+    for (int j = 0; j < field->tilesY; ++j) {
+        for (int i = 0; i < field->tilesX; ++i) {
+            const size_t t = size_t(j) * field->tilesX + i;
+            if (field->offsets[t] == 0 && field->offsets[plane + t] == 0) continue;
+            const double tau = kZeroBias * 256.0 * tileExpected(r0, i, j, noise, blackMean) * clampSpread(i, j, r0.width(), r0.height());
+            if (double(d0[t]) - double(best[t]) > tau) continue;
+            field->offsets[t] = 0;
+            field->offsets[plane + t] = 0;
+            field->distance[t] = zero.distance[t];
+        }
+    }
+    return {};
+}
+
+Status align(const Pyramid& ref, const Pyramid& alt, const AlignParams& params, const PlaneNoise& noise, double blackMean,
+             AlignmentField* out) {
     // L3: one search from offset 0.
     const Image<uint16_t>& r3 = ref.levels[3];
     AlignmentField field;
@@ -167,8 +237,13 @@ Status align(const Pyramid& ref, const Pyramid& alt, const AlignParams& params, 
         AlignmentField start;
         s = startField(fine, r, alt.levels[l], field, kFactor[l], tilesX, tilesY, &start);
         if (!s.ok()) return s;
-        s = search(fine, r, alt.levels[l], start, fine ? params.searchRadiusFine : params.searchRadiusCoarse, &field);
+        std::vector<uint64_t> best;
+        s = search(fine, r, alt.levels[l], start, fine ? params.searchRadiusFine : params.searchRadiusCoarse, &field, &best);
         if (!s.ok()) return s;
+        if (fine) {
+            s = zeroBias(r, alt.levels[0], best, noise, blackMean, &field);
+            if (!s.ok()) return s;
+        }
     }
     *out = std::move(field);
     return {};
@@ -180,7 +255,8 @@ AlignmentField zeroField(int greyWidth, int greyHeight) {
     return emptyField(std::max(greyWidth, 0) / kStride + 1, std::max(greyHeight, 0) / kStride + 1);
 }
 
-Status alignFrame(const Pyramid& ref, const Pyramid& alt, const AlignParams& params, AlignmentField* out) {
+Status alignFrame(const Pyramid& ref, const Pyramid& alt, const AlignParams& params, const PlaneNoise& noise, double blackMean,
+                  AlignmentField* out) {
     if (out == nullptr) return {StatusCode::kInvalidInput, "alignFrame: no output field"};
     *out = AlignmentField{};
     const int radii[2] = {params.searchRadiusCoarse, params.searchRadiusFine};
@@ -197,7 +273,7 @@ Status alignFrame(const Pyramid& ref, const Pyramid& alt, const AlignParams& par
                                                    std::to_string(b.width()) + "x" + std::to_string(b.height()) + ")"};
     }
     AlignmentField f;
-    Status s = align(ref, alt, params, &f);
+    Status s = align(ref, alt, params, noise, blackMean, &f);
     if (!s.ok()) return s;
     *out = std::move(f);
     return {};
@@ -207,8 +283,6 @@ ResidualStats residualStats(const AlignmentField& f, const Image<uint16_t>& refG
     ResidualStats out;
     const size_t plane = size_t(f.tilesX) * f.tilesY;
     if (plane == 0 || f.offsets.size() != 2 * plane || f.distance.size() != plane) return out;
-    const int w = refGrey.width(), h = refGrey.height();
-    const uint16_t* g = refGrey.data();
     std::vector<double> ratios;
     ratios.reserve(plane);
     double sumOffset = 0;
@@ -219,17 +293,7 @@ ResidualStats residualStats(const AlignmentField& f, const Image<uint16_t>& refG
             const double len = std::sqrt(ox * ox + oy * oy);
             sumOffset += len;
             out.maxOffsetPx = std::max(out.maxOffsetPx, len);
-            if (w <= 0 || h <= 0) continue;
-            double sum = 0;
-            for (int y = kStride * j + kFineOrigin; y < kStride * j + kFineOrigin + 16; ++y) {
-                const uint16_t* row = g + size_t(std::clamp(y, 0, h - 1)) * w;
-                for (int x = kStride * i + kFineOrigin; x < kStride * i + kFineOrigin + 16; ++x) sum += row[std::clamp(x, 0, w - 1)];
-            }
-            const double signal = std::max(0.0, sum / 256.0 - blackMean);
-            double var = 0;
-            for (int p = 0; p < 4; ++p) var += pixelVariance(noise, p, signal);
-            const double sigmaG = std::sqrt(std::max(0.0, noise.correlationFactor * var / 16.0));
-            const double expected = 2.0 / std::sqrt(M_PI) * sigmaG;
+            const double expected = tileExpected(refGrey, i, j, noise, blackMean);
             if (expected > 0) ratios.push_back(double(f.distance[t]) / expected);
         }
     }

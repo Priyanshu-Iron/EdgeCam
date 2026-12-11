@@ -199,13 +199,31 @@ Status bracketMerge(const BracketInputs& in, const BracketParams& params, const 
     // synthetic scene, inside a 10% tolerance). So while the measurement differs from the ratio l' was normalised with by
     // more than kRealignTolerance, normalise again with the measurement, align again and measure again (at most
     // kMaxRealigns times).
+    //
+    // Seed (M3 Task 3 review m1): a l' much brighter than the reference (actual / nominal above about 1.35) aligns
+    // wrongly, the l <= 0.8 white cut then keeps darker long-frame positions and the median reads low; each re-alignment
+    // moves only a few percent, so the loop stops short. So before the first alignment the ratio is measured once with a
+    // zero offset field (no motion assumed; the field's bytes and the samples are already counted), and when that
+    // differs from nominal by more than params.ratioTolerance, it is the first normalisation ratio instead of nominal.
     constexpr double kRealignTolerance = 0.02;
     constexpr int kMaxRealigns = 3;
     double normRatio = nominal;
+    double measureMs = 0;
+    Clock::time_point t = Clock::now();
+    {
+        field = zeroField(w / 2, h / 2);
+        size_t seedSamples = 0;
+        std::optional<double> seed;
+        if (Status s = measure(&seedSamples, &seed); !s.ok()) return s;
+        if (seed && std::fabs(*seed / nominal - 1) > params.ratioTolerance) {
+            normRatio = *seed;
+            st.seeded = true;
+        }
+    }
+    measureMs += msSince(t);
     if (Status s = alignWith(normRatio); !s.ok()) return s;
     st.alignPasses = 1;
-    Clock::time_point t = Clock::now();
-    double measureMs = 0;
+    t = Clock::now();
     if (Status s = measure(&st.ratioSamples, &st.measuredRatio); !s.ok()) return s;
     measureMs += msSince(t);
     while (st.measuredRatio && std::fabs(*st.measuredRatio / normRatio - 1) > kRealignTolerance &&

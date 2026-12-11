@@ -21,6 +21,7 @@ struct BracketStats {
     std::optional<double> measuredRatio;
     size_t ratioSamples = 0;
     std::string ratioSource;                         // "measured" or "nominal"
+    bool seeded = false;                             // the first normalisation used the zero-field measurement
     bool realigned = false;                          // re-normalised and re-aligned with a measured ratio
     int alignPasses = 0;                             // alignments run (1 + re-alignments, at most 4)
     bool converged = true;                           // the last measurement is within 2% of the ratio l' was last
@@ -61,8 +62,10 @@ struct BracketInputs {
     int baseFrames = 0;                              // frames merged into *merged
 };
 
-/** normalise (nominal ratio) -> buildPyramid + alignFrame against refPyramid -> measureExposureRatio -> hl_bracket_fuse.
- *  The nominal ratio is (t_l iso_l) / (t_ref iso_ref). A l' normalised with the wrong ratio is uniformly darker or
+/** seed (zero-field measurement) -> normalise (nominal or seeded ratio) -> buildPyramid + alignFrame against refPyramid -> measureExposureRatio -> hl_bracket_fuse.
+ *  The nominal ratio is (t_l iso_l) / (t_ref iso_ref). First the ratio is measured once with a zero offset field;
+ *  when that differs from nominal by more than params.ratioTolerance it replaces nominal as the first normalisation
+ *  ratio (stats->seeded), since a l' much brighter than the reference aligns wrongly and the loop below then stops short. A l' normalised with the wrong ratio is uniformly darker or
  *  brighter than the reference, which moves tiles along the local gradient and pulls the measured median towards the
  *  normalisation ratio. So while the measured ratio differs from the ratio l' was normalised with by more than 2%, the
  *  long frame is normalised again with the measured ratio, aligned again and the ratio measured again (at most 3 times;

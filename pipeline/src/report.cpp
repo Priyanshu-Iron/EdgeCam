@@ -49,6 +49,7 @@ json build(const ReportData& r) {
         j["hotPixels"] = "no calibration";
     } else {
         j["hotPixels"] = r.hotPixelsCorrected ? json{{"corrected", *r.hotPixelsCorrected}} : json(nullptr);
+        if (r.hotPixelsCorrected && r.hotPixelsCorrectedLong) j["hotPixels"]["correctedLong"] = *r.hotPixelsCorrectedLong;
     }
 
     j["shading"] = r.shadingApplied ? json{{"applied", *r.shadingApplied}, {"reason", r.shadingReason}} : json(nullptr);
@@ -85,6 +86,7 @@ json build(const ReportData& r) {
                         {"longWeightFraction", ifUsed(b.longWeightFraction)},
                         {"clippedFraction", ifUsed(b.clippedFraction)},
                         {"motionRejectedFraction", ifUsed(b.motionRejectedFraction)},
+                        {"seeded", ifUsed(b.seeded)},
                         {"realigned", ifUsed(b.realigned)},
                         {"alignPasses", ifUsed(b.alignPasses)},
                         {"converged", ifUsed(b.converged)}};

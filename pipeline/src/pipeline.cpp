@@ -168,6 +168,11 @@ Status Run::checks(Selection* sel) {
     if (bases.empty()) return invalid("no base frames (only a long frame)");
     sel->longPos = longs.empty() ? -1 : longs.front();
     sel->fuse = sel->longPos >= 0 && params.bracket.enabled;
+    // Known from here on, so a later refusal still reports the long frame (nominalRatio follows once it is computed).
+    if (sel->longPos >= 0) {
+        rep.bracket.present = true;
+        rep.bracket.longIndex = manifestIndexOf(burst, sel->longPos);
+    }
 
     // Base selection: the first maxFrames, or with a shutter time those nearest it.
     const bool byShutter = burst.shutterTimestampNs != 0;
@@ -199,8 +204,6 @@ Status Run::checks(Selection* sel) {
 
     if (sel->longPos >= 0) {
         const FrameMetadata& l = burst.frames[size_t(sel->longPos)];
-        rep.bracket.present = true;
-        rep.bracket.longIndex = l.manifestIndex;
         // A zero exposure or ISO makes the ratio inf or NaN; inf would pass minRatio.
         if (l.exposureNs <= 0 || l.iso <= 0 || first.exposureNs <= 0 || first.iso <= 0)
             return invalid("long frame ratio undefined: exposure and ISO must be positive (long frame " +
@@ -265,12 +268,21 @@ Status Run::checks(Selection* sel) {
     rep.estimatedPeakBytes = estimate;
     if (estimate > params.memoryBudgetBytes) {
         const int fit = std::min({maxFramesWithinBudget(w, h, longCount, params), params.maxFrames, int(bases.size())});
-        return {StatusCode::kBudgetExceeded,
-                "estimated peak " + std::to_string(estimate) + " bytes for " + std::to_string(used) + " frames" +
-                    (longCount > 0 ? std::string(" and a long frame") : std::string()) + " of " + std::to_string(w) + "x" +
-                    std::to_string(h) + " exceeds the memory budget of " + std::to_string(params.memoryBudgetBytes) +
-                    " bytes; the budget fits at most " + std::to_string(fit) + " frames" +
-                    (longCount > 0 ? std::string(" with the long frame") : std::string())};
+        std::string msg = "estimated peak " + std::to_string(estimate) + " bytes for " + std::to_string(used) + " frames" +
+                          (longCount > 0 ? std::string(" and a long frame") : std::string()) + " of " + std::to_string(w) +
+                          "x" + std::to_string(h) + " exceeds the memory budget of " +
+                          std::to_string(params.memoryBudgetBytes) + " bytes; the budget fits at most " +
+                          std::to_string(fit) + " frames" + (longCount > 0 ? std::string(" with the long frame") : std::string());
+        if (longCount > 0) {
+            // Whether dropping the long frame (bracketing off) would let this run fit; useful when stage B or C alone
+            // is over the budget and no base frame count fits with the long frame.
+            const size_t without = estimatePeakBytes(w, h, used, 0, params);
+            msg += without <= params.memoryBudgetBytes
+                       ? "; with bracketing off it would fit (estimated peak " + std::to_string(without) + " bytes)"
+                       : "; with bracketing off it would not fit either (estimated peak " + std::to_string(without) +
+                             " bytes)";
+        }
+        return {StatusCode::kBudgetExceeded, msg};
     }
     return {};
 }
@@ -310,18 +322,17 @@ Status Run::execute() {
         if (Status s = noiseFor(cal, longFrame.meta, &longNoise); !s.ok()) return s;
 
     // Hot pixels (6.2; M3 6.3 step 3), in place before anything else. The base frames at the burst's ISO and exposure
-    // (frame 0; all agree within 1 %), the long frame at its own. hotPixelsCorrected sums the two counts.
+    // (frame 0; all agree within 1 %), the long frame at its own. Counted separately (positions, the M2 unit).
     Clock::time_point t = Clock::now();
     if (cal != nullptr) {
         PlaneNoise n0;
         if (Status s = noiseFor(cal, burst.frames.front(), &n0); !s.ok()) return s;
         const std::vector<HotPixel> hot = activeHotPixels(*cal, n0, burst.frames.front().iso, burst.frames.front().exposureNs);
-        int corrected = correctHotPixels(hot, w, h, used, burst.pixels.data());
+        rep.hotPixelsCorrected = correctHotPixels(hot, w, h, used, burst.pixels.data());
         if (sel.fuse) {
             const std::vector<HotPixel> hotLong = activeHotPixels(*cal, longNoise, longFrame.meta.iso, longFrame.meta.exposureNs);
-            corrected += correctHotPixels(hotLong, w, h, 1, longFrame.pixels.data());
+            rep.hotPixelsCorrectedLong = correctHotPixels(hotLong, w, h, 1, longFrame.pixels.data());
         }
-        rep.hotPixelsCorrected = corrected;
     }
     rep.timingsMs.hotPixels = msSince(t);
 
@@ -459,6 +470,7 @@ Status Run::execute() {
         br.longWeightFraction = st.longWeightFraction;
         br.clippedFraction = st.clippedFraction;
         br.motionRejectedFraction = st.motionRejectedFraction;
+        br.seeded = st.seeded;
         br.realigned = st.realigned;
         br.alignPasses = st.alignPasses;
         br.converged = st.converged;

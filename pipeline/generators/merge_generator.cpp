@@ -81,14 +81,16 @@ public:
         const Expr tre = fwd.spec(kx, ky, p, refIndex, tx, ty)[0], tim = fwd.spec(kx, ky, p, refIndex, tx, ty)[1];
         const Expr nre = fwd.spec(kx, ky, p, rn, tx, ty)[0], nim = fwd.spec(kx, ky, p, rn, tx, ty)[1];
         const Expr dre = tre - nre, dim = tim - nim, d2 = dre * dre + dim * dim;
-        const Expr den = d2 + c * noiseK(kx, ky, p, tx, ty);
+        // strict_float keeps c_n x N(k) a separate multiply: with c varying over rn Halide would otherwise contract it
+        // into an FMA with d2, and weights of 1 would no longer give M2's output bit for bit (spec 6.5, Task 5 review I1).
+        const Expr den = d2 + Halide::strict_float(c * noiseK(kx, ky, p, tx, ty));
         const Expr a = select(den > 0.f, d2 / den, 0.f);
         msum(kx, ky, p, tx, ty) = Tuple(0.f, 0.f);
         msum(kx, ky, p, tx, ty) = Tuple(msum(kx, ky, p, tx, ty)[0] + nre + a * dre, msum(kx, ky, p, tx, ty)[1] + nim + a * dim);
 
         const Expr mref = prep.mean(p, refIndex, tx, ty), mn = prep.mean(p, rn, tx, ty);
         const Expr dm = mref - mn, dm2 = dm * dm;
-        const Expr mden = dm2 + c * variance(p, tx, ty) * shape(0) * (1.f / 256.f);
+        const Expr mden = dm2 + Halide::strict_float(c * variance(p, tx, ty) * shape(0) * (1.f / 256.f));
         const Expr am = select(mden > 0.f, dm2 / mden, 0.f);
         meanSum(p, tx, ty) = 0.f;
         meanSum(p, tx, ty) += mn + am * dm;

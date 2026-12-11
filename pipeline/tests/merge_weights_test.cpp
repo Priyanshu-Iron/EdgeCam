@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <random>
@@ -145,6 +146,67 @@ TEST(MergeWeights, SmallWeightPullsToReference) {
     const double d2 = interiorMean(merge(in, 0, noise, params(8, 0), wts), w, h, 16) - refMean;
     EXPECT_GT(d1, 0.0);
     EXPECT_LE(d2, 0.5 * d1) << "d1 " << d1 << " d2 " << d2;
+}
+
+// Review I1: weights of 1 must reproduce the M2 merge bit for bit (spec 6.5), not within a tolerance. Golden values were
+// computed with the M2 generator of commit 2be6121 (scalar temporalStrength 8) on this exact input. Without
+// Halide::strict_float on c_n x N(k) Halide contracts the products into FMAs and 15-25 % of pixels move by 1-3 ULP.
+// Host only: the goldens are from the host (arm-64-osx) target; the Android target is cross-built and never runs this
+// binary, and its float contraction is not pinned here.
+TEST(MergeWeights, OnesMatchM2Golden) {
+#if defined(__ANDROID__)
+    GTEST_SKIP() << "goldens are for the host target";
+#else
+    const int W = 64, H = 48, N = 4, ref = 1;
+    SyntheticSpec spec;
+    spec.width = W;
+    spec.height = H;
+    spec.frames = N;
+    spec.noise = false;
+    BurstInput in = makeSyntheticBurst(spec).input;
+    for (FrameMetadata& m : in.frames) m.blackLevel = {64.f, 64.f, 64.f, 64.f};
+    std::mt19937 rng(20261212);   // the raw engine output is specified by the standard (distributions are not)
+    for (int n = 0; n < N; ++n)
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                in.pixels[(size_t(n) * H + size_t(y)) * W + size_t(x)] =
+                    uint16_t(64 + 150 + ((x * 7 + y * 3) % 23) * 4 + ((x / 6 + y / 5) % 4) * 25 + int(rng() % 25) - 12 + n);
+    std::vector<AlignmentField> fields = zeroFields(in);
+    ASSERT_EQ(fields[0].tilesX, W / 16 + 1);
+    ASSERT_EQ(fields[0].tilesY, H / 16 + 1);
+    for (int n = 0; n < N; ++n)
+        for (int16_t& o : fields[size_t(n)].offsets) o = int16_t(int(rng() % 5) - 2);   // x plane, then y plane
+    PlaneNoise noise = noiseModel(0.5, 4.0);
+    for (int j = 0; j < 8; ++j) noise.shape[size_t(j)] = double(1.f - 0.1f * float(j));
+
+    struct Golden { double spatial; uint64_t hash; float v[4]; };
+    const Golden goldens[] = {
+        {0, 0x57d71f3458be9896ull, {0x1.1fa9c2p+7f, 0x1.eeecdap+7f, 0x1.51cadp+7f, 0x1.fcae0ap+7f}},
+        {1, 0x94cecb98ba8ca009ull, {0x1.2107a6p+7f, 0x1.ed747ep+7f, 0x1.5234c4p+7f, 0x1.fc6dep+7f}},
+    };
+    for (const Golden& g : goldens) {
+        MemoryBudget budget(kBudget);
+        std::optional<Image<float>> out = Image<float>::allocate(budget, W, H);
+        ASSERT_TRUE(out.has_value());
+        const Status s = mergeFrames(in, fields, ref, noise, params(8, g.spatial), std::vector<float>(N, 1.0f), &*out);
+        ASSERT_TRUE(s.ok()) << s.message;
+        uint64_t h = 1469598103934665603ull;   // FNV-1a over the float bits, row-major
+        for (size_t i = 0; i < size_t(W) * H; ++i) {
+            uint32_t bits;
+            std::memcpy(&bits, out->data() + i, 4);
+            for (int k = 0; k < 4; ++k) {
+                h ^= (bits >> (8 * k)) & 255u;
+                h *= 1099511628211ull;
+            }
+        }
+        const float* o = out->data();
+        EXPECT_EQ(o[0], g.v[0]) << g.spatial;
+        EXPECT_EQ(o[size_t(9) * W + 17], g.v[1]) << g.spatial;
+        EXPECT_EQ(o[size_t(30) * W + 40], g.v[2]) << g.spatial;
+        EXPECT_EQ(o[size_t(47) * W + 63], g.v[3]) << g.spatial;
+        EXPECT_EQ(h, g.hash) << "spatialStrength " << g.spatial;
+    }
+#endif
 }
 
 // Ruling N22: one finite, non-negative weight per frame.

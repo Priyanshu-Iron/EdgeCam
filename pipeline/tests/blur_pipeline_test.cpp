@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -67,10 +68,11 @@ double interiorRms(const LinearOutput& lin, const std::vector<float>& clean, int
 
 // Camera shake blurs the scene before the sensor adds noise; blurFrameHorizontally on a noisy frame would also average
 // its noise away (a blurred frame k times less noisy). So: blur the clean frames, then add the noise a s + b.
-SyntheticBurst blurredBeforeNoise(SyntheticSpec spec, const std::vector<int>& blurred, int k) {
+// blurs: (frame, k) pairs.
+SyntheticBurst blurredBeforeNoise(SyntheticSpec spec, const std::vector<std::pair<int, int>>& blurs) {
     spec.noise = false;
     SyntheticBurst b = makeSyntheticBurst(spec);
-    for (int f : blurred) blurFrameHorizontally(b, f, k);
+    for (const auto& [f, k] : blurs) blurFrameHorizontally(b, f, k);
     std::mt19937 rng(spec.seed + 1000);
     std::normal_distribution<double> gauss(0.0, 1.0);
     for (uint16_t& v : b.input.pixels) {
@@ -78,6 +80,12 @@ SyntheticBurst blurredBeforeNoise(SyntheticSpec spec, const std::vector<int>& bl
         v = uint16_t(std::lround(std::clamp(double(v) + std::sqrt(spec.a * s + spec.b) * gauss(rng), 0.0, 1023.0)));
     }
     return b;
+}
+
+SyntheticBurst blurredBeforeNoise(const SyntheticSpec& spec, const std::vector<int>& blurred, int k) {
+    std::vector<std::pair<int, int>> blurs;
+    for (int f : blurred) blurs.emplace_back(f, k);
+    return blurredBeforeNoise(spec, blurs);
 }
 
 std::vector<int> rejectedIndices(const json& r) {
@@ -92,6 +100,8 @@ std::vector<int> rejectedIndices(const json& r) {
 TEST(BlurPipeline, RejectsBlurredFrames) {
     const SyntheticSpec spec = staticSpec(8);
     SyntheticBurst b = blurredBeforeNoise(spec, {2, 5}, 5);
+    SyntheticBurst plain = b;
+    const std::vector<float> clean = b.cleanReference;
 
     const PipelineOutput out = runPipeline(std::move(b.input), nullptr, paramsFrom(kRescue));
     ASSERT_TRUE(out.status.ok()) << out.status.message;
@@ -120,6 +130,13 @@ TEST(BlurPipeline, RejectsBlurredFrames) {
         EXPECT_NE(a["frameIndex"], 5);
     }
     EXPECT_GT(r["timingsMs"]["sharpness"].get<double>(), 0.0);
+
+    // Review M3: a loose quality bound at moderate blur. Measured 3.73 against 3.65 (the M2 merge still uses the
+    // blurred frames' low frequencies); a regression in the rescue would exceed 5 %.
+    const PipelineOutput def = runPipeline(std::move(plain.input), nullptr, ModeParams{});
+    ASSERT_TRUE(def.status.ok()) << def.status.message;
+    const double rescued = interiorRms(*out.linear, clean, 16), merged = interiorRms(*def.linear, clean, 16);
+    EXPECT_LE(rescued, 1.05 * merged) << "rescue " << rescued << " default " << merged;
 }
 
 // The rescue lowers the interior RMS error against the clean frame. Measured deviation from the brief (k = 5): at
@@ -303,4 +320,37 @@ TEST(BlurPipeline, SkippedOnFlatScene) {
     EXPECT_EQ(r["blurRescue"]["skippedReason"], "scene detail below noise");
     EXPECT_EQ(r["blurRescue"]["rejectedCount"], 0);
     EXPECT_EQ(r["framesMerged"], 5);
+}
+
+// Review M2: a fractional weight reaches mergeFrames in compacted order. Frame 1 (k = 9) is rejected and frame 3 (k = 3,
+// relative about 0.68) is down-weighted. Removing a rejected frame changes no other frame's relative (the maximum is a
+// kept frame), so the run must equal, bit for bit, the run on the burst with frame 1 removed beforehand, where nothing
+// is compacted; weights shifted by one position would merge frame 3 at weight 1 and frame 4 at its weight.
+TEST(BlurPipeline, FractionalWeightInCompactedOrder) {
+    const SyntheticSpec spec = staticSpec(6);
+    SyntheticBurst full = blurredBeforeNoise(spec, {{1, 9}, {3, 3}});
+    BurstInput pre = full.input;   // frame 1 removed before runPipeline; manifest indices kept
+    for (size_t n = 0; n < pre.frames.size(); ++n) pre.frames[n].manifestIndex = int(n);
+    for (size_t n = 0; n < full.input.frames.size(); ++n) full.input.frames[n].manifestIndex = int(n);
+    const size_t frameSize = size_t(spec.width) * size_t(spec.height);
+    pre.frames.erase(pre.frames.begin() + 1);
+    pre.pixels.erase(pre.pixels.begin() + std::ptrdiff_t(frameSize), pre.pixels.begin() + std::ptrdiff_t(2 * frameSize));
+
+    const PipelineOutput a = runPipeline(std::move(full.input), nullptr, paramsFrom(kRescue));
+    const PipelineOutput b = runPipeline(std::move(pre), nullptr, paramsFrom(kRescue));
+    ASSERT_TRUE(a.status.ok()) << a.status.message;
+    ASSERT_TRUE(b.status.ok()) << b.status.message;
+    const json ra = reportOf(a), rb = reportOf(b);
+    EXPECT_EQ(rejectedIndices(ra), (std::vector<int>{1}));
+    EXPECT_TRUE(rejectedIndices(rb).empty());
+    const double wa = ra["blurRescue"]["frames"][3]["weight"].get<double>();
+    EXPECT_GT(wa, 0.0);
+    EXPECT_LT(wa, 1.0);
+    EXPECT_EQ(rb["blurRescue"]["frames"][2]["index"], 3);
+    EXPECT_EQ(rb["blurRescue"]["frames"][2]["weight"].get<double>(), wa);
+    EXPECT_EQ(ra["referenceIndex"], rb["referenceIndex"]);
+    EXPECT_EQ(ra["framesMerged"], 5);
+    EXPECT_EQ(rb["framesMerged"], 5);
+    EXPECT_TRUE(a.linear->pixels == b.linear->pixels);
+    EXPECT_TRUE(a.finished->rgb == b.finished->rgb);
 }

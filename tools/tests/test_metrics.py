@@ -1,3 +1,4 @@
+import json
 import pathlib
 import struct
 import sys
@@ -108,3 +109,30 @@ def test_gain_map_layout_from_cpp_writer_is_detected(tmp_path):
     assert burst.has_gain_map(tmp_path / "g.dng")
     tifffile.imwrite(tmp_path / "n.dng", np.zeros((8, 8), np.uint16), photometric="minisblack")
     assert not burst.has_gain_map(tmp_path / "n.dng")
+
+
+TIME_L_TAIL = """        0.42 real         0.30 user         0.05 sys
+            12345678  maximum resident set size
+                 123  page reclaims
+"""
+
+
+def test_cli_error_message_prefers_report_json(tmp_path):
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps({"error": {"code": "kCalibrationMismatch", "message": "calibration is for camera 2"}}))
+    stderr = "pipeline-cli: calibration is for camera 2\n" + TIME_L_TAIL
+    assert metrics.cli_error_message(stderr, report) == "calibration is for camera 2"
+
+
+def test_cli_error_message_last_tagged_stderr_line_without_report(tmp_path):
+    stderr = ("warning: build fingerprint differs\n"
+              "pipeline-cli: first message\n"
+              "pipeline-cli: unknown option --frobnicate\n"
+              "usage: pipeline-cli <burst folder> --out <dir> ...\n" + TIME_L_TAIL)
+    assert metrics.cli_error_message(stderr, tmp_path / "absent.json") == "pipeline-cli: unknown option --frobnicate"
+
+
+def test_cli_error_message_ignores_report_without_error_and_falls_back(tmp_path):
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps({"timingsMs": {"total": 1}}))
+    assert metrics.cli_error_message(TIME_L_TAIL, report) == "no message"

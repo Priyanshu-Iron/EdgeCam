@@ -21,6 +21,21 @@ object HdrParams {
         })
     }.toString()
 
+    /**
+     * Bracketing off (a long frame in the burst is ignored) for the runner's fallback after a "long frame ratio below"
+     * refusal: the pipeline still checks the ratio of a present long frame, so minRatio is lowered to just above 1 (its
+     * smallest accepted value).
+     */
+    fun withBracketOff(paramsJson: String): String {
+        val o = Json.parseToJsonElement(paramsJson).jsonObject
+        val bracket = (o["bracket"] as? JsonObject).orEmpty() +
+            mapOf("enabled" to JsonPrimitive(false), "minRatio" to JsonPrimitive(LOWEST_MIN_RATIO))
+        return JsonObject(o + ("bracket" to JsonObject(bracket))).toString()
+    }
+
+    /** The smallest bracket.minRatio the pipeline accepts is any value above 1. */
+    const val LOWEST_MIN_RATIO = 1.000001
+
     fun withMaxFrames(paramsJson: String, maxFrames: Int): String {
         val o = Json.parseToJsonElement(paramsJson).jsonObject
         return JsonObject(o + ("maxFrames" to JsonPrimitive(maxFrames))).toString()

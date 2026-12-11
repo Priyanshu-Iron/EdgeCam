@@ -53,6 +53,14 @@ class ZslEngine<R, P>(
             base.forEach { it.release() }
             long?.release()
         }
+
+        /**
+         * The shot's frames ascending by sensor timestamp, the long frame where it falls (final review I2): a base frame
+         * taken in the Wait path can come after the long frame, and the in-memory manifest must be strictly ascending.
+         * [keepLong] false leaves the long frame out (the caller releases it).
+         */
+        fun ordered(keepLong: Boolean = true): List<DetachedFrame<P>> =
+            (base + listOfNotNull(long?.takeIf { keepLong })).sortedBy { it.entry.timestampNs }
     }
 
     private class ShotState<P>(
@@ -307,7 +315,14 @@ class ZslEngine<R, P>(
 
     fun ringSize(): Int = ring.entries().size
 
-    fun canShoot(shotFrames: Int): Boolean = ring.canShoot(shotFrames)
+    /**
+     * The pool covers [shotFrames] more buffers and the ring holds at least [minRingFrames] complete frames; right after
+     * open the ring is empty and a press would fail with "no frames", so the shutter is not Ready yet.
+     */
+    fun canShoot(shotFrames: Int, minRingFrames: Int = MIN_READY_FRAMES): Boolean = ring.canShoot(shotFrames, minRingFrames)
+
+    /** The ring frame whose exposure a shot at [shutterNs] would select (ZslSelector's target), or null. */
+    fun target(shutterNs: Long): RingEntry? = ring.target(shutterNs)
 
     /**
      * Abandons waiting images, returns every ring buffer to the pool and fails a shot in progress (which releases its
@@ -333,6 +348,9 @@ class ZslEngine<R, P>(
 
     companion object {
         const val LONG_MISSING = "long frame did not arrive"
+
+        /** Ring frames needed before the shutter is Ready (the selector's minimum for a Ready selection). */
+        const val MIN_READY_FRAMES = 3
         private const val TOLERANCE = 0.01
         private const val RATE_FRAMES = 30
         private const val FAILED_KEPT = 16

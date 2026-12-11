@@ -286,4 +286,48 @@ class ZslEngineTest {
         e.frame(ts + 1, Res(longId = 1))
         assertEquals(1e9 / 33_333_333, e.ringFps(), 1e-6)
     }
+
+    @Test
+    fun wait_withALongFrameBetweenBaseFrames_ordersTheShotByTimestamp() = runTest {
+        // Final review I2: in the Wait path a base frame queued behind the long request has a later timestamp than it.
+        val e = engine()
+        e.frame(100)
+        val shot = async { e.collect(shutterNs = 150, frames = baseFrames, longId = 9) }
+        launch {
+            delay(100); e.frame(200)
+            delay(100); e.frame(300, Res(exposureNs = 40_000_000, longId = 9))
+            delay(100); e.frame(400)
+        }
+        val s = shot.await()
+        assertEquals(listOf(100L, 200L, 400L), s.base.map { it.entry.timestampNs })
+        assertEquals(300L, s.long?.entry?.timestampNs)
+        assertEquals(listOf(100L, 200L, 300L, 400L), s.ordered().map { it.entry.timestampNs }, "strictly ascending")
+        assertEquals(listOf(100L, 200L, 400L), s.ordered(keepLong = false).map { it.entry.timestampNs })
+        s.release()
+        e.close()
+        assertEquals(pool.capacity, pool.free)
+    }
+
+    @Test
+    fun canShoot_needsRingFramesAsWellAsFreeBuffers() = runTest {
+        // Right after open the pool is full but the ring is empty: a press would only fail with "no frames".
+        val e = engine()
+        assertEquals(false, e.canShoot(baseFrames + 1))
+        e.frame(100)
+        e.frame(200)
+        assertEquals(false, e.canShoot(baseFrames + 1))
+        e.frame(300)
+        assertTrue(e.canShoot(baseFrames + 1))
+    }
+
+    @Test
+    fun target_isTheRingFrameTheSelectionMatches() = runTest {
+        val e = engine()
+        assertNull(e.target(1_000))
+        e.frame(100, Res(exposureNs = 20_000_000))
+        e.frame(200, Res(exposureNs = 20_000_000))
+        e.frame(300, Res(exposureNs = 5_000_000))
+        assertEquals(20_000_000L, e.target(250)?.exposureNs)
+        assertEquals(5_000_000L, e.target(350)?.exposureNs)
+    }
 }

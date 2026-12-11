@@ -12,7 +12,9 @@ import com.edgecam.pipelinejni.PipelineStatus
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -78,8 +80,9 @@ class HdrJobRunnerTest {
     private inner class FakeGateway(vararg results: PipelineResult) : PipelineGateway {
         val prepared = FakePrepared(ArrayDeque(results.toList()))
         var folderPrepared: String? = null
+        var memoryPrepared: ShotInput? = null
 
-        override fun prepareMemory(input: ShotInput): PreparedJob { log += "prepare"; return prepared }
+        override fun prepareMemory(input: ShotInput): PreparedJob { log += "prepare"; memoryPrepared = input; return prepared }
 
         override fun prepareFolder(folder: String, shutterNs: Long): PreparedJob {
             log += "prepareFolder"; folderPrepared = folder; return prepared
@@ -213,6 +216,89 @@ class HdrJobRunnerTest {
         assertEquals(5, Json.parseToJsonElement(runs[1].second).jsonObject["maxFrames"]!!.jsonPrimitive.int)
         assertEquals(listOf("reduced to 5 frames"), done.warnings)
         assertEquals(1, log.count { it == "prepare" }, "a retry reruns the same job (D20)")
+    }
+
+    // ---- final review I1: a long frame whose ratio is below minRatio never loses the photo ----
+
+    private fun frameJson(ts: Long, exposureNs: Long, iso: Int, role: String, file: String? = null) =
+        """{"sensorTimestampNs":$ts,"exposureTimeNs":$exposureNs,"iso":$iso,"bracketRole":"$role"""" +
+            (if (file != null) ""","file":"$file"""" else "") + "}"
+
+    /** Base frames at 10 ms ISO 100 and a long frame at [longNs] ISO 100 interleaved (ratio longNs / 10 ms). */
+    private fun manifest(longNs: Long, files: Boolean = false) = """{"cameraId":"0","frames":[""" + listOf(
+        frameJson(100, 10_000_000, 100, "base", "frame_00.dng".takeIf { files }),
+        frameJson(200, longNs, 100, "long", "frame_01.dng".takeIf { files }),
+        frameJson(300, 10_000_000, 100, "base", "frame_02.dng".takeIf { files }),
+    ).joinToString(",") + "]}"
+
+    private fun buffers(n: Int) = List(n) { ByteBuffer.allocateDirect(8).order(ByteOrder.LITTLE_ENDIAN) }
+
+    @Test fun ratioRefusalRerunsWithBracketingOff() = runBlocking {
+        val gateway = FakeGateway(refused("invalidInput", "long frame ratio below 1.5 (nominal 1.2, frame 8)"), ok())
+        val done = runner(gateway, FakeWriter(UltraHdrBytes.build()), FakeSaver()).run(submit())
+        assertEquals(JobState.DONE, done.state, done.error)
+        val runs = gateway.prepared.runs
+        assertEquals(2, runs.size)
+        val bracket = Json.parseToJsonElement(runs[1].second).jsonObject["bracket"]!!.jsonObject
+        assertEquals("false", bracket["enabled"]!!.jsonPrimitive.content)
+        assertEquals(1.000001, bracket["minRatio"]!!.jsonPrimitive.content.toDouble())
+        assertEquals(8, Json.parseToJsonElement(runs[1].second).jsonObject["maxFrames"]!!.jsonPrimitive.int)
+        assertEquals(false, done.longFrame, "the report says used, but the long frame was ignored")
+        assertEquals(
+            listOf("long frame dropped: long frame ratio below 1.5 (nominal 1.2, frame 8); processed with bracketing off"),
+            done.warnings,
+        )
+        assertEquals(1, log.count { it == "prepare" }, "the same prepared job (P1)")
+        assertEquals(1, log.count { it == "release" })
+    }
+
+    @Test fun ratioRefusalIsRetriedOnlyOnce() = runBlocking {
+        val gateway = FakeGateway(refused("invalidInput", "long frame ratio below 1.5 (nominal 0.6, frame 8)"))
+        val done = runner(gateway, FakeWriter(UltraHdrBytes.build()), FakeSaver()).run(submit())
+        assertEquals(JobState.FAILED, done.state)
+        assertEquals(2, gateway.prepared.runs.size)
+    }
+
+    @Test fun memoryLongBelowMinRatioIsLeftOutBeforePrepare() = runBlocking {
+        val frames = buffers(3)
+        var releases = 0
+        val job = record()
+        inputs.put(job.jobId, ShotInput(manifest(longNs = 12_000_000), "{}", frames, 5L) { releases++ })
+        val gateway = FakeGateway(ok())
+        val done = runner(gateway, FakeWriter(UltraHdrBytes.build()), FakeSaver()).run(job)
+        assertEquals(JobState.DONE, done.state, done.error)
+        val prepared = gateway.memoryPrepared!!
+        assertEquals(listOf(frames[0], frames[2]), prepared.frames, "the long frame's buffer is left out")
+        val kept = Json.parseToJsonElement(prepared.manifestJson).jsonObject["frames"]!!.jsonArray
+        assertEquals(listOf(100L, 300L), kept.map { it.jsonObject["sensorTimestampNs"]!!.jsonPrimitive.long })
+        assertEquals(false, done.longFrame)
+        assertEquals(listOf("long frame dropped: exposure ratio 1.20 below 1.50"), done.warnings)
+        assertEquals(1, gateway.prepared.runs.size, "no refusal, no rerun")
+        assertEquals(1, releases, "the original input releases every buffer once")
+    }
+
+    @Test fun memoryLongAtOrAboveMinRatioIsKept() = runBlocking {
+        val job = record()
+        val original = ShotInput(manifest(longNs = 20_000_000), "{}", buffers(3), 5L) {}
+        inputs.put(job.jobId, original)
+        val gateway = FakeGateway(ok())
+        val done = runner(gateway, FakeWriter(UltraHdrBytes.build()), FakeSaver()).run(job)
+        assertTrue(gateway.memoryPrepared === original)
+        assertEquals(true, done.longFrame)
+        assertTrue(done.warnings.isEmpty(), done.warnings.toString())
+    }
+
+    @Test fun folderLongBelowMinRatioIsMarkedDropped() = runBlocking {
+        val folder = File(tmp, "hdr-inputs/b2").also { it.mkdirs() }
+        File(folder, "burst.json").writeText(manifest(longNs = 12_000_000, files = true))
+        val gateway = FakeGateway(ok())
+        val done = runner(gateway, FakeWriter(UltraHdrBytes.build()), FakeSaver()).run(record(kind = "folder", folder = folder.path))
+        assertEquals(JobState.DONE, done.state, done.error)
+        val frames = Json.parseToJsonElement(File(folder, "burst.json").readText()).jsonObject["frames"]!!.jsonArray
+        assertEquals(listOf(null, "true", null), frames.map { it.jsonObject["dropped"]?.jsonPrimitive?.content })
+        assertEquals(false, done.longFrame)
+        assertEquals(listOf("long frame dropped: exposure ratio 1.20 below 1.50"), done.warnings)
+        assertFalse(File(folder, "burst.json.tmp").exists())
     }
 
     @Test fun calibrationRefused() = runBlocking {

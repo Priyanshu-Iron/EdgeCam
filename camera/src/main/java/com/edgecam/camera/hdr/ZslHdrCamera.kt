@@ -181,24 +181,36 @@ class ZslHdrCamera(
         val plan = a.plan()
         val warnings = ArrayList<String>()
         var longId: Long? = null
-        if (plan.long != null && a.settings.bracket) {
-            val id = longIds.incrementAndGet()
-            try {
-                if (a.session.captureLong(plan, id)) longId = id
-            } catch (e: CameraFailure) {
-                Log.w(TAG, "long frame request failed: ${e.message}")
-                warnings += ZslEngine.LONG_MISSING
+        // Final review I1: no long frame when its ratio to the ring's exposure (what the base frames will be) is too low.
+        when (val start = LongFrameGate.atPress(plan.long, a.settings.bracket, a.engine.target(shutterNs), tuning.keepLongRatio)) {
+            is LongFrameGate.Start.Skip -> warnings += start.warning
+            LongFrameGate.Start.Request -> {
+                val id = longIds.incrementAndGet()
+                try {
+                    if (a.session.captureLong(plan, id)) longId = id
+                } catch (e: CameraFailure) {
+                    Log.w(TAG, "long frame request failed: ${e.message}")
+                    warnings += ZslEngine.LONG_MISSING
+                }
             }
+            LongFrameGate.Start.None -> {}
         }
         val collected = a.engine.collect(shutterNs, a.settings.baseFrames, longId)
         val framesReadyNs = SystemClock.elapsedRealtimeNanos()
         try {
-            val frames = collected.base + listOfNotNull(collected.long)
+            // The selection can move between the check above and collect: check the frames actually collected.
+            val long = collected.long
+            val drop = LongFrameGate.afterCollect(long?.entry, collected.base.lastOrNull()?.entry, tuning.keepLongRatio)
+            drop?.let { warnings += it }
+            val longKept = long != null && drop == null
+            if (!longKept) long?.release()
+            // I2: ascending by sensor timestamp, the long frame where it falls (the manifest follows this order).
+            val frames = collected.ordered(keepLong = longKept)
             val c = a.characteristics
             val baseEntry = collected.base.last().payload.entry
             val tags = buildMap {
                 put("mode", "hdr-zsl")
-                plan.long?.takeIf { longId != null }?.let {
+                plan.long?.takeIf { longKept }?.let {
                     put("longExposureNs", it.exposureNs.toString())
                     put("longIso", it.iso.toString())
                 }

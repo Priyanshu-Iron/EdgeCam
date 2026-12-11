@@ -90,5 +90,14 @@ class ZslRing<T>(val capacity: Int, private val pool: FramePool) {
         Shot(sel, detach(stamps))
     }
 
-    fun canShoot(shotFrames: Int): Boolean = pool.free >= shotFrames
+    /** [ZslSelector.target] on the ring now: the exposure a shot at [shutterNs] would select, or null. */
+    fun target(shutterNs: Long): RingEntry? = synchronized(lock) { ZslSelector.target(slots.map { it.entry }, shutterNs) }
+
+    /**
+     * True when a shot can be taken: the pool covers [shotFrames] more buffers and the ring holds at least [minFrames]
+     * complete frames (right after open the ring is empty, and a press would only fail with "no frames").
+     */
+    fun canShoot(shotFrames: Int, minFrames: Int = 0): Boolean = synchronized(lock) {
+        pool.free >= shotFrames && slots.count { it.entry.complete } >= minFrames
+    }
 }

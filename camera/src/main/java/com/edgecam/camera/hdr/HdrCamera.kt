@@ -26,8 +26,8 @@ sealed interface HdrCameraState {
 class RingPayload(val entry: FrameEntry, val result: TotalCaptureResult)
 
 /**
- * One HDR shot (spec 6.2 step 4). [frames] are in timestamp order, base frames then the long frame, matching
- * [manifest].frames. The frames' buffers are pooled: call [release] exactly when the pixels are no longer needed
+ * One HDR shot (spec 6.2 step 4). [frames] are strictly ascending by sensor timestamp, the long frame (if any) where
+ * it falls among the base frames, matching [manifest].frames (final review I2). The frames' buffers are pooled: call [release] exactly when the pixels are no longer needed
  * (after the pipeline's prepare, or after [HdrBurstWriter.write]); it releases every frame once and is idempotent.
  * [longFrameNs] is when the long frame arrived (elapsedRealtimeNanos), null without one.
  */
@@ -58,7 +58,10 @@ class Shot(
 interface HdrCamera {
     val state: StateFlow<HdrCameraState>
 
-    /** ring.canShoot(baseFrames + 1), updated on every commit and release (D7). */
+    /**
+     * The pool covers baseFrames + 1 buffers and the ring holds [ZslEngine.MIN_READY_FRAMES] frames (false right after
+     * open), updated on every commit and release (D7).
+     */
     val shutterReady: StateFlow<Boolean>
 
     /** Opens [cameraId] streaming to [preview] and the ZSL ring. On failure the state is Failed and the error is rethrown. */

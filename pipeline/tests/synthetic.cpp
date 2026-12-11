@@ -138,7 +138,7 @@ Status writeSyntheticFolder(const SyntheticBurst& burst, const std::string& fold
             std::snprintf(name, sizeof name, "frame_%02zu.dng", i);
             tiff::DngWriteSpec ws;
             ws.width = in.width; ws.height = in.height; ws.cfa = in.cfa; ws.pixels = in.pixels.data() + frameSize * i;
-            ws.whiteLevel = m.whiteLevel; ws.asShotNeutral = m.neutral; ws.color = in.color;
+            ws.blackLevel = {m.blackLevel[0], m.blackLevel[1], m.blackLevel[2], m.blackLevel[3]}; ws.whiteLevel = m.whiteLevel; ws.asShotNeutral = m.neutral; ws.color = in.color;
             ws.exposureSeconds = double(m.exposureNs) * 1e-9; ws.iso = m.iso; ws.software = "edgecam-test";
             Status s = tiff::writeDng((fs::path(folder) / name).string(), ws);
             if (!s.ok()) return s;

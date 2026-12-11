@@ -34,8 +34,10 @@ class MediaStoreSaver(private val resolver: ContentResolver) : MediaSaver {
         try {
             val out = resolver.openOutputStream(uri) ?: throw IOException("MediaStore gave no output stream for $displayName")
             out.use(write)
-            resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-        } catch (e: Exception) {
+            val updated = resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            // Otherwise the file stays pending (invisible) while the job would read DONE with its URI.
+            if (updated != 1) throw IOException("MediaStore did not publish $displayName (updated $updated rows)")
+        } catch (e: Throwable) {
             runCatching { resolver.delete(uri, null, null) }
             throw e
         }

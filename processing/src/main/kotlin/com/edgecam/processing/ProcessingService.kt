@@ -33,13 +33,20 @@ class ProcessingService : Service() {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Processing", NotificationManager.IMPORTANCE_LOW),
         )
-        val queue = ProcessingHub.get(this).queue
         val type = if (Build.VERSION.SDK_INT >= 35) {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
         } else {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         }
-        startForeground(NOTIFICATION_ID, notification(queue.active.value), type)
+        // Foreground first (within the platform's deadline), then the hub, whose first creation reads the job store.
+        startForeground(NOTIFICATION_ID, notification(null), type)
+        val queue = ProcessingHub.get(this).queue
+        if (queue.active.value == 0) {
+            // Nothing to do (or the work finished before this start arrived; StateFlow does not re-emit an equal 0).
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        manager.notify(NOTIFICATION_ID, notification(queue.active.value))
         if (watcher == null) {
             watcher = scope.launch {
                 queue.active.collect { n ->
@@ -60,10 +67,11 @@ class ProcessingService : Service() {
         super.onDestroy()
     }
 
-    private fun notification(n: Int): Notification = Notification.Builder(this, CHANNEL_ID)
+    /** [n] null: count not known yet. */
+    private fun notification(n: Int?): Notification = Notification.Builder(this, CHANNEL_ID)
         .setSmallIcon(android.R.drawable.ic_menu_camera)
         .setContentTitle("EdgeCam")
-        .setContentText("Processing $n photo(s)")
+        .setContentText(if (n == null) "Processing photos" else "Processing $n photo(s)")
         .setOngoing(true)
         .build()
 

@@ -110,12 +110,13 @@ class HdrJobRunnerTest {
     // ---- fixtures ----
 
     private var clock = 1_000L
+    private val checkpoints = mutableListOf<JobRecord>()
 
     private fun runner(gateway: PipelineGateway, writer: UltraHdrWriter, saver: MediaSaver) = HdrJobRunner(
         pipeline = gateway, writer = writer, saver = saver, inputs = inputs,
         exifFor = { _, _ -> ExifFields("EdgeCam", "Test", "EdgeCam 0.1", LocalDateTime.of(2026, 12, 12, 10, 0), 10_000_000, 400, 1.8, 5.0) },
-        now = { clock += 10; clock }, peakRss = { 123_456L }, cacheDir = cacheDir, keptBurstsDir = keptDir,
-        thermalStatus = { 1 },
+        now = { clock += 10; clock }, peakRss = { 123_456L }, cacheDir = cacheDir,
+        thermalStatus = { 1 }, checkpoint = { checkpoints += it },
     )
 
     private fun input(): ShotInput = ShotInput("{}", "{}", listOf(ByteBuffer.allocateDirect(8).order(ByteOrder.LITTLE_ENDIAN)), 5L) {
@@ -196,7 +197,7 @@ class HdrJobRunnerTest {
         }
         val done = runner(gateway, FakeWriter(UltraHdrBytes.plain()), FakeSaver()).run(submit())
         assertEquals(JobState.FAILED, done.state)
-        assertEquals("frame 0 is not little-endian", done.error)
+        assertEquals("IllegalArgumentException: frame 0 is not little-endian", done.error)
         assertEquals(listOf("prepare", "release"), log)
     }
 
@@ -272,30 +273,93 @@ class HdrJobRunnerTest {
         assertEquals(listOf("RAW requested but the pipeline produced no linear image"), done.warnings)
     }
 
-    @Test fun folderCleanup() = runBlocking {
+    @Test fun folderJobLeavesInputToTheQueue() = runBlocking {
         val folder = File(tmp, "hdr-inputs/b1").also { it.mkdirs(); File(it, "burst.json").writeText("{}") }
-        val done = runner(FakeGateway(ok()), FakeWriter(UltraHdrBytes.build()), FakeSaver())
+        val gateway = FakeGateway(ok())
+        val done = runner(gateway, FakeWriter(UltraHdrBytes.build()), FakeSaver())
             .run(record(kind = "folder", folder = folder.path))
         assertEquals(JobState.DONE, done.state, done.error)
-        assertFalse(folder.exists(), "folder deleted")
+        assertEquals(folder.path, gateway.folderPrepared)
         assertEquals("prepareFolder", log.first())
         assertFalse("release" in log)
-
-        log.clear()
-        val kept = File(tmp, "hdr-inputs/b2").also { it.mkdirs(); File(it, "burst.json").writeText("{}") }
-        val done2 = runner(FakeGateway(ok()), FakeWriter(UltraHdrBytes.build()), FakeSaver())
-            .run(record(kind = "folder", folder = kept.path, keepInputBurst = true))
-        assertEquals(JobState.DONE, done2.state, done2.error)
-        assertFalse(kept.exists())
-        assertTrue(File(keptDir, "b2/burst.json").isFile, "moved into bursts/")
+        assertTrue(folder.isDirectory, "deleted by the queue's onFinished after DONE is written, not here")
     }
 
-    @Test fun folderKeptOnFailure() = runBlocking {
-        val folder = File(tmp, "hdr-inputs/b3").also { it.mkdirs(); File(it, "burst.json").writeText("{}") }
-        val done = runner(FakeGateway(refused("internal", "boom")), FakeWriter(UltraHdrBytes.build()), FakeSaver())
-            .run(record(kind = "folder", folder = folder.path))
+    @Test fun outOfMemoryFails() = runBlocking {
+        val gateway = FakeGateway(ok())
+        val writer = object : UltraHdrWriter {
+            override fun encode(rgba: ByteBuffer, width: Int, height: Int, gain: ByteBuffer?, gainInfo: GainMapInfo?): EncodedImage =
+                throw OutOfMemoryError("Failed to allocate")
+        }
+        val done = runner(gateway, writer, FakeSaver()).run(submit())
         assertEquals(JobState.FAILED, done.state)
-        assertTrue(folder.isDirectory)
+        assertEquals("out of memory", done.error)
+        assertEquals(1, gateway.prepared.closes)
+        assertEquals(1, log.count { it == "release" })
+    }
+
+    @Test fun notUltraHdrWarns() = runBlocking {
+        val done = runner(FakeGateway(ok()), FakeWriter(UltraHdrBytes.plain()), FakeSaver()).run(submit())
+        assertEquals(false, done.ultraHdr)
+        assertEquals(listOf("the encoder did not write an Ultra HDR file; saved as SDR JPEG"), done.warnings)
+    }
+
+    @Test fun exifFailureKeepsUnsplicedBytes() = runBlocking {
+        val withExif = UltraHdrBytes.withExif()
+        val saver = FakeSaver()
+        val done = runner(FakeGateway(ok()), FakeWriter(withExif), saver).run(submit())
+        assertEquals(JobState.DONE, done.state, done.error)
+        assertTrue(saver.savedJpeg!!.contentEquals(withExif), "saved without a second Exif segment")
+        assertEquals(1, done.warnings.size, done.warnings.toString())
+        assertTrue(done.warnings[0].startsWith("EXIF not written: "), done.warnings[0])
+    }
+
+    @Test fun calibrationAndBudgetRetriesInOneJob() = runBlocking {
+        val gateway = FakeGateway(
+            refused("calibrationMismatch", "cameraId differs"),
+            refused("budgetExceeded", "the budget fits at most 4 frames"),
+            ok(),
+        )
+        val done = runner(gateway, FakeWriter(UltraHdrBytes.build()), FakeSaver()).run(submit(record(calibrationDir = "/cal/0")))
+        assertEquals(JobState.DONE, done.state, done.error)
+        val runs = gateway.prepared.runs
+        assertEquals(listOf("/cal/0", null, null), runs.map { it.first })
+        assertEquals(4, Json.parseToJsonElement(runs[2].second).jsonObject["maxFrames"]!!.jsonPrimitive.int)
+        assertEquals("refused: cameraId differs; processed uncalibrated", done.calibration)
+        assertEquals(listOf("reduced to 4 frames"), done.warnings)
+        assertEquals(1, log.count { it == "prepare" })
+    }
+
+    @Test fun longFrameFalseWithoutBracket() {
+        assertEquals(false, HdrJobRunner.longFrame(Json.parseToJsonElement("""{"bracket": {"present": false}}""")))
+        assertEquals(true, HdrJobRunner.longFrame(Json.parseToJsonElement("""{"bracket": {"present": true, "used": true}}""")))
+        assertNull(HdrJobRunner.longFrame(Json.parseToJsonElement("""{}""")))
+    }
+
+    @Test fun checkpointAfterSave() = runBlocking {
+        val done = runner(FakeGateway(ok(linear = true)), FakeWriter(UltraHdrBytes.build()), FakeSaver())
+            .run(submit(record(keepRaw = true)))
+        assertEquals(JobState.DONE, done.state, done.error)
+        assertEquals(2, checkpoints.size, "after the JPEG and after the DNG")
+        assertEquals(JobState.RUNNING, checkpoints[0].state)
+        assertEquals("content://media/jpeg/1", checkpoints[0].outputUri)
+        assertNull(checkpoints[0].rawUri)
+        assertEquals("content://media/dng/1", checkpoints[1].rawUri)
+    }
+
+    @Test fun recoveredAfterSaveDoesNotSaveAgain() = runBlocking {
+        val gateway = FakeGateway(ok())
+        val saver = FakeSaver()
+        val job = record(kind = "folder", folder = "/gone", keepRaw = true).copy(outputUri = "content://media/jpeg/9", ultraHdr = true)
+        val done = runner(gateway, FakeWriter(UltraHdrBytes.build()), saver).run(job)
+        assertEquals(JobState.DONE, done.state, done.error)
+        assertEquals("content://media/jpeg/9", done.outputUri)
+        assertTrue(log.isEmpty(), "no prepare, no encode, no save: $log")
+        assertEquals(
+            listOf("the app stopped after the photo was saved; the record was finished on restart",
+                "RAW requested but not saved before the app stopped"),
+            done.warnings,
+        )
     }
 
     @Test fun saverFailureFails() = runBlocking {
@@ -306,7 +370,7 @@ class HdrJobRunnerTest {
         }
         val done = runner(gateway, FakeWriter(UltraHdrBytes.build()), saver).run(submit())
         assertEquals(JobState.FAILED, done.state)
-        assertEquals("insert failed", done.error)
+        assertEquals("IOException: insert failed", done.error)
         assertEquals(1, gateway.prepared.closes)
     }
 
@@ -353,6 +417,12 @@ internal object UltraHdrBytes {
         o.write(be32(0x20030000)); o.write(be32(primarySize)); o.write(be32(0)); o.write(be16(0)); o.write(be16(0))
         o.write(be32(0)); o.write(be32(secondarySize)); o.write(be32(secondaryOffset)); o.write(be16(0)); o.write(be16(0))
         return segment(0xE2, o.toByteArray())
+    }
+
+    /** An Ultra HDR JPEG that already carries an Exif APP1, which ExifSplicer refuses. */
+    fun withExif(): ByteArray {
+        val p = build()
+        return p.copyOfRange(0, 2) + segment(0xE1, "Exif\u0000\u0000II*\u0000".toByteArray(Charsets.ISO_8859_1)) + p.copyOfRange(2, p.size)
     }
 
     fun build(): ByteArray {

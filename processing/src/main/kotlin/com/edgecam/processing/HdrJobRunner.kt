@@ -28,9 +28,12 @@ import java.time.format.DateTimeFormatter
 /**
  * Runs one HDR job (spec 6.7 and 7): prepare (memory or folder) -> release the frames -> run, with at most one retry
  * for the budget (fewer frames, D20) and one for a refused calibration (uncalibrated, D19), both on the same prepared
- * job -> copy RGBA and gain map -> Ultra HDR encode -> EXIF -> inspect -> MediaStore (+ linear DNG) -> folder cleanup.
+ * job -> copy RGBA and gain map -> Ultra HDR encode -> EXIF -> inspect -> MediaStore (+ linear DNG).
  * Every outcome is a DONE or FAILED record; the prepared job is always closed and a memory input released exactly once.
- * Blocking: call it on a background dispatcher.
+ * An OutOfMemoryError (large RGBA, bitmap and JPEG buffers) fails the job with "out of memory" instead of the process.
+ * The input folder is not touched here: the queue's onFinished ([InputCleanup]) disposes of it once the final record
+ * is on disk. [checkpoint] receives the record (still RUNNING) right after each MediaStore save, so a restart finds the
+ * URI and finishes the record without saving the photo twice. Blocking: call it on a background dispatcher.
  */
 class HdrJobRunner(
     private val pipeline: PipelineGateway,
@@ -41,8 +44,8 @@ class HdrJobRunner(
     private val now: () -> Long,
     private val peakRss: () -> Long?,
     private val cacheDir: File,
-    private val keptBurstsDir: File,
     private val thermalStatus: () -> Int?,
+    private val checkpoint: (JobRecord) -> Unit = {},
 ) : JobRunner {
 
     override suspend fun run(job: JobRecord): JobRecord {
@@ -58,6 +61,7 @@ class HdrJobRunner(
         private var errorMessage = ""
 
         fun execute(): JobRecord {
+            if (rec.outputUri != null) return finishSaved()
             val memory = rec.input.kind == "memory"
             val input: ShotInput?
             val folder: File?
@@ -111,21 +115,27 @@ class HdrJobRunner(
                 timing { copy(encodedNs = now()) }
 
                 val base = "EdgeCam_" + STAMP.format(Instant.ofEpochMilli(rec.createdAtMs))
-                val outputUri = saver.saveJpeg("$base.jpg", jpeg)
-                val rawUri = if (rec.keepRaw) saveRaw(prepared, result, base) else null
+                rec = rec.copy(
+                    ultraHdr = ultraHdr, framesUsed = framesUsed(result.report), longFrame = longFrame(result.report),
+                )
+                rec = rec.copy(outputUri = saver.saveJpeg("$base.jpg", jpeg))
+                checkpoint(snapshot())
+                if (rec.keepRaw) {
+                    saveRaw(prepared, result, base)?.let { uri ->
+                        rec = rec.copy(rawUri = uri)
+                        checkpoint(snapshot())
+                    }
+                }
                 timing { copy(savedNs = now()) }
 
-                if (folder != null) cleanUp(folder)
-
-                rec = rec.copy(
-                    state = JobState.DONE, outputUri = outputUri, rawUri = rawUri, ultraHdr = ultraHdr,
-                    framesUsed = framesUsed(result.report), longFrame = longFrame(result.report),
-                )
+                rec = rec.copy(state = JobState.DONE)
                 return finish()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: OutOfMemoryError) {
+                return failed("out of memory")
             } catch (e: Exception) {
-                return failed(e.message ?: e::class.java.simpleName)
+                return failed("${e::class.java.simpleName}: ${e.message}")
             } finally {
                 prepared?.close()
             }
@@ -186,22 +196,23 @@ class HdrJobRunner(
             }
         }
 
-        /** Spec 4: the input folder is deleted after success, or moved into bursts/ with "Keep input burst". */
-        private fun cleanUp(folder: File) {
-            if (!rec.keepInputBurst) {
-                if (!folder.deleteRecursively()) warnings += "input folder not deleted: ${folder.path}"
-                return
-            }
-            keptBurstsDir.mkdirs()
-            val dest = File(keptBurstsDir, folder.name)
-            val moved = !dest.exists() && (folder.renameTo(dest) ||
-                (runCatching { folder.copyRecursively(dest) }.getOrDefault(false) && folder.deleteRecursively()))
-            if (!moved) warnings += "input burst not moved to ${dest.path}"
-        }
-
         private fun timing(change: JobTimings.() -> JobTimings) {
             rec = rec.copy(timings = rec.timings.change())
         }
+
+        /** A restarted job whose photo was saved before the app stopped (recovery requeues it): finish the record. */
+        private fun finishSaved(): JobRecord {
+            inputs.take(rec.jobId)?.release()
+            warnings += "the app stopped after the photo was saved; the record was finished on restart"
+            if (rec.keepRaw && rec.rawUri == null) warnings += "RAW requested but not saved before the app stopped"
+            rec = rec.copy(state = JobState.DONE)
+            return finish()
+        }
+
+        private fun snapshot(): JobRecord = rec.copy(
+            calibration = calibration ?: rec.calibration, warnings = warnings.toList(),
+            pipelineReport = report ?: rec.pipelineReport,
+        )
 
         private fun failed(error: String): JobRecord {
             rec = rec.copy(state = JobState.FAILED, error = error)
@@ -209,8 +220,8 @@ class HdrJobRunner(
         }
 
         private fun finish(): JobRecord = rec.copy(
-            calibration = calibration ?: rec.calibration, warnings = warnings.toList(), pipelineReport = report,
-            peakRssBytes = peakRss(), thermalStatus = thermalStatus(),
+            calibration = calibration ?: rec.calibration, warnings = warnings.toList(),
+            pipelineReport = report ?: rec.pipelineReport, peakRssBytes = peakRss(), thermalStatus = thermalStatus(),
         )
     }
 

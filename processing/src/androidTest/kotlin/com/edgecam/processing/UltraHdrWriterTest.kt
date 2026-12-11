@@ -42,6 +42,9 @@ class UltraHdrWriterTest {
         assertEquals(h, decoded.height)
         val gainmap = assertNotNull(decoded.gainmap, "decoded bitmap has a gain map")
         assertTrue(abs(gainmap.ratioMax[0] - 4f) < 1e-3f, "ratioMax ${gainmap.ratioMax.toList()}")
+        assertTrue(abs(gainmap.displayRatioForFullHdr - 4f) < 1e-3f, "displayRatioForFullHdr ${gainmap.displayRatioForFullHdr}")
+        assertTrue(abs(gainmap.minDisplayRatioForHdrTransition - 1f) < 1e-3f,
+            "minDisplayRatioForHdrTransition ${gainmap.minDisplayRatioForHdrTransition}")
         assertEquals(gw, gainmap.gainmapContents.width)
         assertEquals(gh, gainmap.gainmapContents.height)
     }

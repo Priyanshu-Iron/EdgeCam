@@ -15,6 +15,7 @@ import java.io.File
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -137,19 +138,29 @@ class JobQueueTest {
     private fun TestScope.isolatedScope(caught: MutableList<Throwable>) =
         CoroutineScope(StandardTestDispatcher(testScheduler) + SupervisorJob() + CoroutineExceptionHandler { _, e -> caught += e })
 
+    /** Throws an Error for job "e", completes every other job. */
     private class ErrorRunner : JobRunner {
-        override suspend fun run(job: JobRecord): JobRecord = throw StackOverflowError("deep")
+        val ran = mutableListOf<String>()
+        override suspend fun run(job: JobRecord): JobRecord {
+            ran += job.jobId
+            if (job.jobId == "e") throw StackOverflowError("deep")
+            return job.copy(state = JobState.DONE)
+        }
     }
 
     @Test fun runnerErrorMarksFailed() = runTest(StandardTestDispatcher()) {
         val caught = mutableListOf<Throwable>()
-        val q = JobQueue(store, ErrorRunner(), isolatedScope(caught), { true }, { true })
-        q.enqueue(sampleJob("e", 1))
+        val runner = ErrorRunner()
+        val finished = mutableListOf<String>()
+        val q = JobQueue(store, runner, isolatedScope(caught), { true }, { true }, onFinished = { finished += it.jobId })
+        q.enqueue(sampleJob("e", 1)); q.enqueue(sampleJob("next", 2))
         advanceUntilIdle()
-        val r = store.all().single()
-        assertEquals(JobState.FAILED, r.state)
-        assertEquals("StackOverflowError: deep", r.error)
-        assertEquals(JobState.FAILED, q.jobs.value.single().state)
+        val by = store.all().associateBy { it.jobId }
+        assertEquals(JobState.FAILED, by.getValue("e").state)
+        assertEquals("StackOverflowError: deep", by.getValue("e").error)
+        assertEquals(JobState.DONE, by.getValue("next").state, "the worker restarts for the remaining job")
+        assertEquals(listOf("e", "next"), runner.ran)
+        assertEquals(listOf("e", "next"), finished)
         assertEquals(0, q.active.value)
         assertTrue(caught.single() is StackOverflowError, "the Error is rethrown")
     }
@@ -168,5 +179,43 @@ class JobQueueTest {
         assertTrue(r.error.orEmpty().startsWith("cancelled while processing"), r.error)
         assertEquals(0, q.active.value)
         assertTrue(caught.isEmpty(), "cancellation is not an error")
+    }
+
+    @Test fun cancelledFolderJobRequeued() = runTest(StandardTestDispatcher()) {
+        val caught = mutableListOf<Throwable>()
+        val scope = isolatedScope(caught)
+        val runner = FakeRunner().also { it.gate = CompletableDeferred() }
+        val finished = mutableListOf<String>()
+        val q = JobQueue(store, runner, scope, { true }, { true }, onFinished = { finished += it.jobId })
+        q.enqueue(sampleJob("f", 1, input = JobInput("folder", "/in/f"))); runCurrent()
+        scope.cancel()
+        advanceUntilIdle()
+        val r = store.all().single()
+        assertEquals(JobState.QUEUED, r.state, "input still on disk: back to the queue")
+        assertEquals(1, r.attempts, "the attempt still counts toward the cap of 2")
+        assertNull(r.error)
+        assertTrue(finished.isEmpty(), "not finished, so its input is kept")
+    }
+
+    @Test fun onFinishedSeesWrittenRecord() = runTest(StandardTestDispatcher()) {
+        val seen = mutableListOf<JobState>()
+        val q = JobQueue(store, FakeRunner(), this, { true }, { true }, onFinished = { r ->
+            seen += store.all().single { it.jobId == r.jobId }.state
+        })
+        q.enqueue(sampleJob("a", 1)); q.awaitIdle(); runCurrent()
+        assertEquals(listOf(JobState.DONE), seen, "the DONE record is on disk before the input is disposed of")
+    }
+
+    @Test fun recoveryRequeuesSavedJobsAndFinishesFailed() = runTest(StandardTestDispatcher()) {
+        store.write(sampleJob("saved", 1, JobState.RUNNING, JobInput("folder", "/gone")).copy(attempts = 2, outputUri = "content://1"))
+        store.write(sampleJob("twice", 2, JobState.RUNNING, JobInput("folder", "/present")).copy(attempts = 2))
+        val finished = mutableListOf<String>()
+        val runner = FakeRunner()
+        val q = JobQueue(store, runner, this, { false }, { it == "/present" }, onFinished = { finished += it.jobId })
+        q.recover()
+        q.awaitIdle(); runCurrent()
+        assertEquals(listOf("saved"), runner.order, "a saved job is rerun to finish its record, whatever its input")
+        assertEquals("stopped twice while processing", store.all().single { it.jobId == "twice" }.error)
+        assertEquals(listOf("twice", "saved"), finished)
     }
 }

@@ -8,10 +8,10 @@ import android.os.SystemClock
 import android.util.Log
 import com.edgecam.core.jobs.JobQueue
 import com.edgecam.core.jobs.JobRecord
-import com.edgecam.core.jobs.JobStore
 import com.edgecam.core.jobs.MemoryInputRegistry
 import com.edgecam.core.jpeg.ExifFields
 import com.edgecam.pipelinejni.PipelineResult
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,57 +27,71 @@ import java.time.ZoneId
 
 /**
  * The process-wide job queue (spec 7 and 10): one per process ([get]). Creates the JobStore under
- * getExternalFilesDir(null)/jobs, recovers it once, and runs jobs one at a time with [HdrJobRunner] on a background
- * dispatcher. Submitting a job starts [ProcessingService] so the work continues with the app in the background.
+ * getExternalFilesDir(null)/jobs, recovers it once (starting [ProcessingService] if recovery left work), and runs jobs
+ * one at a time with [HdrJobRunner] on a background dispatcher. Submitting a job starts the service so the work
+ * continues with the app in the background. The logic lives in [ProcessingJobs]; this class adds Android.
  */
 class ProcessingHub private constructor(context: Context) {
     private val app = context.applicationContext
-    private val filesRoot: File = app.getExternalFilesDir(null) ?: app.filesDir
+
+    /**
+     * Not null when getExternalFilesDir(null) was unavailable and the jobs, kept bursts and inputs live under the
+     * internal files dir instead (the tools read only the external one). Logged once; the UI may show it.
+     */
+    val storageWarning: String?
+    private val filesRoot: File
+
+    init {
+        val external = app.getExternalFilesDir(null)
+        filesRoot = external ?: app.filesDir
+        storageWarning = if (external == null) {
+            "external storage unavailable; jobs are stored under ${app.filesDir.path}"
+        } else {
+            null
+        }
+        storageWarning?.let { Log.w(TAG, it) }
+    }
+
     private val inputs = MemoryInputRegistry<ShotInput>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> Log.e(TAG, "job worker failed", e) },
+    )
     private val versionName: String = runCatching {
         app.packageManager.getPackageInfo(app.packageName, 0).versionName
     }.getOrNull() ?: "?"
 
-    private val runner = HdrJobRunner(
-        pipeline = NativePipelineGateway(),
-        writer = PlatformUltraHdrWriter(),
-        saver = MediaStoreSaver(app.contentResolver),
+    private val core = ProcessingJobs(
+        storeDir = File(filesRoot, "jobs"),
         inputs = inputs,
-        exifFor = ::exifFor,
+        scope = scope,
+        startService = ::startService,
+        cleanup = InputCleanup(inputs, File(filesRoot, "bursts")),
         now = SystemClock::elapsedRealtimeNanos,
-        peakRss = PeakRss::read,
-        cacheDir = app.cacheDir,
-        keptBurstsDir = File(filesRoot, "bursts"),
-        thermalStatus = { app.getSystemService(PowerManager::class.java)?.currentThermalStatus },
-    )
-
-    val queue: JobQueue = JobQueue(JobStore(File(filesRoot, "jobs")), runner, scope, memoryInputPresent = inputs::contains)
-    val jobs: StateFlow<List<JobRecord>> = queue.jobs
-
-    init {
-        queue.recover()
+        warn = { Log.w(TAG, it) },
+    ) { checkpoint ->
+        HdrJobRunner(
+            pipeline = NativePipelineGateway(),
+            writer = PlatformUltraHdrWriter(),
+            saver = MediaStoreSaver(app.contentResolver),
+            inputs = inputs,
+            exifFor = ::exifFor,
+            now = SystemClock::elapsedRealtimeNanos,
+            peakRss = PeakRss::read,
+            cacheDir = app.cacheDir,
+            thermalStatus = { app.getSystemService(PowerManager::class.java)?.currentThermalStatus },
+            checkpoint = checkpoint,
+        )
     }
 
-    /** Registers [input] under the record's job id, enqueues the job and starts the service. */
-    fun submitMemory(input: ShotInput, record: JobRecord) {
-        inputs.put(record.jobId, input)
-        queue.enqueue(withQueuedNs(record))
-        startService()
-    }
+    val queue: JobQueue get() = core.queue
+    val jobs: StateFlow<List<JobRecord>> get() = core.jobs
 
-    fun submitFolder(record: JobRecord) {
-        queue.enqueue(withQueuedNs(record))
-        startService()
-    }
+    /** Registers the input, enqueues and starts the service; the input is released if enqueueing fails. */
+    fun submitMemory(input: ShotInput, record: JobRecord) = core.submitMemory(input, record)
 
-    fun recordShutterReady(jobId: String, ns: Long) {
-        queue.update(jobId) { it.copy(timings = it.timings.copy(shutterReadyNs = ns)) }
-    }
+    fun submitFolder(record: JobRecord) = core.submitFolder(record)
 
-    private fun withQueuedNs(record: JobRecord) =
-        if (record.timings.queuedNs != null) record
-        else record.copy(timings = record.timings.copy(queuedNs = SystemClock.elapsedRealtimeNanos()))
+    fun recordShutterReady(jobId: String, ns: Long) = core.recordShutterReady(jobId, ns)
 
     private fun startService() {
         try {

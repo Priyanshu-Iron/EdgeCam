@@ -68,6 +68,8 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
 
     private var shutterReady = true
     private var sessionOpen = true
+    /** Set at Opened until the camera's first ShutterReady(true): the ring is still filling (final review m3). */
+    private var warming = false
     private var openUncalibrated = false
     private var jobUncalibrated = false
     private var plan: HdrPlan? = null
@@ -82,6 +84,9 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
         when (event) {
             is CameraEvent.Opened -> {
                 sessionOpen = true
+                // A new session's ring starts empty: not Ready until its first shutterReady (a press would fail).
+                shutterReady = false
+                warming = true
                 openUncalibrated = !event.calibrated
                 if (state.shutter != ShutterState.Capturing) setShutter(idleShutter())
             }
@@ -99,9 +104,10 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
             is CameraEvent.PlanChanged -> plan = event.plan
             is CameraEvent.ShutterReady -> {
                 shutterReady = event.ready
+                if (event.ready) warming = false
                 val s = state.shutter
-                if (sessionOpen && !event.ready && s == ShutterState.Ready) setShutter(BLOCKED)
-                if (sessionOpen && event.ready && s == BLOCKED) setShutter(ShutterState.Ready)
+                if (sessionOpen && !event.ready && s == ShutterState.Ready) setShutter(idleShutter())
+                if (sessionOpen && event.ready && (s == BLOCKED || s == CLOSED)) setShutter(ShutterState.Ready)
             }
             is CameraEvent.CalibrationOutcome -> jobUncalibrated = isUncalibrated(event.calibration)
             CameraEvent.ShutterPressed -> if (state.shutter == ShutterState.Ready) {
@@ -146,11 +152,13 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
     private fun idleShutter(): ShutterState = when {
         !sessionOpen -> CLOSED
         shutterReady -> ShutterState.Ready
+        warming -> CLOSED
         else -> BLOCKED
     }
 
     /** M5: chips about a session (its plan and its calibration load) end with it. */
     private fun resetSession() {
+        warming = false
         plan = null
         openUncalibrated = false
     }
@@ -179,10 +187,22 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
         fun isUncalibrated(calibration: String?): Boolean =
             calibration != null && (calibration == "none" || calibration.startsWith("refused"))
 
-        /** The `calibration` of the newest finished job of [cameraId] in [jobs] (newest first), or null. */
-        fun calibrationOutcome(jobs: List<JobRecord>, cameraId: String?): String? = jobs.firstOrNull {
-            it.cameraId == cameraId && (it.state == JobState.DONE || it.state == JobState.FAILED) && it.calibration != null
+        /**
+         * The `calibration` of the newest finished job of [cameraId] in [jobs] (newest first), or null. Jobs created at
+         * or before [baselineMs] are ignored (final review T13): after a calibrated open, an older uncalibrated photo
+         * no longer keeps the chip on.
+         */
+        fun calibrationOutcome(jobs: List<JobRecord>, cameraId: String?, baselineMs: Long? = null): String? = jobs.firstOrNull {
+            it.cameraId == cameraId && (it.state == JobState.DONE || it.state == JobState.FAILED) && it.calibration != null &&
+                (baselineMs == null || it.createdAtMs > baselineMs)
         }?.calibration
+
+        /**
+         * The baseline for [calibrationOutcome] at a camera open: when the calibration store [loaded], the newest job's
+         * createdAtMs or [openMs], whichever is later (jobs may not be read yet); null (no baseline) when it did not.
+         */
+        fun calibrationBaseline(jobs: List<JobRecord>, openMs: Long, loaded: Boolean): Long? =
+            if (!loaded) null else maxOf(openMs, jobs.maxOfOrNull { it.createdAtMs } ?: Long.MIN_VALUE)
 
         /** PowerManager.THERMAL_STATUS_SEVERE, repeated so this file stays plain JVM. */
         const val THERMAL_STATUS_SEVERE = 3

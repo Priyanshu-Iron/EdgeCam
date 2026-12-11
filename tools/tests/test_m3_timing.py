@@ -118,3 +118,13 @@ def test_load_jobs_skips_other_schema(tmp_path):
     jobs, skipped = t.load_jobs_with_skipped(tmp_path)
     assert [j["jobId"] for j in jobs] == ["a"] and len(skipped) == 2
     assert [j["jobId"] for j in t.load_jobs(tmp_path)] == ["a"]
+
+
+def test_refused_calibration_counts_as_uncalibrated():
+    ok = dict(timings=dict(shutterNs=0, savedNs=3_000_000_000))
+    jobs = [rec(jobId="a", calibration="store", **ok),
+            rec(jobId="b", calibration="none", **ok),
+            rec(jobId="c", calibration="refused: calibration does not match this camera; processed uncalibrated", **ok),
+            rec(jobId="d", **ok)]
+    assert t.summarise(jobs, "memory")["uncalibrated_count"] == 2
+    assert not t.is_uncalibrated(None) and not t.is_uncalibrated("store")

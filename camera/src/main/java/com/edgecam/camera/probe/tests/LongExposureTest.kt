@@ -69,28 +69,11 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
         val catalog = VendorTags.catalog(env.context)
         Log.i(TAG, "longExposure on camera $cameraId: base $base ns, ladder $ladder, ISO $isoRange")
 
-        val motCamera2 = TagSetting(VendorTags.MOTO_IS_MOTCAMERA2, Byte::class.javaObjectType, 1.toByte())
-        val priority = { exposureNs: Long ->
-            listOf(
-                TagSetting(VendorTags.QTI_SELECT_PRIORITY, Int::class.javaObjectType, EXPOSURE_PRIORITY),
-                TagSetting(VendorTags.QTI_USE_ISO_EXP_PRIORITY, Long::class.javaObjectType, exposureNs),
-            )
+        val configurations = LONG_EXPOSURE_CONFIGURATIONS.map { configurationName ->
+            Configuration(configurationName, stockProMode = configurationName == STOCK_PRO_CONFIGURATION) { t, iso ->
+                longExposureTags(configurationName, t, iso)
+            }
         }
-        val configurations = listOf(
-            Configuration("A") { _, _ -> emptyList() },
-            Configuration("B") { _, _ -> listOf(motCamera2) },
-            Configuration("C") { t, _ -> priority(t) },
-            Configuration("D") { t, _ -> listOf(motCamera2) + priority(t) },
-            Configuration("E", stockProMode = true) { t, iso ->
-                listOf(
-                    TagSetting(VendorTags.MOTO_EXP_PRI, Long::class.javaObjectType, t),
-                    TagSetting(VendorTags.MOTO_ISO_PRI, Long::class.javaObjectType, iso.toLong()),
-                    motCamera2,
-                    TagSetting(VendorTags.MOTO_CURRENT_MODE, Int::class.javaObjectType, STOCK_PRO_MODE),
-                    TagSetting(VendorTags.MOTO_IS_PRO_MODE, Byte::class.javaObjectType, 1.toByte()),
-                )
-            },
-        )
         val meter = PatchMeter(env, cameraId)
 
         val evidence = linkedMapOf<String, JsonElement>()
@@ -130,23 +113,7 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
         recorder: TagRecorder,
         exposureNs: Long,
         iso: Int,
-    ): CaptureSettings.() -> CaptureSettings = {
-        val tags = configuration.tags(exposureNs, iso)
-        if (configuration.stockProMode) {
-            copy(
-                standardExposureControls = false,
-                expectedFrameTimeNs = exposureNs * STOCK_PRO_FRAME_TIME_FACTOR + STOCK_PRO_FRAME_MARGIN_NS,
-                requestExtras = { builder ->
-                    builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
-                    builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
-                    builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
-                    recorder.apply(builder, tags)
-                },
-            )
-        } else {
-            copy(requestExtras = { builder -> recorder.apply(builder, tags) })
-        }
-    }
+    ): CaptureSettings.() -> CaptureSettings = longExposureSettings(configuration.name, recorder, exposureNs, iso)
 
     /**
      * Runs [ladder] in ascending order under [configuration], stopping after its first step that does not work.
@@ -448,10 +415,6 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
             "Rest the phone so it cannot move, pointed at a dim, evenly lit wall. Do not touch it until this test finishes."
         const val DEFAULT_TOP_NS = 32_000_000_000L
         const val TARGET_SIGNAL_DN = 100.0
-        const val EXPOSURE_PRIORITY = 1
-
-        /** The only `current_mode` value that may be set: the one the stock camera sends in Pro mode. */
-        const val STOCK_PRO_MODE = 4
         const val KEY_NOT_AVAILABLE = "key not available"
         const val REASON_CAPTURE_FAILED = "capture failed"
         const val REASON_MEASUREMENT_FAILED = "measurement failed"
@@ -461,10 +424,6 @@ class LongExposureTest(private val env: ProbeEnvironment) : ProbeTest {
 
         /** The failing step is repeated at the previous ISO only if its long frames are predicted below this fraction of white. */
         const val REPEAT_MAX_FRACTION = 0.60
-
-        /** Under the stock Pro-mode route each frame takes about twice its exposure (measured 2T + 21 to 46 ms). */
-        const val STOCK_PRO_FRAME_TIME_FACTOR = 2
-        const val STOCK_PRO_FRAME_MARGIN_NS = 1_000_000_000L
 
         /** clamp(round(minIso x 100 / signal), minIso, maxIso); a signal at or below zero gets the maximum ISO. */
         fun chooseIso(signal: Double, isoRange: Range<Int>): Int {
@@ -520,5 +479,64 @@ internal class TagRecorder {
 
     private companion object {
         val ECHO_PREFIXES = listOf("com.lenovo.moto.", "org.codeaurora.qcamera3.")
+    }
+}
+
+private const val EXPOSURE_PRIORITY = 1
+
+/** The only `current_mode` value that may be set: the one the stock camera sends in Pro mode. */
+private const val STOCK_PRO_MODE = 4
+
+/** Under the stock Pro-mode route each frame takes about twice its exposure (measured 2T + 21 to 46 ms). */
+private const val STOCK_PRO_FRAME_TIME_FACTOR = 2
+private const val STOCK_PRO_FRAME_MARGIN_NS = 1_000_000_000L
+
+/** The long exposure configurations in run order; "E" reproduces the stock Pro-mode request. */
+internal val LONG_EXPOSURE_CONFIGURATIONS = listOf("A", "B", "C", "D", "E")
+private const val STOCK_PRO_CONFIGURATION = "E"
+
+/** The vendor tags long exposure configuration [configuration] sets for a capture at [exposureNs] and [iso]. */
+internal fun longExposureTags(configuration: String, exposureNs: Long, iso: Int): List<TagSetting<*>> {
+    val motCamera2 = TagSetting(VendorTags.MOTO_IS_MOTCAMERA2, Byte::class.javaObjectType, 1.toByte())
+    val priority = listOf(
+        TagSetting(VendorTags.QTI_SELECT_PRIORITY, Int::class.javaObjectType, EXPOSURE_PRIORITY),
+        TagSetting(VendorTags.QTI_USE_ISO_EXP_PRIORITY, Long::class.javaObjectType, exposureNs),
+    )
+    return when (configuration) {
+        "B" -> listOf(motCamera2)
+        "C" -> priority
+        "D" -> listOf(motCamera2) + priority
+        "E" -> listOf(
+            TagSetting(VendorTags.MOTO_EXP_PRI, Long::class.javaObjectType, exposureNs),
+            TagSetting(VendorTags.MOTO_ISO_PRI, Long::class.javaObjectType, iso.toLong()),
+            motCamera2,
+            TagSetting(VendorTags.MOTO_CURRENT_MODE, Int::class.javaObjectType, STOCK_PRO_MODE),
+            TagSetting(VendorTags.MOTO_IS_PRO_MODE, Byte::class.javaObjectType, 1.toByte()),
+        )
+        else -> emptyList()
+    }
+}
+
+/** Capture settings that apply long exposure configuration [configuration] at [exposureNs] and [iso], recording tag acceptance. */
+internal fun longExposureSettings(
+    configuration: String,
+    recorder: TagRecorder,
+    exposureNs: Long,
+    iso: Int,
+): CaptureSettings.() -> CaptureSettings = {
+    val tags = longExposureTags(configuration, exposureNs, iso)
+    if (configuration == STOCK_PRO_CONFIGURATION) {
+        copy(
+            standardExposureControls = false,
+            expectedFrameTimeNs = exposureNs * STOCK_PRO_FRAME_TIME_FACTOR + STOCK_PRO_FRAME_MARGIN_NS,
+            requestExtras = { builder ->
+                builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+                builder.set(CaptureRequest.CONTROL_AE_LOCK, true)
+                builder.set(CaptureRequest.CONTROL_CAPTURE_INTENT, CameraMetadata.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)
+                recorder.apply(builder, tags)
+            },
+        )
+    } else {
+        copy(requestExtras = { builder -> recorder.apply(builder, tags) })
     }
 }

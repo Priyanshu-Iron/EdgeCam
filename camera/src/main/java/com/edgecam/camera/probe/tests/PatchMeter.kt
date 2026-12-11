@@ -78,7 +78,7 @@ class PatchMeter(private val env: ProbeEnvironment, private val cameraId: String
      * dynamic black level when present, else the static pattern. The patch origin is even, so positions in the patch
      * are positions in the sensor's pattern.
      */
-    private fun blackLevels(characteristics: CameraCharacteristics, result: TotalCaptureResult): List<Double> {
+    internal fun blackLevels(characteristics: CameraCharacteristics, result: TotalCaptureResult): List<Double> {
         result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.takeIf { it.size == 4 }?.let { dynamic ->
             return dynamic.map { it.toDouble() }
         }

@@ -4,6 +4,9 @@
 #include <filesystem>
 #include <functional>
 #include <fstream>
+#include <iterator>
+#include <cstdint>
+#include <vector>
 #include <sstream>
 
 #include <nlohmann/json.hpp>
@@ -336,6 +339,69 @@ TEST(Loader, FNumberFromDng) {
     const std::string plain = makeFolder("io_fnumber_none", smallSpec());
     ASSERT_TRUE(loadBurstFolder(plain, 15, &out).ok());
     for (const FrameMetadata& f : out.frames) EXPECT_FALSE(f.fNumber.has_value());
+}
+
+// Sets the FNumber (33437) RATIONAL of a little-endian classic TIFF to num/den in place; false if the tag is absent.
+bool patchFNumber(const std::string& path, uint32_t num, uint32_t den) {
+    std::fstream f(path, std::ios::in | std::ios::out | std::ios::binary);
+    std::vector<char> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    auto u16 = [&](size_t o) { return uint32_t(uint8_t(d[o])) | (uint32_t(uint8_t(d[o + 1])) << 8); };
+    auto u32 = [&](size_t o) { return u16(o) | (u16(o + 2) << 16); };
+    if (d.size() < 8 || d[0] != 'I') return false;
+    const size_t ifd = u32(4);
+    for (uint32_t i = 0; i < u16(ifd); ++i) {
+        const size_t e = ifd + 2 + 12 * size_t(i);
+        if (u16(e) != 33437) continue;
+        const size_t at = u32(e + 8);
+        const char bytes[8] = {char(num), char(num >> 8), char(num >> 16), char(num >> 24),
+                               char(den), char(den >> 8), char(den >> 16), char(den >> 24)};
+        f.clear();
+        f.seekp(std::streamoff(at));
+        f.write(bytes, 8);
+        return bool(f);
+    }
+    return false;
+}
+
+// Ruling (Task 4 review): an unusable DNG FNumber (0/0, 0/1) is absent, not a refusal; "lensAperture" then applies.
+TEST(Loader, InvalidFNumberIsAbsent) {
+    SyntheticSpec spec = smallSpec();
+    spec.frames = 3;
+    spec.fNumber = 1.8;
+    const std::string dir = makeFolder("io_fnumber_invalid", spec);
+    ASSERT_TRUE(patchFNumber(dir + "/frame_00.dng", 0, 0));
+    ASSERT_TRUE(patchFNumber(dir + "/frame_01.dng", 0, 1));
+    edgecam::tiff::DngHeader h;
+    const Status hs = edgecam::tiff::readDngHeader(dir + "/frame_00.dng", &h);
+    ASSERT_TRUE(hs.ok()) << hs.message;
+    EXPECT_FALSE(h.fNumber.has_value());
+    ASSERT_TRUE(edgecam::tiff::readDngHeader(dir + "/frame_01.dng", &h).ok());
+    EXPECT_FALSE(h.fNumber.has_value());
+
+    BurstInput out;
+    Status s = loadBurstFolder(dir, 15, &out);
+    ASSERT_TRUE(s.ok()) << s.message;
+    ASSERT_EQ(out.frames.size(), 3u);
+    EXPECT_FALSE(out.frames[0].fNumber.has_value());
+    EXPECT_FALSE(out.frames[1].fNumber.has_value());
+    ASSERT_TRUE(out.frames[2].fNumber.has_value());
+    EXPECT_DOUBLE_EQ(*out.frames[2].fNumber, 1.8);
+
+    // With "lensAperture" in burst.json, the frame whose DNG FNumber is unusable takes it.
+    nlohmann::json doc;
+    {
+        std::ifstream in(dir + "/burst.json");
+        in >> doc;
+    }
+    doc["frames"][0]["lensAperture"] = 2.2;
+    {
+        std::ofstream o(dir + "/burst.json");
+        o << doc.dump(2);
+    }
+    s = loadBurstFolder(dir, 15, &out);
+    ASSERT_TRUE(s.ok()) << s.message;
+    ASSERT_TRUE(out.frames[0].fNumber.has_value());
+    EXPECT_DOUBLE_EQ(*out.frames[0].fNumber, 2.2);
 }
 
 // Ruling N9: real-data suites are named RealData*.

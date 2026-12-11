@@ -22,7 +22,7 @@ struct DngHeader {
     std::vector<double> blackLevel;               // as stored (repeat 2x2 gives 4)
     int whiteLevel = 0;
     DngColorInfo color;
-    std::optional<double> fNumber;                // FNumber (33437, RATIONAL), finite and positive; empty when absent (M4)
+    std::optional<double> fNumber;                // FNumber (33437, RATIONAL), finite and positive; empty when absent or unusable (M4)
 };
 
 Status readDngHeader(const std::string& path, DngHeader* out);

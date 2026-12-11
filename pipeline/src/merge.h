@@ -13,6 +13,11 @@ namespace edgecam {
 
 /** Merges every frame of burst into *out (W x H float, DN above each frame's black, Bayer layout of the input).
  *
+ *  frameWeights (M4 spec 6.5): one weight w_n per frame of burst; frame n's temporal strength is
+ *  c_n = temporalStrength x w_n in both the spectral and the tile-mean shrinkage (ruling N2). Weights of 1 are M2
+ *  exactly; a smaller weight pulls the frame towards the reference; the reference's weight is unused. Each must be
+ *  finite and >= 0 (ruling N22).
+ *
  *  fields[n] is frame n's alignment on the L0 grid (alignFrame or zeroField; fields[refIndex] is ignored, the reference
  *  has offset 0). Every field has the same grid; tiles the merge needs beyond that grid (a plane size that is not a
  *  multiple of 8) use the nearest grid tile's offset.
@@ -26,9 +31,11 @@ namespace edgecam {
  *
  *  out must be allocated by the caller as burst.width x burst.height x 1. kInvalidInput for odd or empty sizes, a
  *  frame count or pixel count that does not match, a refIndex outside the frames, a field count other than the frame
- *  count or fields of differing or inconsistent grids, negative or non-finite strengths, or a missing or
- *  mis-sized out; kInternal if the Halide stage fails. */
+ *  count or fields of differing or inconsistent grids, negative or non-finite strengths, a frameWeights size other
+ *  than the frame count or a weight not finite and >= 0, or a missing or mis-sized out; kInternal if the Halide stage
+ *  fails. */
 Status mergeFrames(const BurstInput& burst, const std::vector<AlignmentField>& fields, int refIndex,
-                   const PlaneNoise& noise, const MergeParams& params, Image<float>* out);
+                   const PlaneNoise& noise, const MergeParams& params, const std::vector<float>& frameWeights,
+                   Image<float>* out);
 
 }  // namespace edgecam

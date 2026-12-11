@@ -43,10 +43,33 @@ struct AlignmentReport {
  *    hl_bracket_fuse with its statistics. Both 0 when there is no long frame or bracketing is off.
  *  - gainMap: computeGainMap (M3 spec 6.5), inside toneAndOutput but not counted in toneMap; 0 when the gain map is
  *    disabled or no finished image is produced.
+ *  - sharpness (M4): measureSharpness on every used base frame, the blur rescue decision, the sharpestAll choice and
+ *    the compaction of rejected frames (M4 spec 6.4); 0 unless blurRescue.enabled or referenceRule is sharpestAll.
+ *  - nightAdjust (M4): hl_night_adjust (M4 spec 6.7); 0 until Task 7 runs it (ruling N6: always written).
  *  - total: the whole runPipeline call. */
 struct StageTimings {
     double hotPixels = 0, reference = 0, align = 0, merge = 0, finishLinear = 0, toneMap = 0, finishOutput = 0, total = 0;
     double bracketAlign = 0, bracketFuse = 0, gainMap = 0;
+    double sharpness = 0, nightAdjust = 0;
+};
+
+/** One base frame in report.json "blurRescue.frames" (M4 spec 5.1): index is the manifest index (ruling N21). */
+struct BlurFrameReport {
+    int index = 0;
+    double energy = 0, noise = 0, corrected = 0, relative = 0, weight = 1;
+    bool rejected = false;
+};
+
+/** report.json "blurRescue" (M4 spec 5.1, 6.4). Only {"enabled": false} unless requested (params.blurRescue.enabled or
+ *  referenceRule sharpestAll: the sharpness stage applies). When requested: enabled (params.blurRescue.enabled),
+ *  applied, skippedReason (null when applied; "disabled" when only sharpestAll ran; "not reached" when the run stopped
+ *  before the decision), frames (every used base frame in burst order), rejectedCount and framesMerged (the frames
+ *  merged, as the top-level framesMerged). */
+struct BlurRescueReport {
+    bool requested = false, enabled = false, decided = false, applied = false;
+    std::string skippedReason;
+    std::vector<BlurFrameReport> frames;
+    int rejectedCount = 0, framesMerged = 0;
 };
 
 /** report.json "gainMap" (M3 spec 5.1): enabled is params.gainMap.enabled; maxBoost its value (null when disabled);
@@ -82,7 +105,7 @@ struct ReportData {
     int64_t exposureNs = 0;
 
     std::optional<int> referenceIndex;
-    std::optional<std::string> referenceRule;   // "first3" or "nearestShutter3" (M3); null until decided
+    std::optional<std::string> referenceRule;   // "first3" or "nearestShutter3" (M3), "sharpestAll" (M4); null until decided
     int framesMerged = 0;
 
     // calibration: none when calibrated is false
@@ -108,6 +131,7 @@ struct ReportData {
 
     std::vector<AlignmentReport> alignment;
     BracketReport bracket;
+    BlurRescueReport blurRescue;
     GainMapReport gainMap;
     StageTimings timingsMs;
     size_t trackedPeakBytes = 0, estimatedPeakBytes = 0;

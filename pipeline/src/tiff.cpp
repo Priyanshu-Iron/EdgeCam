@@ -390,11 +390,11 @@ Status readDngHeader(const std::string& path, DngHeader* out) {
             if (c.defaultCropSize[size_t(i)] > 0 && int64_t(c.defaultCropOrigin[size_t(i)]) + c.defaultCropSize[size_t(i)] > dim)
                 return fail("DefaultCropOrigin/DefaultCropSize (50719/50720) lie outside the image");
         }
+        // An unusable FNumber (0/0, 0/1, not one finite positive number) is treated as absent, not refused: M2 and M3
+        // ignored the tag, and M4 spec 6.7 handles a missing f-number (Task 4 review ruling).
         if (const Entry* e = f.get(kTagFNumber)) {
             std::vector<double> v;
-            if (e->count != 1 || !t.numbers(*e, 1, &v) || !std::isfinite(v[0]) || !(v[0] > 0) || v[0] > 1e4)
-                return fail("FNumber (33437) must be one finite positive number");
-            h.fNumber = v[0];
+            if (e->count == 1 && t.numbers(*e, 1, &v) && std::isfinite(v[0]) && v[0] > 0 && v[0] <= 1e4) h.fNumber = v[0];
         }
         if (const Entry* e = f.get(kTagMake)) t.text(*e, &c.make);
         if (const Entry* e = f.get(kTagModel)) t.text(*e, &c.model);

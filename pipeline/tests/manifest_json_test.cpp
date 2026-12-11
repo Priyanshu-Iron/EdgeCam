@@ -185,11 +185,17 @@ TEST(ManifestJson, Aperture) {
     ASSERT_TRUE(fromManifest(doc, &m).ok());
     EXPECT_FALSE(m.frames[0].fNumber.has_value());
 
-    for (const json& bad : {json("f/1.8"), json(0), json(-2.0)}) {
+    // Ruling (Task 4 review): a value <= 0 is absent, not a refusal; a non-number is still refused.
+    for (const json& unusable : {json(0), json(-2.0)}) {
         json d = smallManifest();
-        d["frames"][2]["lensAperture"] = bad;
+        d["frames"][2]["lensAperture"] = unusable;
         const Status e = fromManifest(d, &m);
-        EXPECT_EQ(e.code, StatusCode::kInvalidInput) << bad.dump();
-        EXPECT_TRUE(contains(e.message, "lensAperture")) << e.message;
+        ASSERT_TRUE(e.ok()) << unusable.dump() << ": " << e.message;
+        EXPECT_FALSE(m.frames[2].fNumber.has_value()) << unusable.dump();
     }
+    json d = smallManifest();
+    d["frames"][2]["lensAperture"] = "f/1.8";
+    const Status e = fromManifest(d, &m);
+    EXPECT_EQ(e.code, StatusCode::kInvalidInput);
+    EXPECT_TRUE(contains(e.message, "lensAperture")) << e.message;
 }

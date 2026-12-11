@@ -47,6 +47,9 @@ MergeParams params(double temporal, double spatial) {
     return p;
 }
 
+// Per-frame merge weights of 1: the M2 merge (M4 spec 6.5).
+std::vector<float> ones(const BurstInput& in) { return std::vector<float>(in.frames.size(), 1.0f); }
+
 std::vector<AlignmentField> zeroFields(const BurstInput& in) {
     return std::vector<AlignmentField>(in.frames.size(), zeroField(in.width / 2, in.height / 2));
 }
@@ -70,7 +73,7 @@ std::vector<float> merge(const BurstInput& in, const std::vector<AlignmentField>
     std::optional<Image<float>> out = Image<float>::allocate(budget, in.width, in.height);
     EXPECT_TRUE(out.has_value());
     if (!out) return {};
-    const Status s = mergeFrames(in, fields, ref, noise, p, &*out);
+    const Status s = mergeFrames(in, fields, ref, noise, p, ones(in), &*out);   // weights 1 = M2 (M4 Task 5)
     EXPECT_TRUE(s.ok()) << s.message;
     return std::vector<float>(out->data(), out->data() + size_t(in.width) * in.height);
 }
@@ -528,14 +531,14 @@ TEST(Merge, RejectsBadInput) {
     ASSERT_TRUE(out.has_value());
     const PlaneNoise noise = noiseModel(0.5, 4);
     const std::vector<AlignmentField> f = zeroFields(b.input);
-    EXPECT_EQ(mergeFrames(b.input, f, 3, noise, MergeParams{}, &*out).code, StatusCode::kInvalidInput);
-    EXPECT_EQ(mergeFrames(b.input, {f[0], f[1]}, 0, noise, MergeParams{}, &*out).code, StatusCode::kInvalidInput);
-    EXPECT_EQ(mergeFrames(b.input, f, 0, noise, params(-1, 0), &*out).code, StatusCode::kInvalidInput);
-    EXPECT_EQ(mergeFrames(b.input, f, 0, noise, params(8, std::nan("")), &*out).code, StatusCode::kInvalidInput);
-    EXPECT_EQ(mergeFrames(b.input, f, 0, noise, MergeParams{}, nullptr).code, StatusCode::kInvalidInput);
+    EXPECT_EQ(mergeFrames(b.input, f, 3, noise, MergeParams{}, ones(b.input), &*out).code, StatusCode::kInvalidInput);
+    EXPECT_EQ(mergeFrames(b.input, {f[0], f[1]}, 0, noise, MergeParams{}, ones(b.input), &*out).code, StatusCode::kInvalidInput);
+    EXPECT_EQ(mergeFrames(b.input, f, 0, noise, params(-1, 0), ones(b.input), &*out).code, StatusCode::kInvalidInput);
+    EXPECT_EQ(mergeFrames(b.input, f, 0, noise, params(8, std::nan("")), ones(b.input), &*out).code, StatusCode::kInvalidInput);
+    EXPECT_EQ(mergeFrames(b.input, f, 0, noise, MergeParams{}, ones(b.input), nullptr).code, StatusCode::kInvalidInput);
     std::optional<Image<float>> small = Image<float>::allocate(budget, 8, 8);
-    EXPECT_EQ(mergeFrames(b.input, f, 0, noise, MergeParams{}, &*small).code, StatusCode::kInvalidInput);
+    EXPECT_EQ(mergeFrames(b.input, f, 0, noise, MergeParams{}, ones(b.input), &*small).code, StatusCode::kInvalidInput);
     std::vector<AlignmentField> bad = f;
     bad[1].offsets.pop_back();
-    EXPECT_EQ(mergeFrames(b.input, bad, 0, noise, MergeParams{}, &*out).code, StatusCode::kInvalidInput);
+    EXPECT_EQ(mergeFrames(b.input, bad, 0, noise, MergeParams{}, ones(b.input), &*out).code, StatusCode::kInvalidInput);
 }

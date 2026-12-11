@@ -84,3 +84,13 @@ def test_small_correlation_difference_is_accepted(tmp_path):
     assert isp_check.main([str(write_profile(tmp_path, ok)), str(root)]) == 0
     ok["measurements"][0]["corrH"] += 0.004
     assert isp_check.main([str(write_profile(tmp_path, ok)), str(root)]) == 1
+
+
+def test_unmeasured_isos_key_and_null_variance_ratio_are_tolerated(tmp_path):
+    root, evidence = build(tmp_path)
+    phone = copy.deepcopy(evidence)
+    phone["unmeasuredIsos"] = [400]
+    for m in phone["measurements"]:
+        if m["iso"] == 400:
+            m["varianceRatio"] = None
+    assert isp_check.main([str(write_profile(tmp_path, phone)), str(root)]) == 0

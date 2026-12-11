@@ -133,9 +133,49 @@ class IspVerdictTest {
     }
 
     @Test
-    fun missingFlatSetIsNotEvidenceOfProcessing() {
+    fun missingFlatSetMakesAnOtherwiseCleanSetInconclusive() {
         val m = set { it }.map { if (it.iso == 1600) it.copy(varianceRatio = null) else it }
-        assertEquals(Verdict.WORKS, IspVerdict.evaluate(m).verdict)
+        val r = IspVerdict.evaluate(m)
+        assertEquals(Verdict.INCONCLUSIVE, r.verdict)
+        assertEquals("flat set out of range at ISO 1600", r.reason)
+        assertEquals(listOf(1600), r.unmeasuredIsos)
+    }
+
+    @Test
+    fun oneNullPlaneMakesItsIsoUnmeasured() {
+        val r = eval { it.copy(varianceRatio = null) }
+        assertEquals(Verdict.INCONCLUSIVE, r.verdict)
+        assertEquals("flat set out of range at ISO 1600", r.reason)
+    }
+
+    @Test
+    fun severalUnmeasuredIsosAreListedAscending() {
+        val m = listOf(6400, 100, 1600).flatMap { iso ->
+            (0..3).map { clean(iso, it).copy(varianceRatio = if (iso == 100) 1.0 else null) }
+        }
+        val r = IspVerdict.evaluate(m)
+        assertEquals(Verdict.INCONCLUSIVE, r.verdict)
+        assertEquals("flat set out of range at ISO 1600, 6400", r.reason)
+        assertEquals(listOf(1600, 6400), r.unmeasuredIsos)
+    }
+
+    @Test
+    fun effectsFoundElsewhereStillDoNotWorkWithUnmeasuredIsos() {
+        val m = set { it }.map {
+            when (it.iso) {
+                1600 -> it.copy(varianceRatio = null)
+                else -> it.copy(corrH = -0.2)
+            }
+        }
+        val r = IspVerdict.evaluate(m)
+        assertEquals(Verdict.DOES_NOT_WORK, r.verdict)
+        assertEquals("sharpened", r.reason)
+        assertEquals(listOf(1600), r.unmeasuredIsos)
+    }
+
+    @Test
+    fun cleanSetHasNoUnmeasuredIsos() {
+        assertEquals(emptyList(), eval { it }.unmeasuredIsos)
     }
 
     @Test

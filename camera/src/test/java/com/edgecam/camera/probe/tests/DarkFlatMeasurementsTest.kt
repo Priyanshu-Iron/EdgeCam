@@ -197,7 +197,7 @@ class DarkFlatMeasurementsTest {
         )
         listOf(
             "measurements", "denoisedIsos", "sharpenedIsos", "clippedIsos", "digitalGainFromIso", "cornerToCentreRatio",
-            "shadingApplied", "blackLevelOffsetDn", "darkBursts", "flatBursts",
+            "shadingApplied", "blackLevelOffsetDn", "darkBursts", "flatBursts", "unmeasuredIsos",
         ).forEach { assertTrue(it in evidence, "missing $it") }
         val entries = evidence.getValue("measurements").jsonArray
         assertEquals(8, entries.size)
@@ -219,6 +219,7 @@ class DarkFlatMeasurementsTest {
         )
         val entry = evidence.getValue("measurements").jsonArray.first().jsonObject
         assertEquals(JsonNull, entry["varianceRatio"])
+        assertEquals(listOf(100), evidence.getValue("unmeasuredIsos").jsonArray.map { it.jsonPrimitive.content.toInt() })
         assertEquals(JsonNull, entry["corrH"])
         assertEquals(JsonNull, evidence.getValue("cornerToCentreRatio").jsonArray.first())
         assertEquals(JsonPrimitive(false), evidence["shadingApplied"])

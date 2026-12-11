@@ -138,6 +138,7 @@ internal fun ispEvidence(
     "blackLevelOffsetDn" to JsonObject(blackLevelOffsetDn.entries.associate { (iso, offset) -> iso.toString() to finite(offset) }),
     "darkBursts" to JsonArray(darkBursts.map { JsonPrimitive(it) }),
     "flatBursts" to JsonArray(flatBursts.map { JsonPrimitive(it) }),
+    "unmeasuredIsos" to JsonArray(outcome.unmeasuredIsos.map { JsonPrimitive(it) }),
 )
 
 /** The hot pixel test's capture: exposure, ISO, and the long exposure configuration whose request extras to apply (null = none). */

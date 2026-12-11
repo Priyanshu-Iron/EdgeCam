@@ -1,0 +1,263 @@
+{
+  "0": {
+    "pc": {
+      "measurements": [
+        {
+          "iso": 100,
+          "plane": 0,
+          "darkSignalDn": -0.025976181030273438,
+          "varianceRatio": 0.06745364636030071,
+          "corrH": 0.006067533868174451,
+          "corrV": 0.0006551585212750137,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 100,
+          "plane": 1,
+          "darkSignalDn": -0.03234672546386719,
+          "varianceRatio": 0.07186777042281604,
+          "corrH": 0.0012861724400467008,
+          "corrV": -0.0001608174862134556,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 100,
+          "plane": 2,
+          "darkSignalDn": 0.059207916259765625,
+          "varianceRatio": 0.08875847114608106,
+          "corrH": 0.011449772225291376,
+          "corrV": 0.0011362492347152002,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 100,
+          "plane": 3,
+          "darkSignalDn": 0.005306243896484375,
+          "varianceRatio": 0.06777812049762062,
+          "corrH": 0.006436379423186566,
+          "corrV": 0.009273856925808673,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 400,
+          "plane": 0,
+          "darkSignalDn": -0.01436614990234375,
+          "varianceRatio": 0.17352842720600245,
+          "corrH": -0.0005200446559845058,
+          "corrV": -0.003591854985623955,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 400,
+          "plane": 1,
+          "darkSignalDn": -0.012975692749023438,
+          "varianceRatio": 0.17088493424035323,
+          "corrH": 0.00479124511617637,
+          "corrV": -0.0034378816051047483,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 400,
+          "plane": 2,
+          "darkSignalDn": 0.021610260009765625,
+          "varianceRatio": 0.175980552701203,
+          "corrH": 0.0008692682082551075,
+          "corrV": 0.00035030620977906753,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 400,
+          "plane": 3,
+          "darkSignalDn": 0.009294509887695312,
+          "varianceRatio": 0.17154531123308936,
+          "corrH": 0.0063021162672972685,
+          "corrV": 0.0015793480422911159,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 1600,
+          "plane": 0,
+          "darkSignalDn": 0.010942459106445312,
+          "varianceRatio": 0.47319895922375377,
+          "corrH": 0.0027314732181791435,
+          "corrV": 0.0006782264736876533,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 1600,
+          "plane": 1,
+          "darkSignalDn": 0.009975433349609375,
+          "varianceRatio": 0.4751662123311132,
+          "corrH": 0.002459202673191934,
+          "corrV": -0.002894628408317655,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 1600,
+          "plane": 2,
+          "darkSignalDn": 0.03244972229003906,
+          "varianceRatio": 0.4736783289945777,
+          "corrH": 0.0010859228249147598,
+          "corrV": 0.007560742315650848,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 1600,
+          "plane": 3,
+          "darkSignalDn": 0.035892486572265625,
+          "varianceRatio": 0.4764241914255624,
+          "corrH": 0.005472817892899639,
+          "corrV": -0.0005999440850877771,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 6400,
+          "plane": 0,
+          "darkSignalDn": 0.04784965515136719,
+          "varianceRatio": 0.8889105749482598,
+          "corrH": 0.003797560300723103,
+          "corrV": -0.00046378284567472115,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 6400,
+          "plane": 1,
+          "darkSignalDn": -0.13640403747558594,
+          "varianceRatio": 0.8877915962082268,
+          "corrH": 0.011180234996200564,
+          "corrV": -0.0017611410360225098,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 6400,
+          "plane": 2,
+          "darkSignalDn": -0.04724311828613281,
+          "varianceRatio": 0.8837719755088156,
+          "corrH": 0.00814080748058982,
+          "corrV": -0.004527914911952335,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 6400,
+          "plane": 3,
+          "darkSignalDn": -0.22533607482910156,
+          "varianceRatio": 0.8792484570906158,
+          "corrH": 0.010436277261011356,
+          "corrV": -0.008038442016262224,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 12800,
+          "plane": 0,
+          "darkSignalDn": 0.21316146850585938,
+          "varianceRatio": 1.0146077748941122,
+          "corrH": 0.007053689525144409,
+          "corrV": -0.0026734004236549243,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 12800,
+          "plane": 1,
+          "darkSignalDn": -0.09390449523925781,
+          "varianceRatio": 1.0144571530767024,
+          "corrH": 0.0006325886806864036,
+          "corrV": -5.098314684448948e-05,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 12800,
+          "plane": 2,
+          "darkSignalDn": -0.04467964172363281,
+          "varianceRatio": 0.9860691314015226,
+          "corrH": 0.004634001396965531,
+          "corrV": -0.0026399627179560345,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 12800,
+          "plane": 3,
+          "darkSignalDn": -0.3911285400390625,
+          "varianceRatio": 1.0141412301002546,
+          "corrH": 0.011855496865473538,
+          "corrV": -0.0032783611600203048,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 25600,
+          "plane": 0,
+          "darkSignalDn": 0.5192356109619141,
+          "varianceRatio": 1.0538614183656303,
+          "corrH": 0.006158589189078467,
+          "corrV": 0.009164336154182036,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 25600,
+          "plane": 1,
+          "darkSignalDn": 0.1647186279296875,
+          "varianceRatio": 1.0399896594066382,
+          "corrH": 0.007534200209207708,
+          "corrV": -0.0012121871666409935,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 25600,
+          "plane": 2,
+          "darkSignalDn": 0.3937702178955078,
+          "varianceRatio": 0.9891811458914856,
+          "corrH": 0.005607023014590794,
+          "corrV": -0.0024104981860918794,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        },
+        {
+          "iso": 25600,
+          "plane": 3,
+          "darkSignalDn": 0.09276008605957031,
+          "varianceRatio": 1.0463145217754375,
+          "corrH": 0.01140538825362159,
+          "corrV": -0.0005240164112958719,
+          "emptyBinShare": 0.0,
+          "clippedBelowBlack": false
+        }
+      ],
+      "cornerToCentreRatio": [
+        0.2801375847695877,
+        0.27397514179304605,
+        0.24554382950473977,
+        0.28006233450650747
+      ],
+      "blackLevelOffsetDn": {
+        "100": 0.0015478134155273438,
+        "400": 0.0008907318115234375,
+        "1600": 0.022315025329589844,
+        "6400": -0.09028339385986328,
+        "12800": -0.07913780212402344,
+        "25600": 0.2926211357116699
+      }
+    },
+    "mismatches": []
+  }
+}

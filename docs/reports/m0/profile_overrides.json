@@ -1,0 +1,29 @@
+{
+  "buildFingerprint": "motorola/roadstr_g/roadstr:17/A171WRH.35-24/322536-0accc:user/release-keys",
+  "cameras": {
+    "0": {
+      "ois": {
+        "source": "pc",
+        "verdict": "inconclusive",
+        "evidence": {
+          "default": {
+            "slope": 0.0623484676311857,
+            "rSquared": 0.0721921741184921,
+            "predictedRmsPx": 3.5586174707584632,
+            "pairs": 87
+          },
+          "oisOnRequested": {
+            "slope": 0.9063144304828247,
+            "rSquared": 0.8882044278086169,
+            "predictedRmsPx": 10.59903480361443,
+            "pairs": 83
+          }
+        },
+        "configuration": {
+          "oisOnRequestedVerdict": "does_not_work"
+        },
+        "reason": "image shift does not track the gyro"
+      }
+    }
+  }
+}

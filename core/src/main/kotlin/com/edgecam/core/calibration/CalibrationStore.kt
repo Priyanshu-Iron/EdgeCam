@@ -20,11 +20,17 @@ sealed interface CalibrationLoad {
     data class Loaded(val calibration: CalibrationFile) : CalibrationLoad
     data object Missing : CalibrationLoad
     data class UnsupportedSchema(val found: Int) : CalibrationLoad
-    data class Invalid(val problems: List<String>) : CalibrationLoad
+    /** [storeUnchanged] is false only when an import failed and the previous store could not be restored. */
+    data class Invalid(val problems: List<String>, val storeUnchanged: Boolean = true) : CalibrationLoad
 }
 
 /** Reads, validates and imports calibration stores (schema 1; layout in the M1 spec section 6). */
-class CalibrationStore(private val storeRoot: File, private val incomingRoot: File) {
+class CalibrationStore(
+    private val storeRoot: File,
+    private val incomingRoot: File,
+    /** File.renameTo; injectable so tests can make a rename fail. */
+    private val rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) },
+) {
 
     fun load(cameraId: String): CalibrationLoad {
         val dir = File(storeRoot, cameraId)
@@ -59,8 +65,9 @@ class CalibrationStore(private val storeRoot: File, private val incomingRoot: Fi
 
     /**
      * Each incomingRoot/<id> is validated; a Loaded result with cameraId == id replaces storeRoot/<id>
-     * (copy to storeRoot/.<id>.new, delete the old folder, rename) and the incoming folder is deleted.
-     * Anything else is left in place.
+     * (copy to storeRoot/.<id>.new, rename the old folder to storeRoot/.<id>.old, rename the new one into place, delete
+     * the old one; a failed rename puts the old folder back) and the incoming folder is deleted. Anything else is left
+     * in place.
      */
     fun importIncoming(): Map<String, CalibrationLoad> {
         val dirs = incomingRoot.listFiles { f -> f.isDirectory }?.sortedBy { it.name } ?: return emptyMap()
@@ -76,6 +83,8 @@ class CalibrationStore(private val storeRoot: File, private val incomingRoot: Fi
                 } else {
                     try {
                         replaceStore(id, dir)
+                    } catch (e: StoreSwapException) {
+                        result = CalibrationLoad.Invalid(listOf("import of $id failed: ${e.message}"), storeUnchanged = e.storeUnchanged)
                     } catch (e: java.io.IOException) {
                         result = CalibrationLoad.Invalid(listOf("import of $id failed: ${e.message}"))
                     }
@@ -86,20 +95,44 @@ class CalibrationStore(private val storeRoot: File, private val incomingRoot: Fi
         return out
     }
 
+    private class StoreSwapException(message: String, val storeUnchanged: Boolean) : java.io.IOException(message)
+
     private fun replaceStore(id: String, from: File) {
         storeRoot.mkdirs()
         val staging = File(storeRoot, ".$id.new")
+        val backup = File(storeRoot, ".$id.old")
         staging.deleteRecursively()
-        from.copyRecursively(staging, overwrite = true)
+        try {
+            from.copyRecursively(staging, overwrite = true)
+        } catch (e: Exception) {
+            staging.deleteRecursively()
+            throw StoreSwapException("cannot copy $from: ${e.message}", storeUnchanged = true)
+        }
         val target = File(storeRoot, id)
-        if (target.exists() && !target.deleteRecursively()) throw java.io.IOException("cannot delete $target")
-        if (!staging.renameTo(target)) throw java.io.IOException("cannot rename $staging to $target")
+        val hadOld = target.exists()
+        if (hadOld) {
+            backup.deleteRecursively()
+            if (!rename(target, backup)) {
+                staging.deleteRecursively()
+                throw StoreSwapException("cannot move $target aside", storeUnchanged = true)
+            }
+        }
+        if (!rename(staging, target)) {
+            staging.deleteRecursively()
+            val restored = !hadOld || rename(backup, target)
+            throw StoreSwapException(
+                "cannot rename $staging to $target" + if (restored) "" else "; the previous calibration is left in $backup",
+                storeUnchanged = restored,
+            )
+        }
+        backup.deleteRecursively()
         from.deleteRecursively()
     }
 
     private fun validateHotPixels(dir: File, cal: CalibrationFile, probs: MutableList<String>) {
         val hp = cal.hotPixels
         val name = hp.file ?: return probs.add("hotPixels.file is null but hotPixels.status is measured").let {}
+        if (!isBareFileName(name)) return
         val f = File(dir, name)
         if (!f.isFile) return probs.add("$name is missing (hotPixels.status is measured)").let {}
         val data = f.readBytes()
@@ -142,6 +175,7 @@ class CalibrationStore(private val storeRoot: File, private val incomingRoot: Fi
     private fun validateShading(dir: File, cal: CalibrationFile, probs: MutableList<String>) {
         val sh = cal.shading
         val name = sh.file ?: return probs.add("shading.file is null but shading.status is measured").let {}
+        if (!isBareFileName(name)) return
         val f = File(dir, name)
         if (!f.isFile) return probs.add("$name is missing (shading.status is measured)").let {}
         val data = f.readBytes()
@@ -229,6 +263,10 @@ class CalibrationStore(private val storeRoot: File, private val incomingRoot: Fi
                 }
                 optional("$key.reason", "a string or null", ::isStr)
                 optional("$key.file", "a string or null", ::isStr)
+                val file = at("$key.file")
+                if (isStr(file) && !isBareFileName((file as JsonPrimitive).content)) {
+                    probs.add("$key.file '${file.content}' must be a bare file name (no path separator, not absolute, not . or ..)")
+                }
             }
             required("hotPixels.count", "an int", ::isInt)
             required("hotPixels.detectionSigma", "a number", ::isNum)
@@ -345,17 +383,30 @@ class CalibrationStore(private val storeRoot: File, private val incomingRoot: Fi
         private val VERDICTS = listOf("works", "does_not_work", "inconclusive")
         private val JSON = Json { ignoreUnknownKeys = true }
 
-        fun summary(cameraId: String, load: CalibrationLoad): List<Pair<String, String>> = when (load) {
+        /** Spec 6.2: a `file` value names a file in the camera folder: no separator, not absolute, not . or .. */
+        fun isBareFileName(name: String): Boolean =
+            name.isNotEmpty() && name != "." && name != ".." && '/' !in name && '\\' !in name && !File(name).isAbsolute
+
+        /**
+         * Label and text rows for [load]. [incoming] is true for an import outcome (the summary then says whether the
+         * stored calibration was left unchanged), false for the stored calibration itself.
+         */
+        fun summary(cameraId: String, load: CalibrationLoad, incoming: Boolean = false): List<Pair<String, String>> = when (load) {
             CalibrationLoad.Missing -> listOf("Calibration" to "No calibration for camera $cameraId")
             is CalibrationLoad.UnsupportedSchema ->
                 listOf("Calibration" to "Calibration schema ${load.found} is not supported (this app reads schema $SCHEMA_VERSION)")
-            is CalibrationLoad.Invalid ->
-                load.problems.map { "Problem" to it } + ("Calibration" to "The previous calibration was kept.")
+            is CalibrationLoad.Invalid -> load.problems.map { "Problem" to it } + when {
+                !incoming -> "Calibration" to "The stored calibration cannot be used."
+                load.storeUnchanged -> "Calibration" to "Nothing was imported; the stored calibration is unchanged."
+                else -> "Calibration" to "Nothing was imported, and the stored calibration could not be restored."
+            }
             is CalibrationLoad.Loaded -> {
                 val c = load.calibration
                 val shading = when {
                     c.shading.status == "measured" && c.shading.rawShadingApplied == false -> "RAW not shaded: gain map applied"
-                    c.shading.status == "measured" -> "RAW already shaded"
+                    c.shading.status == "measured" && c.shading.rawShadingApplied == true -> "RAW already shaded: no gain map needed"
+                    c.shading.status == "measured" ->
+                        "inconclusive: ${c.shading.reason ?: "RAW shading could not be decided"}; gain map written but not applied"
                     c.shading.status == "inconclusive" -> "inconclusive: ${c.shading.reason ?: "no reason given"}"
                     else -> "skipped: ${c.shading.reason ?: "no reason given"}"
                 }

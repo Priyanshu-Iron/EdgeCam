@@ -145,4 +145,96 @@ class CalibrationStoreTest {
         assertTrue("ISOs" to "100, 1600" in rows)
         assertTrue("Lens shading" to "RAW not shaded: gain map applied" in rows)
     }
+
+    // ---- I2: a null rawShadingApplied is inconclusive, never a definite answer
+
+    @Test
+    fun summaryNullShadingDecisionIsInconclusive() {
+        val dir = install(storeRoot)
+        edit(dir) { it.replace("\"rawShadingApplied\": false", "\"rawShadingApplied\": null") }
+        val rows = CalibrationStore.summary("0", store.load("0")).toMap()
+        val shading = rows.getValue("Lens shading")
+        assertTrue(shading.startsWith("inconclusive"), shading)
+        assertTrue("not applied" in shading, shading)
+        assertTrue("already shaded" !in shading && "gain map applied" !in shading, shading)
+    }
+
+    @Test
+    fun summaryRawAlreadyShaded() {
+        val dir = install(storeRoot)
+        edit(dir) { it.replace("\"rawShadingApplied\": false", "\"rawShadingApplied\": true") }
+        val shading = CalibrationStore.summary("0", store.load("0")).toMap().getValue("Lens shading")
+        assertTrue(shading.startsWith("RAW already shaded"), shading)
+    }
+
+    // ---- I4: replacing the store renames the old one aside and restores it when the swap fails
+
+    private fun failingRename(failOn: (File, File) -> Boolean): (File, File) -> Boolean =
+        { from, to -> if (failOn(from, to)) false else from.renameTo(to) }
+
+    @Test
+    fun importRollsBackWhenTheSwapFails() {
+        install(storeRoot)
+        val inc = install(incoming)
+        edit(inc) { it.replace("2026-12-11T00:00:00Z", "2027-01-01T00:00:00Z") }
+        val s = CalibrationStore(storeRoot, incoming, rename = failingRename { from, _ -> from.name == ".0.new" })
+        val r = assertIs<CalibrationLoad.Invalid>(s.importIncoming()["0"])
+        assertTrue(r.storeUnchanged)
+        assertEquals("2026-12-11T00:00:00Z", assertIs<CalibrationLoad.Loaded>(s.load("0")).calibration.createdAt)
+        assertTrue(File(incoming, "0").exists())
+        assertTrue(storeRoot.listFiles()!!.map { it.name }.none { it.startsWith(".") }, storeRoot.listFiles()!!.joinToString())
+        val rows = CalibrationStore.summary("0", r, incoming = true)
+        assertTrue("Calibration" to "Nothing was imported; the stored calibration is unchanged." in rows, rows.toString())
+    }
+
+    @Test
+    fun importLeavesStoreWhenBackupRenameFails() {
+        install(storeRoot)
+        install(incoming)
+        val s = CalibrationStore(storeRoot, incoming, rename = failingRename { from, _ -> from.name == "0" })
+        val r = assertIs<CalibrationLoad.Invalid>(s.importIncoming()["0"])
+        assertTrue(r.storeUnchanged)
+        assertIs<CalibrationLoad.Loaded>(s.load("0"))
+    }
+
+    @Test
+    fun importWithoutPreviousStoreSaysNothingWasKept() {
+        install(incoming)
+        val s = CalibrationStore(storeRoot, incoming, rename = failingRename { from, _ -> from.name == ".0.new" })
+        val r = assertIs<CalibrationLoad.Invalid>(s.importIncoming()["0"])
+        assertEquals(CalibrationLoad.Missing, s.load("0"))
+        val rows = CalibrationStore.summary("0", r, incoming = true)
+        assertTrue(rows.none { "previous calibration was kept" in it.second }, rows.toString())
+    }
+
+    @Test
+    fun storedInvalidDoesNotClaimAnImport() {
+        val dir = install(storeRoot)
+        File(dir, "hotpixels.bin").let { it.writeBytes(it.readBytes().copyOf(20)) }
+        val rows = CalibrationStore.summary("0", store.load("0"))
+        assertTrue(rows.none { "kept" in it.second || "imported" in it.second }, rows.toString())
+    }
+
+    // ---- M1: the file key must be a bare file name
+
+    @Test
+    fun fileKeyMustBeABareName() {
+        for (bad in listOf("../hotpixels.bin", "/tmp/hotpixels.bin", "sub/hotpixels.bin", "sub\\\\hotpixels.bin", ".", "..")) {
+            val dir = install(tmp.newFolder())
+            edit(dir) { it.replace("\"file\": \"hotpixels.bin\"", "\"file\": \"$bad\"") }
+            assertTrue(invalid(dir).any { "hotPixels.file" in it && "bare file name" in it }, "$bad: ${invalid(dir)}")
+        }
+        val sh = install(tmp.newFolder())
+        File(sh.parentFile, "shading_gain.bin").writeBytes(File(sh, "shading_gain.bin").readBytes())
+        edit(sh) { it.replace("\"file\": \"shading_gain.bin\"", "\"file\": \"../shading_gain.bin\"") }
+        assertTrue(invalid(sh).any { "shading.file" in it && "bare file name" in it }, invalid(sh).toString())
+    }
+
+    // Cross-reader check: Python-written copies whose file key is not a bare name.
+    @Test
+    fun externalBadFileStoreIsInvalid() {
+        val dir = externalStore("EDGECAM_BAD_FILE_STORE")
+        val probs = assertIs<CalibrationLoad.Invalid>(store.validate(dir)).problems
+        assertTrue(probs.any { ".file" in it && "bare file name" in it }, probs.toString())
+    }
 }

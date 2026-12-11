@@ -7,6 +7,7 @@ edgecam_halide_library(hl_hello GENERATOR hl_hello TEST_ONLY)
 # $EDGECAM_DATA and get the ctest label `realdata`; every other suite is `unit`.
 add_executable(pipeline_tests
   calibration_test.cpp
+  tiff_test.cpp
   halide_smoke_test.cpp
 )
 target_link_libraries(pipeline_tests PRIVATE

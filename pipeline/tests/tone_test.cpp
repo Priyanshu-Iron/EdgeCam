@@ -435,6 +435,44 @@ TEST(Tone, TrackedPeakWithinStageBEstimate) {
     EXPECT_EQ(budget.current(), 0u);   // rgb and every working buffer released
 }
 
+// Ruling P4: the overload with gain map parameters gives the M2 output unchanged, plus the gain map computed while Y and
+// the 8-bit output are alive (ceil(crop / downscale), from the full-size pre-gain Y at the crop). Everything is released.
+TEST(Tone, GainMapOverload) {
+    const int w = 256, h = 192;
+    FinishParams p;   // auto gain, so the gain map's L uses the gain the finish chose
+    MemoryBudget budget(kBudget);
+    const ToneRun m2 = tone(smoothRgb(budget, w, h, 3), crop(8, 8, w - 16, h - 16), p, budget);
+    ASSERT_TRUE(m2.status.ok()) << m2.status.message;
+
+    GainMapParams gm;
+    ToneOutput o;
+    MemoryBudget budget2(kBudget);
+    Image<float> rgb = smoothRgb(budget2, w, h, 3);
+    const Status s = toneAndOutput(std::move(rgb), crop(8, 8, w - 16, h - 16), p, gm, budget2, &o);
+    ASSERT_TRUE(s.ok()) << s.message;
+    EXPECT_EQ(o.gainUsed, m2.gain);
+    EXPECT_TRUE(o.finished.rgb == m2.out.rgb);
+    EXPECT_EQ(o.finished.width, w - 16);
+    ASSERT_TRUE(o.gainMap.has_value());
+    EXPECT_EQ(o.gainMap->width, (w - 16 + 3) / 4);
+    EXPECT_EQ(o.gainMap->height, (h - 16 + 3) / 4);
+    EXPECT_EQ(o.gainMap->ratioMax, gm.maxBoost);
+    EXPECT_GE(o.gainMapMs, 0.0);
+    EXPECT_EQ(budget2.current(), 0u);
+    ModeParams mode;
+    const size_t P = size_t(w) * h;
+    EXPECT_LE(budget2.peak(), estimateStageBBytes(w, h, mode) - 4 * P - 2 * P);
+
+    // Disabled: no gain map and the same output.
+    gm.enabled = false;
+    ToneOutput off;
+    Image<float> rgb2 = smoothRgb(budget2, w, h, 3);
+    ASSERT_TRUE(toneAndOutput(std::move(rgb2), crop(8, 8, w - 16, h - 16), p, gm, budget2, &off).ok());
+    EXPECT_FALSE(off.gainMap.has_value());
+    EXPECT_EQ(off.gainMapMs, 0.0);
+    EXPECT_TRUE(off.finished.rgb == m2.out.rgb);
+}
+
 TEST(Tone, BudgetExceededRefuses) {
     const int w = 256, h = 192;
     MemoryBudget budget(size_t(w) * h * 12 + size_t(w) * h * 8);   // the linear RGB and little else

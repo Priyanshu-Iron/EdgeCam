@@ -40,9 +40,14 @@ size_t estimateStageABytes(int width, int height, int frames) {
 
 size_t estimateStageBBytes(int width, int height, const ModeParams& params) {
     const size_t P = size_t(width) * size_t(height);
-    const size_t out = 3 * size_t(width > 16 ? width - 16 : 0) * size_t(height > 16 ? height - 16 : 0);
+    const size_t cropW = size_t(width > 16 ? width - 16 : 0), cropH = size_t(height > 16 ? height - 16 : 0);
+    const size_t out = 3 * cropW * cropH;
     size_t total = 4 * P + 12 * P + 4 * P + 16 * P * 4 / 3 + out;
     if (params.produceLinear) total += 2 * P;
+    if (params.gainMap.enabled && params.gainMap.downscale >= 1) {   // M3 spec 6.4
+        const size_t d = size_t(params.gainMap.downscale);
+        total += ((cropW + d - 1) / d) * ((cropH + d - 1) / d);
+    }
     return total;
 }
 

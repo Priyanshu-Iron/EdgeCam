@@ -29,6 +29,9 @@ struct SyntheticSpec {
      *  tests, 120 waves with |f| log-uniform from 1 to min(width, height) / 6 cycles (wavelengths down to 6 raw
      *  pixels), amplitude 1 / sqrt(|f|), scaled to a standard deviation of 0.4 meanDn. Both are periodic on the frame. */
     bool textured = false;
+    /** true: a flat scene, meanDn everywhere before the colour gains (overrides textured); for noise and clipping tests
+     *  (M3 bracket fusion). */
+    bool flat = false;
 };
 
 struct SyntheticBurst { BurstInput input; std::vector<float> cleanReference; };   // clean frame 0, DN above black

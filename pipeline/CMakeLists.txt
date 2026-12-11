@@ -29,6 +29,7 @@ add_library(edgecam_pipeline STATIC
   src/reference.cpp
   src/align.cpp
   src/merge.cpp
+  src/bracket.cpp
   src/colour.cpp
   src/finish.cpp
   src/image_out.cpp
@@ -54,6 +55,7 @@ edgecam_halide_library(hl_downsample2 GENERATOR hl_downsample2)
 edgecam_halide_library(hl_align_l2 GENERATOR hl_align_l2)
 edgecam_halide_library(hl_align_l1 GENERATOR hl_align_l1)
 edgecam_halide_library(hl_merge GENERATOR hl_merge)
+edgecam_halide_library(hl_bracket_fuse GENERATOR hl_bracket_fuse)
 edgecam_halide_library(hl_finish_linear GENERATOR hl_finish_linear)
 edgecam_halide_library(hl_fusion_inputs GENERATOR hl_fusion_inputs)
 edgecam_halide_library(hl_pyr_down_f32 GENERATOR hl_pyr_down_f32)

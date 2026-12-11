@@ -1,3 +1,4 @@
+# ADB_FILES_ACCESS: direct
 # Session-only environment for EdgeCam on macOS/Linux. Source it: source tools/env.sh
 # Changes nothing system-wide. Mirror of tools/env.ps1.
 EDGECAM_TOOLS="${EDGECAM_TOOLS:-$HOME/EdgeCamTools}"

@@ -20,6 +20,12 @@ class JobQueue(
     private val memoryInputPresent: (String) -> Boolean,
     private val folderExists: (String) -> Boolean = { File(it).isDirectory },
     private val keep: Int = 200,
+    /**
+     * Called (outside the queue's lock) after a record reaching DONE or FAILED has been written, including FAILED
+     * records made by [recover]: the place to dispose of the job's input (delete or keep its folder, release a memory
+     * input). It must not throw; an Exception from it is ignored so the worker keeps going.
+     */
+    private val onFinished: (JobRecord) -> Unit = {},
 ) {
     private val lock = Any()
     private val records = LinkedHashMap<String, JobRecord>()
@@ -42,12 +48,16 @@ class JobQueue(
             prune()
             publish()
         }
+        changed.filter { it.state == JobState.FAILED }.forEach(::finished)
         startWorker()
         return changed
     }
 
     private fun recoverOne(r: JobRecord): JobRecord {
         if (r.state != JobState.QUEUED && r.state != JobState.RUNNING) return r
+        // The photo was saved before the app stopped: requeue so the runner finishes the record without the input
+        // and without saving the photo again.
+        if (r.outputUri != null) return r.copy(state = JobState.QUEUED)
         fun fail(msg: String) = r.copy(state = JobState.FAILED, error = msg)
         if (r.input.kind == "memory") {
             if (!memoryInputPresent(r.jobId)) return fail("input was in memory when the app stopped")
@@ -106,23 +116,44 @@ class JobQueue(
         scope.launch { work() }
     }
 
+    private fun finished(record: JobRecord) {
+        try {
+            onFinished(record)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Contract: onFinished does not throw. Ignored so one bad cleanup cannot stop the queue.
+        }
+    }
+
+    /**
+     * The runner threw an Error or the worker was cancelled. A cancelled folder job goes back to QUEUED: its input is
+     * still on disk and its attempts were already counted, so the D18 cap of 2 still applies. Everything else is FAILED.
+     */
     private fun markInterrupted(jobId: String, cause: Throwable?) {
         val error = when (cause) {
             is CancellationException -> "cancelled while processing"
             null -> "worker stopped while processing"
             else -> "${cause::class.simpleName}: ${cause.message}"
         }
-        synchronized(lock) {
+        val failed = synchronized(lock) {
             val current = records[jobId] ?: return
             if (current.state != JobState.RUNNING) return
-            val failed = current.copy(state = JobState.FAILED, error = error)
-            store.write(failed)
-            records[jobId] = failed
+            val next = if (cause is CancellationException && current.input.kind == "folder") {
+                current.copy(state = JobState.QUEUED)
+            } else {
+                current.copy(state = JobState.FAILED, error = error)
+            }
+            store.write(next)
+            records[jobId] = next
             publish()
+            next.takeIf { it.state == JobState.FAILED }
         }
+        failed?.let(::finished)
     }
 
     private suspend fun work() {
+        var stoppedByError = false
         try {
             while (true) {
                 val running = synchronized(lock) {
@@ -161,10 +192,12 @@ class JobQueue(
                         records[done.jobId] = done
                         prune()
                         publish()
-                    }
+                        done
+                    }.let(::finished)
                     settled = true
                 } catch (t: Throwable) {
                     thrown = t
+                    stoppedByError = t !is CancellationException
                     throw t
                 } finally {
                     if (!settled) markInterrupted(running.jobId, thrown)
@@ -175,6 +208,9 @@ class JobQueue(
                 // Cancelled or crashed: allow a later start.
                 workerRunning = false
             }
+            // An Error failed one job; the others must not wait for the next enqueue. Each restart consumes a job, so
+            // this ends. Needs a scope that survives the Error (a SupervisorJob with an exception handler).
+            if (stoppedByError) startWorker()
         }
     }
 }

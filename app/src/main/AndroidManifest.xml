@@ -8,6 +8,7 @@
 
     <application
         android:allowBackup="false"
+        android:largeHeap="true"
         android:label="EdgeCam M0"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity

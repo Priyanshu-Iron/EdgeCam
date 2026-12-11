@@ -517,6 +517,10 @@ internal fun longExposureTags(configuration: String, exposureNs: Long, iso: Int)
     }
 }
 
+/** How long one frame at [exposureNs] takes under long exposure configuration [configuration] (null = none). */
+internal fun longExposureFrameTimeNs(configuration: String?, exposureNs: Long): Long =
+    if (configuration == STOCK_PRO_CONFIGURATION) exposureNs * STOCK_PRO_FRAME_TIME_FACTOR + STOCK_PRO_FRAME_MARGIN_NS else exposureNs
+
 /** Capture settings that apply long exposure configuration [configuration] at [exposureNs] and [iso], recording tag acceptance. */
 internal fun longExposureSettings(
     configuration: String,
@@ -528,7 +532,7 @@ internal fun longExposureSettings(
     if (configuration == STOCK_PRO_CONFIGURATION) {
         copy(
             standardExposureControls = false,
-            expectedFrameTimeNs = exposureNs * STOCK_PRO_FRAME_TIME_FACTOR + STOCK_PRO_FRAME_MARGIN_NS,
+            expectedFrameTimeNs = longExposureFrameTimeNs(configuration, exposureNs),
             requestExtras = { builder ->
                 builder.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
                 builder.set(CaptureRequest.CONTROL_AE_LOCK, true)

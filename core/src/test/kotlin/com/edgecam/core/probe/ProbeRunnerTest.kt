@@ -90,6 +90,41 @@ class ProbeRunnerTest {
     }
 
     @Test
+    fun perCameraTimeout_isAskedOfTheTestWithTheCameraId() {
+        runTest {
+            val store = newStore()
+            val asked = mutableListOf<String>()
+            val planned = object : ProbeTest {
+                override val name = "planned"
+                override val timeoutMs = 1000L
+                override fun timeoutMs(cameraId: String): Long {
+                    asked += cameraId
+                    return 3000L
+                }
+                override suspend fun run(cameraId: String, awaitSetup: suspend (String) -> Unit): TestResult {
+                    delay(2000)
+                    return works("long")
+                }
+            }
+            val slow = object : ProbeTest {
+                override val name = "slow"
+                override val timeoutMs = 1000L
+                override fun timeoutMs(cameraId: String) = 1500L
+                override suspend fun run(cameraId: String, awaitSetup: suspend (String) -> Unit): TestResult {
+                    delay(5000)
+                    return works()
+                }
+            }
+            runner(store, planned, slow).runAll("0", resume = false)
+            val tests = store.load()!!.cameras["0"]!!.tests
+            assertEquals(listOf("0"), asked)
+            assertEquals(works("long"), tests["planned"])
+            assertEquals("timeout", tests["slow"]!!.reason)
+            assertEquals(JsonObject(mapOf("timeoutMs" to JsonPrimitive(1500L))), tests["slow"]!!.evidence)
+        }
+    }
+
+    @Test
     fun probeFailure_isDoesNotWorkWithCode() {
         runTest {
             val store = newStore()

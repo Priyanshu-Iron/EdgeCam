@@ -146,6 +146,30 @@ internal data class HotPixelPlan(val exposureNs: Long, val iso: Int, val configu
 
 internal const val HOT_PIXEL_ISO = 1600
 
+/** Frames per hot pixel burst; the test captures two bursts (mode off, then high quality). */
+internal const val HOT_PIXEL_BURST_FRAMES = 8
+private const val HOT_PIXEL_BURSTS = 2
+private const val HOT_PIXEL_MIN_TIMEOUT_MS = 600_000L
+/** Per frame beyond its exposure: readout, the DNG write and the copy onto the heap. */
+private const val HOT_PIXEL_FRAME_OVERHEAD_MS = 3_000L
+/** Two sessions, AE convergence and the median passes. */
+private const val HOT_PIXEL_MARGIN_MS = 120_000L
+private const val HOT_PIXEL_HEAP_HEADROOM = 1.2
+
+/**
+ * The hot pixel test's time budget for [plan]: 16 frames of the plan's frame time (the stock Pro configuration takes
+ * longer than its exposure), each with [HOT_PIXEL_FRAME_OVERHEAD_MS], plus [HOT_PIXEL_MARGIN_MS]; never below 10 min.
+ */
+internal fun hotPixelTimeoutMs(plan: HotPixelPlan): Long {
+    val frameMs = longExposureFrameTimeNs(plan.configuration, plan.exposureNs) / 1_000_000
+    val frames = (HOT_PIXEL_BURSTS * HOT_PIXEL_BURST_FRAMES).toLong()
+    return maxOf(HOT_PIXEL_MIN_TIMEOUT_MS, frames * (frameMs + HOT_PIXEL_FRAME_OVERHEAD_MS) + HOT_PIXEL_MARGIN_MS)
+}
+
+/** Whether [frames] full [width] x [height] 16-bit frames, with 20% headroom, fit in [availableBytes] of heap. */
+internal fun hotPixelFramesFit(width: Int, height: Int, frames: Int, availableBytes: Long): Boolean =
+    availableBytes >= frames.toLong() * width * height * Short.SIZE_BYTES * HOT_PIXEL_HEAP_HEADROOM
+
 /**
  * The longest working exposure and best configuration of a saved longExposure result's [longExposureEvidence], or
  * [advertisedMaxNs] with no extras when there is none (or its values are unusable); ISO 1600 limited to the range.

@@ -29,6 +29,12 @@ interface ProbeTest {
     val name: String
     val timeoutMs: Long
 
+    /**
+     * The budget for a run on [cameraId], asked once when the run starts. Defaults to [timeoutMs]; a test whose
+     * duration depends on earlier results (e.g. the exposure the long exposure test found) computes it here.
+     */
+    fun timeoutMs(cameraId: String): Long = timeoutMs
+
     /** awaitSetup shows an instruction and suspends until the user confirms. A test may call it several times. */
     suspend fun run(cameraId: String, awaitSetup: suspend (instruction: String) -> Unit): TestResult
 }
@@ -117,7 +123,8 @@ class ProbeRunner(
             }
             val job: Deferred<TestResult> = async { execute(test, cameraId, awaitSetup) }
 
-            var remaining = test.timeoutMs
+            val budgetMs = test.timeoutMs(cameraId)
+            var remaining = budgetMs
             var result: TestResult? = null
             while (result == null) {
                 val segmentStart = nowMs()
@@ -133,7 +140,7 @@ class ProbeRunner(
                         result = TestResult(
                             Verdict.INCONCLUSIVE,
                             reason = "timeout",
-                            evidence = JsonObject(mapOf("timeoutMs" to JsonPrimitive(test.timeoutMs))),
+                            evidence = JsonObject(mapOf("timeoutMs" to JsonPrimitive(budgetMs))),
                         )
                     }
                     is Step.Finished -> result = step.result

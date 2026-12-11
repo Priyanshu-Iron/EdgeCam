@@ -258,6 +258,32 @@ class DarkFlatMeasurementsTest {
     }
 
     @Test
+    fun hotPixelTimeout_coversSixteenFramesOfTheStandardExposurePlusOverheadAndMargin() {
+        // 32 s: 16 x (32 s + 3 s per-frame overhead) + 120 s margin = 680 s.
+        assertEquals(680_000L, hotPixelTimeoutMs(HotPixelPlan(32_000_000_000L, 1600, "A")))
+        assertEquals(680_000L, hotPixelTimeoutMs(HotPixelPlan(32_000_000_000L, 1600, null)))
+    }
+
+    @Test
+    fun hotPixelTimeout_usesTheStockProFrameTime() {
+        // Configuration E: frame time 2 x 32 s + 1 s = 65 s; 16 x (65 + 3) + 120 = 1208 s.
+        assertEquals(1_208_000L, hotPixelTimeoutMs(HotPixelPlan(32_000_000_000L, 1600, "E")))
+    }
+
+    @Test
+    fun hotPixelTimeout_isNeverBelowTenMinutes() {
+        assertEquals(600_000L, hotPixelTimeoutMs(HotPixelPlan(250_000_000L, 1600, null)))
+    }
+
+    @Test
+    fun hotPixelFramesFit_needsEightFramesOfTwoBytesWithTwentyPercentHeadroom() {
+        // 4096 x 3072 x 2 bytes x 8 frames x 1.2 = 241,591,910.4 bytes.
+        assertTrue(hotPixelFramesFit(4096, 3072, 8, availableBytes = 241_591_911L))
+        assertFalse(hotPixelFramesFit(4096, 3072, 8, availableBytes = 241_591_910L))
+        assertFalse(hotPixelFramesFit(8192, 6144, 8, availableBytes = 256L * 1024 * 1024))
+    }
+
+    @Test
     fun hotPixelPlan_limitsIsoToTheRange() {
         assertEquals(800, hotPixelPlan(null, 1L, 100, 800).iso)
         assertEquals(3200, hotPixelPlan(null, 1L, 3200, 6400).iso)

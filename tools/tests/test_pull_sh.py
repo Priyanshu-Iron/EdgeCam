@@ -30,9 +30,21 @@ if os.environ.get("FAKE_ADB_FAIL"):
     sys.exit(1)
 if args[0] == "shell":
     cmd = " ".join(args[1:]).replace(PFX, root)
+    RUNAS = "run-as com.edgecam.app "
+    if cmd.startswith(RUNAS):  # run-as: the app's folder is the working directory, so files/... is relative
+        cmd = cmd[len(RUNAS):]
+        os.chdir(phone)
     if sys.platform == "darwin":
         cmd = cmd.replace("stat -c %s", "stat -f %z")
     sys.exit(subprocess.call(["sh", "-c", cmd]))
+if args[0] == "exec-out":
+    cmd = " ".join(args[1:])
+    RUNAS = "run-as com.edgecam.app "
+    if not cmd.startswith(RUNAS):
+        sys.exit("fake adb: exec-out only supports run-as")
+    res = subprocess.run(["sh", "-c", cmd[len(RUNAS):]], cwd=phone, capture_output=True)
+    sys.stdout.buffer.write(res.stdout[:3] if os.environ.get("FAKE_EXEC_TRUNC") else res.stdout)
+    sys.exit(0)  # like the worry about exec-out: a failure on the phone does not come back as an exit status
 if args[0] == "pull":
     src, dest = local(args[1]), args[2]
     if os.path.isfile(src):  # a single file: the destination is the new file's path, as with the real adb
@@ -236,11 +248,11 @@ def test_jobs_copies_new_and_skips_present(rig):
         (jobs / f"{n}.json").write_text(n)
     (jobs / "notes.txt").write_text("ignored")
     (rig.data / "jobs").mkdir()
-    (rig.data / "jobs" / "b.json").write_text("local")
+    (rig.data / "jobs" / "b.json").write_text('{"state": "done", "local": 1}')
     res = rig.run("--jobs")
     assert res.returncode == 0, res.stderr
     assert sorted(p.name for p in (rig.data / "jobs").iterdir()) == ["a.json", "b.json", "c.json"]
-    assert (rig.data / "jobs" / "b.json").read_text() == "local"
+    assert '"local"' in (rig.data / "jobs" / "b.json").read_text()
     assert "skip b.json (present)" in res.stdout
     assert len(rig.adb_calls("pull")) == 2
 
@@ -254,3 +266,50 @@ def test_photos_pulls_the_folder(rig):
     assert res.returncode == 0, res.stderr
     assert (rig.data / "photos" / "EdgeCam" / "x.jpg").read_bytes() == b"jpg"
     assert any(c.split()[1] == str(pics) for c in rig.adb_calls("pull"))
+
+
+def test_jobs_refreshes_non_terminal_local_record(rig):
+    jobs = rig.phone / "jobs"
+    jobs.mkdir()
+    (jobs / "a.json").write_text('{"state": "done", "v": 2}')
+    (jobs / "b.json").write_text('{"state": "done", "v": 2}')
+    (jobs / "c.json").write_text('{"state": "failed"}')
+    (rig.data / "jobs").mkdir()
+    (rig.data / "jobs" / "a.json").write_text('{"state": "running"}')  # stale: pulled while running
+    (rig.data / "jobs" / "b.json").write_text('{"state": "done", "v": 1}')  # terminal: kept as is
+    (rig.data / "jobs" / "c.json").write_text("not json")  # unreadable: pulled again
+    (rig.data / "jobs" / ".a.json.partial").write_text("old partial")
+    res = rig.run("--jobs")
+    assert res.returncode == 0, res.stderr
+    assert '"v": 2' in (rig.data / "jobs" / "a.json").read_text()
+    assert '"v": 1' in (rig.data / "jobs" / "b.json").read_text()
+    assert '"failed"' in (rig.data / "jobs" / "c.json").read_text()
+    assert "refresh a.json" in res.stdout and "skip b.json (present)" in res.stdout
+    assert sorted(p.name for p in (rig.data / "jobs").iterdir()) == ["a.json", "b.json", "c.json"]
+
+
+@pytest.fixture
+def runas_rig(rig, tmp_path):
+    tools = tmp_path / "tools_copy"
+    tools.mkdir()
+    shutil.copy(ROOT / "tools" / "pull.sh", tools / "pull.sh")
+    (tools / "env.sh").write_text("# ADB_FILES_ACCESS: run-as\n")
+    (rig.phone / "jobs").mkdir()
+    (rig.phone / "jobs" / "a.json").write_text('{"state": "done", "x": "0123456789"}')
+    rig.run_runas = lambda extra=None: subprocess.run(["bash", str(tools / "pull.sh"), "--jobs"],
+                                                      env={**rig.env, **(extra or {})}, capture_output=True, text=True)
+    return rig
+
+
+def test_jobs_run_as_pulls_through_exec_out(runas_rig):
+    res = runas_rig.run_runas()
+    assert res.returncode == 0, res.stderr
+    assert json.loads((runas_rig.data / "jobs" / "a.json").read_text())["x"] == "0123456789"
+    assert runas_rig.adb_calls("exec-out")
+
+
+def test_jobs_run_as_truncated_transfer_is_not_kept(runas_rig):
+    res = runas_rig.run_runas({"FAKE_EXEC_TRUNC": "1"})
+    assert res.returncode != 0
+    assert "pull of a.json failed" in res.stderr
+    assert list((runas_rig.data / "jobs").iterdir()) == []

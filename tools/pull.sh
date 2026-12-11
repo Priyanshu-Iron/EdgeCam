@@ -3,6 +3,8 @@
 # Usage: tools/pull.sh [--bursts] [--profile] [--stock N] [--push-overrides FILE]
 #                      [--calibration-runs [--delete-pulled-runs]] [--push-calibration DIR] [--pull-calibration]
 #                      [--jobs] [--photos]
+# --jobs pulls files/jobs/*.json, pulling a present record again while its state is not done or failed.
+# --photos pulls /sdcard/Pictures/EdgeCam; EDGECAM_PICTURES overrides that phone folder (used by the tests).
 # Access mode comes from the "# ADB_FILES_ACCESS: direct|run-as" comment on the first line of tools/env.sh.
 set -euo pipefail
 
@@ -179,25 +181,43 @@ print("\n".join(probs)); sys.exit(1 if probs else 0)' "$PYTOOLS" "$PUSHCAL")"; t
   echo "pushed calibration for camera $CAMID; open the Calibrate tab to import it"
 fi
 
+# A local job record is final only in state done or failed; a record pulled while queued or running is pulled again.
+job_is_terminal() {
+  python -c 'import json, sys
+try:
+    sys.exit(0 if json.load(open(sys.argv[1])).get("state") in ("done", "failed") else 1)
+except Exception:
+    sys.exit(1)' "$1"
+}
+
 if [ "$JOBS" = 1 ]; then
   mkdir -p "$EDGECAM_DATA/jobs"
   # Assigned first so an adb failure stops the script instead of looking like "no jobs".
   NAMES="$(phone_sh "ls $(rel jobs)")"
   for name in $NAMES; do
     case "$name" in *.json) ;; *) continue ;; esac
-    if [ -f "$EDGECAM_DATA/jobs/$name" ]; then echo "skip $name (present)"; continue; fi
-    echo "pull $name"
+    DEST="$EDGECAM_DATA/jobs/$name" PART="$EDGECAM_DATA/jobs/.$name.partial"
+    if [ -f "$DEST" ] && job_is_terminal "$DEST"; then echo "skip $name (present)"; continue; fi
+    if [ -f "$DEST" ]; then echo "refresh $name (local record not terminal)"; else echo "pull $name"; fi
+    rm -f "$PART"
     if [ "$MODE" = direct ]; then
-      adb pull "$FILES/jobs/$name" "$EDGECAM_DATA/jobs/.$name.partial" >/dev/null
+      adb pull "$FILES/jobs/$name" "$PART" >/dev/null
     else
-      adb exec-out "run-as $PKG cat files/jobs/$name" > "$EDGECAM_DATA/jobs/.$name.partial"
+      adb exec-out "run-as $PKG cat files/jobs/$name" > "$PART"
+      # exec-out may not report the remote exit status, so a short or empty file is caught by size.
+      want="$(phone_sh "stat -c %s $(rel "jobs/$name")" | tr -d ' ')"
+      got="$(wc -c < "$PART" | tr -d ' ')"
+      if [ -z "$want" ] || [ "$want" != "$got" ]; then
+        rm -f "$PART"
+        echo "pull of $name failed: phone ${want:-unknown} bytes, got $got" >&2
+        exit 1
+      fi
     fi
-    mv "$EDGECAM_DATA/jobs/.$name.partial" "$EDGECAM_DATA/jobs/$name"
+    mv "$PART" "$DEST"
   done
 fi
 
 if [ "$PHOTOS" = 1 ]; then
-  # EDGECAM_PICTURES only exists so tests can point the pull at a local folder.
   PICS="${EDGECAM_PICTURES:-/sdcard/Pictures/EdgeCam}"
   mkdir -p "$EDGECAM_DATA/photos"
   adb pull "$PICS" "$EDGECAM_DATA/photos/" >/dev/null

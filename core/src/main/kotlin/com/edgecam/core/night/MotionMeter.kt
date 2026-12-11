@@ -25,6 +25,8 @@ data class MotionTuning(
     /** Offset-agreement tolerance (thumbnail px) and the number of valid 8-neighbours that must agree with a tile; both reject isolated false matches. */
     val neighbourTolerance: Double = 1.0,
     val neighbourAgreement: Int = 2,
+    /** Fewer tiles than this left after the neighbour filter: no estimate. */
+    val minKeptTiles: Int = 3,
 )
 
 data class FlowEstimate(
@@ -34,21 +36,37 @@ data class FlowEstimate(
 
 /**
  * Block-matching flow between two thumbnails. Not thread-safe: one per camera thread. The previous frame's pyramid is
- * cached by thumbnail identity, so a Thumbnail (and its pixel array) must not be mutated or reused once passed to flow.
+ * cached by thumbnail identity (minValidFraction is tested on the tiles valid before the neighbour filter), so a Thumbnail (and its pixel array) must not be mutated or reused once passed to flow.
  */
 class MotionMeter(private val tuning: MotionTuning = MotionTuning()) {
-    private class Level(val w: Int, val h: Int, val px: FloatArray)
+    /** One pyramid level; integral is the (w + 1) x (h + 1) summed-area table of px. */
+    private class Level(val w: Int, val h: Int, val px: FloatArray, val integral: DoubleArray)
 
     /** Pyramid of one thumbnail; levels above L0 keep their buffers between fills. */
     private inner class Pyramid {
         var source: Thumbnail? = null
         val levels = ArrayList<Level>()
         private val buffers = arrayOfNulls<FloatArray>(tuning.levels)
+        private val integrals = arrayOfNulls<DoubleArray>(tuning.levels)
+
+        private fun integralOf(k: Int, w: Int, h: Int, px: FloatArray): DoubleArray {
+            val size = (w + 1) * (h + 1)
+            val a = integrals[k]?.takeIf { it.size == size } ?: DoubleArray(size).also { integrals[k] = it }
+            val stride = w + 1
+            for (y in 0 until h) {
+                var row = 0.0
+                for (x in 0 until w) {
+                    row += px[y * w + x]
+                    a[(y + 1) * stride + x + 1] = a[y * stride + x + 1] + row
+                }
+            }
+            return a
+        }
 
         fun fill(t: Thumbnail) {
             source = t
             levels.clear()
-            levels.add(Level(t.width, t.height, t.pixels))
+            levels.add(Level(t.width, t.height, t.pixels, integralOf(0, t.width, t.height, t.pixels)))
             for (k in 1 until tuning.levels) {
                 val l = levels[k - 1]
                 if (l.w < 2 || l.h < 2) break
@@ -56,7 +74,7 @@ class MotionMeter(private val tuning: MotionTuning = MotionTuning()) {
                 val h = l.h / 2
                 val buf = buffers[k]?.takeIf { it.size == w * h } ?: FloatArray(w * h).also { buffers[k] = it }
                 downInto(l, buf)
-                levels.add(Level(w, h, buf))
+                levels.add(Level(w, h, buf, integralOf(k, w, h, buf)))
             }
             pyramidBuilds++
         }
@@ -96,13 +114,45 @@ class MotionMeter(private val tuning: MotionTuning = MotionTuning()) {
         }
     }
 
+    /** Test hook: use the straightforward two-pass distance (the reference the fast path must agree with). */
+    internal var referenceDistance = false
+
     private var diff = FloatArray(0)
+
+    private fun rect(l: Level, x: Int, y: Int, s: Int): Double {
+        val st = l.w + 1
+        return l.integral[(y + s) * st + x + s] - l.integral[y * st + x + s] - l.integral[(y + s) * st + x] + l.integral[y * st + x]
+    }
 
     /**
      * Mean absolute difference of cur tile at (x0,y0,s) against prev displaced by (dx,dy), after removing the mean
      * difference (robust to the frame-to-frame brightness change that flicker and gain steps cause); samples clamped.
+     * Fully interior windows take the mean difference from the summed-area tables and need one pass over the samples.
      */
     private fun sad(cur: Level, prev: Level, x0: Int, y0: Int, s: Int, dx: Int, dy: Int): Double {
+        val px0 = x0 + dx
+        val py0 = y0 + dy
+        val interior = !referenceDistance && x0 >= 0 && y0 >= 0 && x0 + s <= cur.w && y0 + s <= cur.h &&
+            px0 >= 0 && py0 >= 0 && px0 + s <= prev.w && py0 + s <= prev.h
+        if (interior) {
+            val mean = (rect(cur, x0, y0, s) - rect(prev, px0, py0, s)) / (s * s)
+            val cp = cur.px
+            val pp = prev.px
+            var total = 0.0
+            for (j in 0 until s) {
+                var ci = (y0 + j) * cur.w + x0
+                var pi = (py0 + j) * prev.w + px0
+                for (i in 0 until s) {
+                    total += abs((cp[ci] - pp[pi]) - mean)
+                    ci++; pi++
+                }
+            }
+            return total / (s * s)
+        }
+        return sadClamped(cur, prev, x0, y0, s, dx, dy)
+    }
+
+    private fun sadClamped(cur: Level, prev: Level, x0: Int, y0: Int, s: Int, dx: Int, dy: Int): Double {
         if (diff.size < s * s) diff = FloatArray(s * s)
         var sum = 0.0
         val w = cur.w
@@ -229,7 +279,7 @@ class MotionMeter(private val tuning: MotionTuning = MotionTuning()) {
             if (agree < t.neighbourAgreement) drop[idx] = true
         }
         for (idx in 0 until n) if (drop[idx]) { weights[idx] = -1.0; valid-- }
-        if (gated.toDouble() / n < t.minValidFraction || valid == 0) return null
+        if (gated.toDouble() / n < t.minValidFraction || valid == 0 || valid < t.minKeptTiles) return null
         val vs = DoubleArray(valid)
         val ws = DoubleArray(valid)
         var k = 0

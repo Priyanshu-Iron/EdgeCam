@@ -24,7 +24,7 @@ variance = a * signal + b
 | 12800 | 2.12, 2.14, 2.14, 2.13 | 11.9, 12.7, 12.5, 13.1 | good | 1.01 | 0.999 |
 | 25600 | 4.29, 4.32, 4.35, 4.28 | 39.7, 41.5, 40.7, 42.5 | good | 1.03 | 1 |
 
-halRatio above 1 (ISO 12800, 25600): the measured variance is at or above the HAL's own noise model, so the HAL applies no denoising at that ISO. Below 1 it does.
+halRatio above 1 (ISO 12800, 25600) means the measured variance is at or above the HAL's noise profile at that ISO; on its own it does not show whether the HAL denoises.
 
 ![](provisional/noise_iso100.png)
 

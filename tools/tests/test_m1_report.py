@@ -91,7 +91,8 @@ def test_hal_ratio_above_one_is_explained(store):
     assert "halRatio above 1" not in render_mod.render(doc, None, None)
     doc["noise"]["isos"][1]["halRatio"] = 1.03
     text = render_mod.render(doc, None, None)
-    assert "halRatio above 1 (ISO 1600)" in text and "no denoising" in text
+    assert "halRatio above 1 (ISO 1600) means the measured variance is at or above the HAL's noise profile" in text
+    assert "does not show whether the HAL denoises" in text and "Below 1" not in text
 
 
 def test_cli_with_runs_plots_binned_points(tmp_path, monkeypatch):

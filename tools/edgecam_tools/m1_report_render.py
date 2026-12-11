@@ -48,8 +48,8 @@ def render(doc: dict, hot_pixels, plots_rel) -> str:
     out += ["## Noise model", "", doc["noise"]["model"], "", noise_table(doc), ""]
     over = [str(e["iso"]) for e in doc["noise"]["isos"] if (e.get("halRatio") or 0) > 1]
     if over:
-        out += [f"halRatio above 1 (ISO {', '.join(over)}): the measured variance is at or above the HAL's own noise "
-                "model, so the HAL applies no denoising at that ISO. Below 1 it does.", ""]
+        out += [f"halRatio above 1 (ISO {', '.join(over)}) means the measured variance is at or above the HAL's noise "
+                "profile at that ISO; on its own it does not show whether the HAL denoises.", ""]
     for e in doc["noise"]["isos"]:
         out += _img(plots_rel, f"noise_iso{e['iso']}.png")
     out += ["## Correlated noise", "", "| ISO | 8-bin shape |", "|---|---|"]

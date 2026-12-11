@@ -39,11 +39,19 @@ struct AlignmentField {
  *  params.searchRadiusCoarse on 8x8 tiles at stride 8; L2 and L1 likewise; L0 uses 16x16 tiles at stride 8 from -8,
  *  L1 distance and params.searchRadiusFine. At each finer level three candidate starts come from the coarser field
  *  (the coarser tile holding the tile's centre, and its horizontal and vertical neighbours on the centre's side,
- *  clamped to the grid), scaled by 4, 4, 2; each is scored with radius 0, the lowest distance wins per tile (ties:
- *  that candidate order), and one search of the level's radius runs around it. Both pyramids must come from
+ *  clamped to the grid), scaled by 4, 4, 2; each is scored with radius 0, the lowest exact integer distance wins per tile
+ *  (ties: that candidate order), and one search of the level's radius runs around it. Both pyramids must come from
  *  frames of the same size. kInvalidInput for a radius outside [0, 4], a null out, or empty or mismatched pyramids;
  *  kInternal if a Halide stage fails. On error out is left empty. */
 Status alignFrame(const Pyramid& ref, const Pyramid& alt, const AlignParams& params, AlignmentField* out);
+
+namespace detail {
+/** Candidate tiles of spec 6.4, exposed for tests. For fine coordinate c (fine pixels; a tile's centre) and a coarser
+ *  grid of n tiles of 8 coarse pixels from 0 (factor = fine pixels per coarse pixel): holder = the coarser tile holding
+ *  c, neighbour = the adjacent coarser tile on c's side of the holder's middle (the + side at exactly the middle),
+ *  both clamped to [0, n). */
+void coarseTiles(int c, int factor, int n, int* holder, int* neighbour);
+}  // namespace detail
 
 /** The reference frame's field: the L0 grid of a greyWidth x greyHeight grey image, all offsets and distances 0. */
 AlignmentField zeroField(int greyWidth, int greyHeight);

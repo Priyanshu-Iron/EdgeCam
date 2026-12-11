@@ -74,24 +74,31 @@ AlignmentField emptyField(int tilesX, int tilesY) {
     return f;
 }
 
-// One generator call on level images ref and alt with the start field init (same grid as out).
+// One generator call on level images ref and alt with the start field init (same grid as out). sums, when not null,
+// receives the exact integer distance D of each tile.
 Status search(bool fine, const Image<uint16_t>& ref, const Image<uint16_t>& alt, const AlignmentField& init, int radius,
-              AlignmentField* out) {
+              AlignmentField* out, std::vector<uint64_t>* sums = nullptr) {
     *out = emptyField(init.tilesX, init.tilesY);
+    std::vector<uint64_t> localSums;
+    std::vector<uint64_t>& d = sums ? *sums : localSums;
+    d.assign(size_t(init.tilesX) * init.tilesY, 0);
     // The generated functions only read ref, alt and init; the const_casts are confined to these views.
     Halide::Runtime::Buffer<uint16_t> r(const_cast<uint16_t*>(ref.data()), ref.width(), ref.height());
     Halide::Runtime::Buffer<uint16_t> a(const_cast<uint16_t*>(alt.data()), alt.width(), alt.height());
     Halide::Runtime::Buffer<int16_t> in(const_cast<int16_t*>(init.offsets.data()), init.tilesX, init.tilesY, 2);
     Halide::Runtime::Buffer<int16_t> offs(out->offsets.data(), out->tilesX, out->tilesY, 2);
     Halide::Runtime::Buffer<float> dist(out->distance.data(), out->tilesX, out->tilesY);
-    const int err = fine ? hl_align_l1(r, a, in, radius, kStride, kFineOrigin, offs, dist)
-                         : hl_align_l2(r, a, in, radius, kStride, 0, offs, dist);
+    Halide::Runtime::Buffer<uint64_t> sum(d.data(), out->tilesX, out->tilesY);
+    const int err = fine ? hl_align_l1(r, a, in, radius, kStride, kFineOrigin, offs, dist, sum)
+                         : hl_align_l2(r, a, in, radius, kStride, 0, offs, dist, sum);
     if (err != 0) return {StatusCode::kInternal, std::string(fine ? "hl_align_l1" : "hl_align_l2") + " failed (" + std::to_string(err) + ")"};
     return {};
 }
 
-// Index of the coarser tile holding fine coordinate c (fine pixels), and the neighbour on c's side, both clamped to
-// [0, n). The coarser grid has 8-pixel tiles from 0; factor is the size ratio.
+}  // namespace
+
+namespace detail {
+
 void coarseTiles(int c, int factor, int n, int* holder, int* neighbour) {
     const int span = kCoarseTile * factor;           // one coarser tile in fine pixels
     const int k = c >= 0 ? c / span : -((-c + span - 1) / span);
@@ -99,6 +106,12 @@ void coarseTiles(int c, int factor, int n, int* holder, int* neighbour) {
     *holder = std::clamp(k, 0, n - 1);
     *neighbour = std::clamp(k + side, 0, n - 1);
 }
+
+}  // namespace detail
+
+namespace {
+
+using detail::coarseTiles;
 
 // The start field of a finer level: for each tile, the best of the three candidates from the coarser field.
 Status startField(bool fine, const Image<uint16_t>& ref, const Image<uint16_t>& alt, const AlignmentField& coarse,
@@ -121,18 +134,20 @@ Status startField(bool fine, const Image<uint16_t>& ref, const Image<uint16_t>& 
             }
         }
     }
-    AlignmentField scored[3];
+    // Scored at radius 0, so each candidate's offsets are unchanged; only its exact distance is kept.
+    std::vector<uint64_t> sums[3];
+    AlignmentField scored;
     for (int n = 0; n < 3; ++n) {
-        Status s = search(fine, ref, alt, cand[n], 0, &scored[n]);
+        Status s = search(fine, ref, alt, cand[n], 0, &scored, &sums[n]);
         if (!s.ok()) return s;
     }
     *start = emptyField(tilesX, tilesY);
     for (size_t t = 0; t < plane; ++t) {
         int bestN = 0;
         for (int n = 1; n < 3; ++n)
-            if (scored[n].distance[t] < scored[bestN].distance[t]) bestN = n;
-        start->offsets[t] = scored[bestN].offsets[t];
-        start->offsets[plane + t] = scored[bestN].offsets[plane + t];
+            if (sums[n][t] < sums[bestN][t]) bestN = n;
+        start->offsets[t] = cand[bestN].offsets[t];
+        start->offsets[plane + t] = cand[bestN].offsets[plane + t];
     }
     return {};
 }

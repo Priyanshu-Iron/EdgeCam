@@ -26,6 +26,7 @@ using edgecam::testing::SyntheticSpec;
 namespace {
 
 constexpr size_t kBudget = size_t(512) << 20;
+constexpr int kSplitRaw = 272;   // OppositeLargeShifts: raw column where the two motions meet (off every coarse grid)
 
 Pyramid pyramidOf(const BurstInput& in, int frame, MemoryBudget& budget) {
     Pyramid p;
@@ -238,7 +239,8 @@ TEST(AlignGenerator, TiesPreferTheStartThenSmallestStep) {
     init(1, 1, 0) = 3;
     init(1, 1, 1) = -2;
     Halide::Runtime::Buffer<float, 2> dist(2, 2);
-    ASSERT_EQ(hl_align_l2(ref, alt, init, 4, 8, 0, offs, dist), 0);
+    Halide::Runtime::Buffer<uint64_t, 2> sum(2, 2);
+    ASSERT_EQ(hl_align_l2(ref, alt, init, 4, 8, 0, offs, dist, sum), 0);
     EXPECT_EQ(offs(0, 0, 0), 0);
     EXPECT_EQ(offs(0, 0, 1), 0);
     EXPECT_EQ(offs(1, 1, 0), 3);
@@ -251,7 +253,7 @@ TEST(AlignGenerator, TiesPreferTheStartThenSmallestStep) {
         for (int x = 0; x < 40; ++x) ref(x, y) = alt(x, y) = x < 20 ? 0 : 1000;
     init.fill(0);
     init(0, 0, 1) = -3;
-    ASSERT_EQ(hl_align_l1(ref, alt, init, 2, 8, 8, offs, dist), 0);
+    ASSERT_EQ(hl_align_l1(ref, alt, init, 2, 8, 8, offs, dist, sum), 0);
     EXPECT_EQ(offs(0, 0, 0), 0);
     EXPECT_EQ(offs(0, 0, 1), -3);
     EXPECT_EQ(dist(0, 0), 0.f);
@@ -264,11 +266,25 @@ TEST(AlignGenerator, TiesPreferTheStartThenSmallestStep) {
             alt(x, y) = (x % 2) ? 0 : 500;
         }
     init.fill(0);
-    ASSERT_EQ(hl_align_l2(ref, alt, init, 1, 8, 0, offs, dist), 0);
+    ASSERT_EQ(hl_align_l2(ref, alt, init, 1, 8, 0, offs, dist, sum), 0);
     // Tile (1, 1) covers [8, 16)^2, so its search never reaches the clamped edge.
     EXPECT_EQ(offs(1, 1, 0), -1);
     EXPECT_EQ(offs(1, 1, 1), 0);
     EXPECT_EQ(dist(1, 1), 0.f);
+
+    // dy decides before dx: a diagonal period-2 pattern (alt is ref with the phase of x + y flipped) matches exactly at
+    // (-1, 0), (1, 0), (0, -1) and (0, 1), all with |dx| + |dy| = 1. The smallest dx alone would pick (-1, 0); the
+    // smallest dy picks (0, -1).
+    for (int y = 0; y < 40; ++y)
+        for (int x = 0; x < 40; ++x) {
+            ref(x, y) = ((x + y) % 2) ? 500 : 0;
+            alt(x, y) = ((x + y) % 2) ? 0 : 500;
+        }
+    init.fill(0);
+    ASSERT_EQ(hl_align_l2(ref, alt, init, 1, 8, 0, offs, dist, sum), 0);
+    EXPECT_EQ(offs(1, 1, 0), 0);
+    EXPECT_EQ(offs(1, 1, 1), -1);
+    EXPECT_EQ(sum(1, 1), 0u);
 }
 
 TEST(AlignGenerator, DistanceIsMeanPerPixel) {
@@ -282,8 +298,67 @@ TEST(AlignGenerator, DistanceIsMeanPerPixel) {
     Halide::Runtime::Buffer<int16_t, 3> init(2, 2, 2), offs(2, 2, 2);
     init.fill(0);
     Halide::Runtime::Buffer<float, 2> dist(2, 2);
-    ASSERT_EQ(hl_align_l2(ref, alt, init, 0, 8, 0, offs, dist), 0);
+    Halide::Runtime::Buffer<uint64_t, 2> sum(2, 2);
+    ASSERT_EQ(hl_align_l2(ref, alt, init, 0, 8, 0, offs, dist, sum), 0);
     EXPECT_FLOAT_EQ(dist(1, 1), 9.f);
-    ASSERT_EQ(hl_align_l1(ref, alt, init, 0, 8, -8, offs, dist), 0);
+    EXPECT_EQ(sum(1, 1), 64u * 9u);   // exact integer sum
+    ASSERT_EQ(hl_align_l1(ref, alt, init, 0, 8, -8, offs, dist, sum), 0);
     EXPECT_FLOAT_EQ(dist(1, 1), 3.f);
+    EXPECT_EQ(sum(1, 1), 256u * 3u);
+}
+
+// Candidate tiles (spec 6.4): the coarser tile holding the fine tile's centre and the neighbour on the centre's side.
+TEST(AlignCandidates, HolderAndNeighbourOnTheCentreSide) {
+    auto pick = [](int c, int factor, int n) {
+        std::array<int, 2> r{};
+        detail::coarseTiles(c, factor, n, &r[0], &r[1]);
+        return r;
+    };
+    // L1 -> L0 (factor 2): a coarser tile spans 16 fine pixels, its middle at 8.
+    EXPECT_EQ(pick(20, 2, 10), (std::array<int, 2>{1, 0}));    // 20 = 16 + 4: lower half of tile 1, neighbour 0
+    EXPECT_EQ(pick(28, 2, 10), (std::array<int, 2>{1, 2}));    // upper half of tile 1, neighbour 2
+    EXPECT_EQ(pick(24, 2, 10), (std::array<int, 2>{1, 2}));    // exactly the middle: + side
+    EXPECT_EQ(pick(16, 2, 10), (std::array<int, 2>{1, 0}));    // tile start: lower half
+    // L2 -> L1 (factor 4): span 32, middle at 16.
+    EXPECT_EQ(pick(36, 4, 10), (std::array<int, 2>{1, 0}));
+    EXPECT_EQ(pick(60, 4, 10), (std::array<int, 2>{1, 2}));
+    // Clamping at both ends of the coarser grid.
+    EXPECT_EQ(pick(4, 4, 10), (std::array<int, 2>{0, 0}));     // lower half of tile 0: neighbour -1 clamps to 0
+    EXPECT_EQ(pick(316, 4, 10), (std::array<int, 2>{9, 9}));   // upper half of the last tile: 10 clamps to 9
+    EXPECT_EQ(pick(1000, 4, 10), (std::array<int, 2>{9, 9}));  // beyond the grid
+    EXPECT_EQ(pick(-4, 2, 10), (std::array<int, 2>{0, 0}));    // before the grid (L0 tiles start at -8)
+}
+
+// Opposite large shifts: content left of raw column 272 moved +32 raw in x (grey +16), right of it -32 (grey -16).
+// From 0, L1 and L0 reach only 4 x 2 + 2 = 10 grey, so every tile depends on the coarse levels. The split (grey 136,
+// L1 68, L2 17) lies inside coarse tiles, which then see both motions; fine tiles beside the split are recovered only
+// through the neighbour candidate on their own side. At 512x384 L3 is a single tile, which is why the shift is 32
+// raw: at 40 raw the right half is beyond reach of any candidate (L2 radius 4 around one L3 offset).
+TEST(Align, OppositeLargeShiftsUseNeighbourCandidates) {
+    const SyntheticBurst a = makeSyntheticBurst(pairSpec(512, 384, {32, 0}, false));
+    SyntheticBurst c = makeSyntheticBurst(pairSpec(512, 384, {-32, 0}, false));
+    const size_t frame = size_t(512) * 384;
+    for (int y = 0; y < 384; ++y)
+        for (int x = 0; x < kSplitRaw; ++x) c.input.pixels[frame + size_t(y) * 512 + x] = a.input.pixels[frame + size_t(y) * 512 + x];
+    const AlignmentField f = alignPair(c.input, 0, 1);
+    const int split = kSplitRaw / 2;   // grey
+    int left = 0, right = 0, nearLeft = 0, nearRight = 0;
+    for (int j = 0; j < f.tilesY; ++j) {
+        for (int i = 0; i < f.tilesX; ++i) {
+            const auto o = offsetAt(f, i, j);
+            if (supportInside(i, j, {{16, 0}}, 0, split, 0, 192)) {
+                ++left;
+                if (8 * i + 8 + 16 > split - 32) ++nearLeft;
+                EXPECT_EQ(o, (std::array<int, 2>{16, 0})) << "left tile (" << i << ", " << j << ")";
+            } else if (supportInside(i, j, {{-16, 0}}, split, 256, 0, 192)) {
+                ++right;
+                if (8 * i - 8 - 16 < split + 32) ++nearRight;
+                EXPECT_EQ(o, (std::array<int, 2>{-16, 0})) << "right tile (" << i << ", " << j << ")";
+            }
+        }
+    }
+    EXPECT_GT(left, 100);
+    EXPECT_GT(right, 100);
+    EXPECT_GT(nearLeft, 40);   // alt support within 32 grey (one L2 tile is 64) of the split
+    EXPECT_GT(nearRight, 40);
 }

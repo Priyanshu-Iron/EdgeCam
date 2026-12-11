@@ -6,7 +6,8 @@
 //   D(d) = sum over the tile of |ref(u) - alt(u + s + d)|      (l1 = true, generator hl_align_l1, tile 16)
 //   D(d) = sum over the tile of (ref(u) - alt(u + s + d))^2    (l1 = false, generator hl_align_l2, tile 8)
 // and the best d is the lowest D, then the smallest |dx| + |dy|, then the smallest dy, then the smallest dx.
-// offsets(tx, ty, :) = s + d (int16, grey pixels of this level); distance(tx, ty) = D / tile^2 (mean per pixel).
+// offsets(tx, ty, :) = s + d (int16, grey pixels of this level); distance(tx, ty) = D / tile^2 (mean per pixel);
+// sum(tx, ty) = D exactly (uint64), so the driver can compare candidates without float rounding.
 //
 // The order is exact and deterministic: D is an integer (uint32 for L1, at most 256 * 65535; uint64 for L2, at most
 // 64 * 65535^2) and the search keeps the minimum of the integer key D * 1024 + k(d), where
@@ -31,6 +32,7 @@ public:
     Input<int> origin{"origin", 0};              // 0 at L1 to L3, -8 at L0
     Output<Buffer<int16_t, 3>> offsets{"offsets"};
     Output<Buffer<float, 2>> distance{"distance"};
+    Output<Buffer<uint64_t, 2>> sum{"sum"};
 
     void generate() {
         const int t = tile;
@@ -59,6 +61,7 @@ public:
         const Expr bx = k % 9 - 4, by = (k / 9) % 9 - 4;
         offsets(tx, ty, c) = cast<int16_t>(Halide::select(c == 0, sx + bx, sy + by));
         distance(tx, ty) = cast<float>(cast<double>(best(tx, ty) >> 10) / Halide::Expr(double(t * t)));
+        sum(tx, ty) = best(tx, ty) >> 10;
     }
 
     void schedule() {
@@ -71,6 +74,7 @@ public:
         dist.update().reorder(tx, p.x, p.y, dx, dy).vectorize(tx, vec, Halide::TailStrategy::GuardWithIf);
         offsets.bound(c, 0, 2).reorder(c, tx, ty).unroll(c).parallel(ty);
         distance.parallel(ty);
+        sum.parallel(ty);
     }
 
 private:

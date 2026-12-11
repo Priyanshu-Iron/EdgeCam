@@ -68,8 +68,14 @@ def render(doc: dict, hot_pixels, plots_rel) -> str:
     sh = doc["shading"]
     out += ["## Lens shading", ""]
     if sh["status"] == "measured":
-        decision = ("raw not shaded (corner/centre %s), gain map written" % _g(max(sh["rawCornerToCentre"]))
-                    if not sh["rawShadingApplied"] else "raw is shaded, no gain map needed")
+        applied = sh.get("rawShadingApplied")
+        if applied is None:
+            decision = ("inconclusive: %s; gain map written but not applied"
+                        % (sh.get("reason") or "RAW shading could not be decided"))
+        elif applied:
+            decision = "raw is shaded, no gain map needed"
+        else:
+            decision = "raw not shaded (corner/centre %s), gain map written" % _g(max(sh["rawCornerToCentre"]))
         out += [f"- Decision: {decision}",
                 f"- Raw corner/centre: {_list(sh['rawCornerToCentre'])}",
                 f"- HAL map corner/centre: {_list(sh['halMapCornerToCentre'])}",

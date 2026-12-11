@@ -1,6 +1,8 @@
 """Hot pixel detection and fit (spec 6.7) and the HAL hot pixel verdict."""
 from dataclasses import dataclass
 
+import math
+
 import numpy as np
 
 from .calib_store import HOT_PIXEL_DTYPE
@@ -91,11 +93,25 @@ def detect_and_fit(sets, sigma: float = 8.0) -> np.ndarray:
     return fit_records(ys, xs, ex, [ds.iso for ds in sets], [ds.exposure_ns for ds in sets])
 
 
+_HAL_MIN_COUNT = 20
+_HAL_MAX_DARK_SIGNAL_DN = 19.0
+
+
 def hal_hot_pixel_verdict(off_count: int, on_count: int, dark_signal_dn: float):
-    if dark_signal_dn > 19:
+    """Port of core HotPixelVerdict.evaluate: same thresholds, same order, same reason strings."""
+    if off_count < 0:
+        raise ValueError(f"offCount must be non-negative: {off_count}")
+    if on_count < 0:
+        raise ValueError(f"onCount must be non-negative: {on_count}")
+    if not math.isfinite(dark_signal_dn):
+        return "inconclusive", "measurement invalid"
+    if dark_signal_dn > _HAL_MAX_DARK_SIGNAL_DN:
         return "inconclusive", "dark frames are not dark"
-    if off_count >= 20 and off_count >= 2 * on_count:
+    off, on = int(off_count), int(on_count)
+    if off >= _HAL_MIN_COUNT and off >= 2 * on:
         return "works", None
-    if off_count >= 20 and on_count >= 20 and abs(off_count - on_count) <= 0.2 * max(off_count, on_count):
+    if off >= _HAL_MIN_COUNT and on >= _HAL_MIN_COUNT and 5 * abs(off - on) <= max(off, on):
         return "does_not_work", None
-    return "inconclusive", "counts do not separate"
+    if off < _HAL_MIN_COUNT and on < _HAL_MIN_COUNT:
+        return "inconclusive", "too few hot pixels to compare"
+    return "inconclusive", "difference between thresholds"

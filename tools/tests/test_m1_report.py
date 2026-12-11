@@ -122,3 +122,25 @@ def test_cli_with_runs_plots_binned_points(tmp_path, monkeypatch):
             assert len(s) >= 3 and len(s) == len(v)
     m1_report.main([str(store_dir / "0"), "--out", str(out), "--plots", str(tmp_path / "pl2")])
     assert seen["binned"] is None
+
+
+def _decision(text):
+    return next(ln for ln in text.splitlines() if ln.startswith("- Decision:"))
+
+
+@pytest.mark.parametrize("applied,needle,absent", [
+    (None, "inconclusive", ("raw not shaded", "raw is shaded")),
+    (False, "raw not shaded", ("inconclusive",)),
+    (True, "raw is shaded", ("inconclusive",)),
+])
+def test_shading_decision_three_way(store, applied, needle, absent):
+    # I2: a null rawShadingApplied (D7 inconclusive) must read as inconclusive, never as a definite answer.
+    doc = copy.deepcopy(store[0])
+    doc["shading"]["rawShadingApplied"] = applied
+    if applied is None:
+        doc["shading"]["reason"] = "raw and HAL corner ratios disagree"
+    line = _decision(render_mod.render(doc, None, None))
+    assert needle in line, line
+    assert not any(a in line for a in absent), line
+    if applied is None:
+        assert "raw and HAL corner ratios disagree" in line and "not applied" in line, line

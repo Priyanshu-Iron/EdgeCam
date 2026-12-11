@@ -67,12 +67,28 @@ def test_excess_map_shape_and_sigma():
     assert excess[101, 37] == pytest.approx(160.0, rel=0.1)
 
 
+# Mirrors core HotPixelVerdictTest case for case (reason strings reach the profile override).
 @pytest.mark.parametrize("off,on,dark,expected", [
     (40, 10, 1.0, ("works", None)),
+    (20, 10, 1.0, ("works", None)),
+    (20, 0, 1.0, ("works", None)),
+    (19, 5, 1.0, ("inconclusive", "too few hot pixels to compare")),
     (40, 35, 1.0, ("does_not_work", None)),
-    (40, 25, 1.0, ("inconclusive", "counts do not separate")),
-    (5, 3, 1.0, ("inconclusive", "counts do not separate")),
+    (50, 40, 1.0, ("does_not_work", None)),
+    (50, 39, 1.0, ("inconclusive", "difference between thresholds")),
+    (40, 25, 1.0, ("inconclusive", "difference between thresholds")),
+    (5, 3, 1.0, ("inconclusive", "too few hot pixels to compare")),
     (40, 10, 30.0, ("inconclusive", "dark frames are not dark")),
+    (40, 10, float("nan"), ("inconclusive", "measurement invalid")),
+    (40, 10, float("inf"), ("inconclusive", "measurement invalid")),
+    (40, 10, float("-inf"), ("inconclusive", "measurement invalid")),
 ])
 def test_hal_verdict(off, on, dark, expected):
     assert hp.hal_hot_pixel_verdict(off, on, dark) == expected
+
+
+def test_hal_verdict_rejects_negative_counts():
+    with pytest.raises(ValueError):
+        hp.hal_hot_pixel_verdict(-1, 0, 1.0)
+    with pytest.raises(ValueError):
+        hp.hal_hot_pixel_verdict(0, -1, 1.0)

@@ -145,6 +145,7 @@ class NoSceneProbeTests {
             listOf(
                 ProbeTestNames.CLOCK_CHECK, ProbeTestNames.TEMPERATURE_ACCESS, ProbeTestNames.BURST_RATE,
                 ProbeTestNames.LONG_EXPOSURE, ProbeTestNames.IN_SENSOR_HDR,
+                ProbeTestNames.RAW_IS_CLEAN, ProbeTestNames.HAL_HOT_PIXEL, ProbeTestNames.FULL_RES_RAW, ProbeTestNames.OIS,
             ),
             main,
         )

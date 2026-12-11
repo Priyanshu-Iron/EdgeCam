@@ -289,6 +289,8 @@ class CameraSessionController(context: Context, val cameraId: String) : Closeabl
         camera2 {
             val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                 addTarget(target)
+                // The converged result supplies the lens shading map that burst frames cannot carry (see BurstCapturer).
+                set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
                 if (maximumResolution) set(CaptureRequest.SENSOR_PIXEL_MODE, CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)
             }.build()
             s.setRepeatingRequest(request, callback, handler)

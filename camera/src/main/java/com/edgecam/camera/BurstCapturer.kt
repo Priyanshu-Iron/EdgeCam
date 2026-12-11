@@ -95,6 +95,10 @@ class BurstCapturer(
         val characteristics = manager.getCameraCharacteristics(settings.cameraId)
         val size = streamSize(characteristics, settings)
         val cfa = cfaName(characteristics)
+        // When the HAL already applied lens shading to the RAW, a gain map in the DNG would make editors correct twice.
+        // DngCreator embeds one whenever the result carries a shading map, so burst frames are shot with the map mode
+        // off and every frame gets the map of the converged preview result instead.
+        val shadingApplied = characteristics.get(CameraCharacteristics.SENSOR_INFO_LENS_SHADING_APPLIED) == true
         if (settings.persist) store.requireSpace(settings.frameCount, size.width.toLong() * size.height * 2)
 
         gyro.start()
@@ -118,12 +122,19 @@ class BurstCapturer(
                 val convergence = controller.awaitConvergedOrLatest(if (settings.manual) MANUAL_CONVERGE_MS else AUTO_CONVERGE_MS)
                 converged = convergence.converged
                 val locked = lockedValues(settings, convergence.result)
+                val previewShading = if (shadingApplied) {
+                    convergence.result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { map ->
+                        FloatArray(map.gainFactorCount).also { map.copyGainFactors(it, 0) }
+                    }
+                } else {
+                    null
+                }
                 val timeoutMs = BURST_BASE_TIMEOUT_MS +
                     settings.frameCount * maxOf(locked.frameDurationNs ?: 0L, locked.exposureNs, settings.expectedFrameTimeNs ?: 0L) * 2 / 1_000_000
                 val burstFolder = if (settings.persist) store.newBurstFolder(LocalDateTime.now()) else null
                 folder = burstFolder
                 controller.captureBurstDetailed(
-                    build = { _, builder -> applyBurstControls(builder, settings, locked) },
+                    build = { _, builder -> applyBurstControls(builder, settings, locked, shadingApplied) },
                     frameCount = settings.frameCount,
                     timeoutMs = timeoutMs,
                     deliverPixels = settings.persist || onFrame != null,
@@ -137,10 +148,14 @@ class BurstCapturer(
                         val dng = store.frameFile(burstFolder, index)
                         DngWriter.writePixels(dng, characteristics, result, size, checkNotNull(frame.pixels))
                         file = dng.name
-                        shading = result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { map ->
-                            val gains = FloatArray(map.gainFactorCount)
-                            map.copyGainFactors(gains, 0)
-                            store.writeShading(burstFolder, index, gains)
+                        shading = if (shadingApplied) {
+                            previewShading?.let { store.writeShading(burstFolder, index, it) }
+                        } else {
+                            result.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { map ->
+                                val gains = FloatArray(map.gainFactorCount)
+                                map.copyGainFactors(gains, 0)
+                                store.writeShading(burstFolder, index, gains)
+                            }
                         }
                     }
                     delivered[frame.timestampNs] = FrameRecord.Delivered(file, shading)
@@ -215,11 +230,14 @@ class BurstCapturer(
             focusDistance = preview.get(CaptureResult.LENS_FOCUS_DISTANCE),
         )
 
-    private fun applyBurstControls(builder: CaptureRequest.Builder, settings: CaptureSettings, locked: LockedValues) {
+    private fun applyBurstControls(builder: CaptureRequest.Builder, settings: CaptureSettings, locked: LockedValues, shadingApplied: Boolean) {
         builder.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_OFF)
         builder.set(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_OFF)
         builder.set(CaptureRequest.HOT_PIXEL_MODE, settings.hotPixelMode)
-        builder.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON)
+        builder.set(
+            CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE,
+            if (shadingApplied) CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_OFF else CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON,
+        )
         builder.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         if (settings.maximumResolution) {
             builder.set(CaptureRequest.SENSOR_PIXEL_MODE, CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION)

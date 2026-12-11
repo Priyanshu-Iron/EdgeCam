@@ -128,6 +128,61 @@ class BurstCapturerTest {
     }
 
     @Test
+    fun burstFrames_carryShadingFile_andNoGainMapWhenHalAppliedShading() = runBlocking<Unit> {
+        val applied = mainCharacteristics.get(CameraCharacteristics.SENSOR_INFO_LENS_SHADING_APPLIED) == true
+        val burst = capturer().capture(CaptureSettings(main, 3, ImageFormat.RAW_SENSOR))
+        val folder = assertNotNull(burst.folder)
+        val manifest = readManifest(folder)
+        Log.i(TAG, "lensShadingApplied=$applied")
+        manifest.frames.forEachIndexed { index, frame ->
+            val shading = assertNotNull(frame.shadingFile, "frame $index has no shading file")
+            assertTrue(File(folder, shading).length() > 0)
+            val opcodes = dngOpcodeList2Ids(File(folder, checkNotNull(frame.file)))
+            if (applied) assertFalse("frame $index DNG has a GainMap opcode (ids $opcodes)", 9 in opcodes)
+        }
+        // One shared map for the whole burst when the HAL applies shading.
+        if (applied) {
+            val maps = manifest.frames.map { File(folder, it.shadingFile!!).readBytes().toList() }.distinct()
+            assertEquals(1, maps.size)
+        }
+    }
+
+    /** Opcode IDs of every OpcodeList2 (tag 51009) in the DNG, walking IFD0 and its SubIFDs (tag 330). */
+    private fun dngOpcodeList2Ids(file: File): List<Int> {
+        val bytes = java.nio.ByteBuffer.wrap(file.readBytes())
+        bytes.order(if (bytes.get(0) == 'I'.code.toByte()) java.nio.ByteOrder.LITTLE_ENDIAN else java.nio.ByteOrder.BIG_ENDIAN)
+        val ids = mutableListOf<Int>()
+        val visited = mutableSetOf<Int>()
+        fun walk(offset: Int) {
+            if (offset <= 0 || offset >= bytes.limit() - 2 || !visited.add(offset)) return
+            val count = bytes.getShort(offset).toInt() and 0xFFFF
+            for (i in 0 until count) {
+                val e = offset + 2 + i * 12
+                val tag = bytes.getShort(e).toInt() and 0xFFFF
+                val type = bytes.getShort(e + 2).toInt() and 0xFFFF
+                val n = bytes.getInt(e + 4)
+                val typeSize = when (type) { 3 -> 2; 4 -> 4; else -> 1 }
+                val dataAt = if (n.toLong() * typeSize <= 4) e + 8 else bytes.getInt(e + 8)
+                when (tag) {
+                    330 -> for (k in 0 until n) walk(bytes.getInt(dataAt + 4 * k))
+                    51009 -> {
+                        // Opcode lists are always big-endian whatever the TIFF byte order.
+                        val list = bytes.duplicate().order(java.nio.ByteOrder.BIG_ENDIAN)
+                        var opcodeAt = dataAt + 4
+                        repeat(list.getInt(dataAt)) {
+                            ids += list.getInt(opcodeAt)
+                            opcodeAt += 16 + list.getInt(opcodeAt + 12)
+                        }
+                    }
+                }
+            }
+            walk(bytes.getInt(offset + 2 + count * 12))
+        }
+        walk(bytes.getInt(4))
+        return ids
+    }
+
+    @Test
     fun manualBurst_usesRequestedExposureAndIso() = runBlocking<Unit> {
         val minIso = mainCharacteristics.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)!!.lower
         val exposureNs = 10_000_000L

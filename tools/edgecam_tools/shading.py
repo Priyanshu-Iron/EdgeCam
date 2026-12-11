@@ -7,7 +7,29 @@ GRID_W, GRID_H = 64, 48
 DUST_FRACTION = 0.25
 
 
+def _cell_to_point_matrix(n: int, cells: int) -> np.ndarray:
+    """(cells x cells) matrix mapping cell means (cells split as r*n//cells, so a cell's mean belongs at its centre
+    (lo+hi-1)/2) to values at the corner-aligned grid points i*(n-1)/(cells-1): linear interpolation, with linear
+    extrapolation from the two nearest cell centres beyond the first and last centre."""
+    edges = [r * n // cells for r in range(cells + 1)]
+    centres = np.array([(edges[r] + edges[r + 1] - 1) / 2 for r in range(cells)])
+    points = np.arange(cells) * (n - 1) / (cells - 1)
+    m = np.zeros((cells, cells))
+    for i, x in enumerate(points):
+        j = int(np.clip(np.searchsorted(centres, x) - 1, 0, cells - 2))
+        t = (x - centres[j]) / (centres[j + 1] - centres[j])
+        m[i, j], m[i, j + 1] = 1 - t, t
+    return m
+
+
 def flat_grid(frames: np.ndarray, blacks: np.ndarray, grid_w: int = GRID_W, grid_h: int = GRID_H) -> np.ndarray:
+    """Black-subtracted flat-field levels on the spec M1 6.3 corner-aligned grid: value (r, c) belongs at plane
+    coordinate (c*(planeW-1)/(gw-1), r*(planeH-1)/(gh-1)), the convention of the C++ pipeline and the DNG GainMap.
+    Method: cell means (a cell mean belongs at its cell centre), then bilinear resampling from the cell centres to
+    the grid points, extrapolating linearly at the edges. This keeps the full-cell averaging of the cell means, so
+    noise stays comparable (a clipped or shrunk window at the border would be far noisier), and a dust cell still
+    shows as a local outlier for gain_map's filter (it is only blended with its immediate neighbours, with weights
+    near 1 in the interior where cell centres and grid points nearly coincide)."""
     frames = np.asarray(frames)
     blacks = np.asarray(blacks, dtype=np.float64)
     out = np.zeros((grid_h, grid_w, 4))
@@ -23,9 +45,11 @@ def flat_grid(frames: np.ndarray, blacks: np.ndarray, grid_w: int = GRID_W, grid
             raise ValueError("frame too small for the grid")
         ys = [r * ph // grid_h for r in range(grid_h + 1)]
         xs = [c * pw // grid_w for c in range(grid_w + 1)]
+        cells = np.zeros((grid_h, grid_w))
         for r in range(grid_h):
             for c in range(grid_w):
-                out[r, c, p] = acc[ys[r]:ys[r + 1], xs[c]:xs[c + 1]].mean()
+                cells[r, c] = acc[ys[r]:ys[r + 1], xs[c]:xs[c + 1]].mean()
+        out[..., p] = _cell_to_point_matrix(ph, grid_h) @ cells @ _cell_to_point_matrix(pw, grid_w).T
     return out
 
 

@@ -9,7 +9,7 @@ Provisional: fitted from the M0 probe bursts, not from a calibration run.
 - Device: motorola edge 70
 - Build fingerprint: motorola/roadstr_g/roadstr:17/A171WRH.35-24/322536-0accc:user/release-keys
 - Camera 0, 4096x3072 GBRG, white level 1023, black level 64, 64, 64, 64
-- Created 2026-12-11T17:25:19Z by 1
+- Created 2026-12-11T18:49:27Z by 1
 
 ## Noise model
 
@@ -61,8 +61,8 @@ halRatio above 1 (ISO 12800, 25600) means the measured variance is at or above t
 
 ## Lens shading
 
-- Decision: raw not shaded (corner/centre 0.18), gain map written
-- Raw corner/centre: 0.18, 0.176, 0.158, 0.18
+- Decision: raw not shaded (corner/centre 0.17), gain map written
+- Raw corner/centre: 0.17, 0.166, 0.15, 0.17
 - HAL map corner/centre: 3.13, 3.2, 3.56, 3.13
 - Grid 64x48 at ISO 1600
 

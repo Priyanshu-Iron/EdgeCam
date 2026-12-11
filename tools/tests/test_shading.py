@@ -28,10 +28,10 @@ def signal(k):
     return s
 
 
-def make_frames(k, n=4, seed=1):
+def make_frames(k, n=4, seed=1, sigma=2):
     rng = np.random.default_rng(seed)
     s = signal(k)
-    return np.stack([np.round(s + BLACK + rng.normal(0, 2, s.shape)).astype(np.uint16) for _ in range(n)])
+    return np.stack([np.round(s + BLACK + rng.normal(0, sigma, s.shape)).astype(np.uint16) for _ in range(n)])
 
 
 def analytic_cells(k, gw=64, gh=48):
@@ -99,3 +99,30 @@ def test_degenerate():
 def test_corner_to_centre_even_and_odd_grid():
     g = np.ones((5, 7, 4))
     assert shading.corner_to_centre(g).tolist() == [1.0] * 4
+
+
+def _sample_spec63(grid, x, y, plane_w, plane_h):
+    """Independent spec 6.3 sampler: grid point i at plane coordinate i*(plane_w-1)/(gw-1); bilinear."""
+    gh, gw = grid.shape[:2]
+    gx = x * (gw - 1) / (plane_w - 1)
+    gy = y * (gh - 1) / (plane_h - 1)
+    x0, y0 = min(int(gx), gw - 2), min(int(gy), gh - 2)
+    fx, fy = gx - x0, gy - y0
+    return ((1 - fy) * ((1 - fx) * grid[y0, x0] + fx * grid[y0, x0 + 1])
+            + fy * ((1 - fx) * grid[y0 + 1, x0] + fx * grid[y0 + 1, x0 + 1]))
+
+
+def test_grid_values_sit_on_spec_63_corner_aligned_points():
+    k = 0.75
+    frames = make_frames(k, n=8, sigma=0.5)  # low noise: the test is about position, not noise
+    grid = shading.flat_grid(frames, np.full((len(frames), 4), BLACK))
+    ph, pw = H // 2, W // 2
+    for raw_x, raw_y in [(0, 0), (W - 2, 0), (0, H - 2), (W - 2, H - 2), (100, 60), (300, 200), (255, 190), (20, 350)]:
+        px, py = raw_x / 2, raw_y / 2  # plane coordinate of the raw pixel
+        got = _sample_spec63(grid, px, py, pw, ph)
+        # True black-subtracted level of plane p at that plane coordinate (raw coord of the plane sample).
+        for p in range(4):
+            rx, ry = 2 * px + p % 2, 2 * py + p // 2
+            rho2 = ((rx - (W - 1) / 2) ** 2 + (ry - (H - 1) / 2) ** 2) / (((W - 1) / 2) ** 2 + ((H - 1) / 2) ** 2)
+            true = CENTRE * GAINS[p] * (1 - k * rho2)
+            assert abs(got[p] / true - 1) < 0.005, (raw_x, raw_y, p, got[p], true)

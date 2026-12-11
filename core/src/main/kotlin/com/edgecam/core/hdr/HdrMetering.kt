@@ -1,5 +1,7 @@
 package com.edgecam.core.hdr
 
+import com.edgecam.core.CapturePlan
+import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.ln
@@ -9,6 +11,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
+@Serializable
 data class ExposurePart(val exposureNs: Long, val iso: Int) {
     val product: Double get() = exposureNs.toDouble() * iso
 }
@@ -39,7 +42,7 @@ data class HdrPlan(
     val previewBoost: Int,
     val viewfinderDarker: Boolean,
     val exposureLimited: Boolean,
-)
+) : CapturePlan
 
 class HdrMetering(private val limits: SensorLimits, private val tuning: HdrTuning = HdrTuning()) {
     private class Split(val part: ExposurePart, val limited: Boolean)

@@ -47,6 +47,7 @@ data class FrameEntry(
     val oisMode: Int? = null,
     val vendorTags: Map<String, String> = emptyMap(),
     val bracketRole: String? = null,
+    val lensAperture: Float? = null,
 )
 
 /** Metadata for one RAW burst (`burst.json`). `captureFormat` is RAW16 or RAW10; `cfa` is RGGB, GRBG, GBRG or BGGR. */

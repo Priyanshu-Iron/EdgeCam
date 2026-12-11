@@ -73,7 +73,7 @@ Each decision: what, why, and the cost if it turns out wrong.
 
 ```
 core/
-  CapturePlan.kt              sealed interface CapturePlan; HdrPlan implements it (M3 change)
+  CapturePlan.kt              interface CapturePlan (not sealed); HdrPlan implements it (M3 change)
   BurstManifest.kt            FrameEntry gains `lensAperture: Float? = null` (schema stays 1)
   night/   NightTuning, NightPlan, NightPlanner, NightSettings(+Store), NightParams, PoolSizing,
            MotionThumbnail, MotionMeter, MotionTuning, FlowEstimate, GyroMotion, MotionEstimator, MotionEstimate, OisResidual
@@ -170,7 +170,7 @@ Report additions (M2 6.8 and M3 5.1 keys stay): `referenceRule` may be `"sharpes
 ### 5.2 Kotlin core types (`com.edgecam.core.night`)
 
 ```kotlin
-sealed interface CapturePlan                                   // com.edgecam.core; HdrPlan : CapturePlan (M3 change)
+interface CapturePlan                                          // com.edgecam.core; plain (not sealed: implementers span packages); HdrPlan : CapturePlan (M3 change)
 
 data class Thumbnail(val width: Int, val height: Int, val pixels: FloatArray, val timestampNs: Long)
 object MotionThumbnail {
@@ -510,7 +510,7 @@ All changes are additive or generalise M3 behaviour without changing it; the M3 
 
 | M3 interface | Change |
 |---|---|
-| `Shot.plan: HdrPlan` | Becomes `plan: CapturePlan` (sealed; `HdrPlan` and `NightPlan` implement it); `Shot` gains `mode` |
+| `Shot.plan: HdrPlan` | Becomes `plan: CapturePlan` (plain interface, not sealed, since sealed types cannot span packages; `HdrPlan` and `NightPlan` implement it); `Shot` gains `mode` |
 | `ZslSession` long-frame request | Generalised to `submitStills` with a tagged-frame sink, plus `pauseRepeating`/`resumeRepeating` |
 | `ExposurePart` | Gains `@Serializable` |
 | `JobRecord` | Gains `nightPlan` |

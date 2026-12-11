@@ -1,0 +1,244 @@
+package com.edgecam.processing
+
+import com.edgecam.core.hdr.HdrParams
+import com.edgecam.core.jobs.JobRecord
+import com.edgecam.core.jobs.JobRunner
+import com.edgecam.core.jobs.JobState
+import com.edgecam.core.jobs.JobTimings
+import com.edgecam.core.jobs.MemoryInputRegistry
+import com.edgecam.core.jpeg.ExifFields
+import com.edgecam.core.jpeg.ExifSplicer
+import com.edgecam.core.jpeg.UltraHdrInspector
+import com.edgecam.pipelinejni.GainMapInfo
+import com.edgecam.pipelinejni.PipelineResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import java.io.File
+import java.nio.ByteBuffer
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/**
+ * Runs one HDR job (spec 6.7 and 7): prepare (memory or folder) -> release the frames -> run, with at most one retry
+ * for the budget (fewer frames, D20) and one for a refused calibration (uncalibrated, D19), both on the same prepared
+ * job -> copy RGBA and gain map -> Ultra HDR encode -> EXIF -> inspect -> MediaStore (+ linear DNG) -> folder cleanup.
+ * Every outcome is a DONE or FAILED record; the prepared job is always closed and a memory input released exactly once.
+ * Blocking: call it on a background dispatcher.
+ */
+class HdrJobRunner(
+    private val pipeline: PipelineGateway,
+    private val writer: UltraHdrWriter,
+    private val saver: MediaSaver,
+    private val inputs: MemoryInputRegistry<ShotInput>,
+    private val exifFor: (JobRecord, PipelineResult) -> ExifFields,
+    private val now: () -> Long,
+    private val peakRss: () -> Long?,
+    private val cacheDir: File,
+    private val keptBurstsDir: File,
+    private val thermalStatus: () -> Int?,
+) : JobRunner {
+
+    override suspend fun run(job: JobRecord): JobRecord {
+        val run = Run(job.copy(timings = job.timings.copy(startedNs = now()), error = null))
+        return run.execute()
+    }
+
+    /** The mutable state of one job while it runs. */
+    private inner class Run(private var rec: JobRecord) {
+        private val warnings = rec.warnings.toMutableList()
+        private var calibration: String? = null
+        private var report: JsonElement? = null
+        private var errorMessage = ""
+
+        fun execute(): JobRecord {
+            val memory = rec.input.kind == "memory"
+            val input: ShotInput?
+            val folder: File?
+            if (memory) {
+                input = inputs.take(rec.jobId) ?: return failed("input was in memory when the app stopped")
+                folder = null
+            } else {
+                input = null
+                folder = rec.input.folder?.let(::File)?.takeIf { it.isDirectory } ?: return failed("input folder missing")
+            }
+
+            var prepared: PreparedJob? = null
+            try {
+                prepared = if (input != null) {
+                    // Review focus 1: the frames go back to the pool as soon as prepare has copied them, before run.
+                    try { pipeline.prepareMemory(input) } finally { input.release() }
+                } else {
+                    pipeline.prepareFolder(folder!!.path, rec.timings.shutterNs ?: 0L)
+                }
+                timing { copy(preparedNs = now()) }
+
+                val result = runWithRetries(prepared) ?: return failed(errorMessage)
+                report = result.report
+                timing { copy(pipelineDoneNs = now()) }
+
+                val size = result.finished ?: return failed("the pipeline returned no image")
+                val rgba = ByteBuffer.allocateDirect(size.width * size.height * 4)
+                if (!prepared.copyRgba(rgba, size.width * 4)) return failed("could not copy the finished image")
+                var gain: ByteBuffer? = null
+                var gainInfo: GainMapInfo? = null
+                result.gainMap?.let { info ->
+                    val buffer = ByteBuffer.allocateDirect(info.width * info.height)
+                    if (prepared.copyGainMap(buffer, info.width)) {
+                        gain = buffer; gainInfo = info
+                    } else {
+                        warnings += "gain map could not be copied; saved as SDR"
+                    }
+                }
+
+                val encoded = writer.encode(rgba, size.width, size.height, gain, gainInfo).bytes
+                val jpeg = try {
+                    ExifSplicer.insert(encoded, exifFor(rec, result))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    warnings += "EXIF not written: ${e.message}"
+                    encoded
+                }
+                val ultraHdr = UltraHdrInspector.inspect(jpeg).isUltraHdr
+                if (gainInfo != null && !ultraHdr) warnings += "the encoder did not write an Ultra HDR file; saved as SDR JPEG"
+                timing { copy(encodedNs = now()) }
+
+                val base = "EdgeCam_" + STAMP.format(Instant.ofEpochMilli(rec.createdAtMs))
+                val outputUri = saver.saveJpeg("$base.jpg", jpeg)
+                val rawUri = if (rec.keepRaw) saveRaw(prepared, result, base) else null
+                timing { copy(savedNs = now()) }
+
+                if (folder != null) cleanUp(folder)
+
+                rec = rec.copy(
+                    state = JobState.DONE, outputUri = outputUri, rawUri = rawUri, ultraHdr = ultraHdr,
+                    framesUsed = framesUsed(result.report), longFrame = longFrame(result.report),
+                )
+                return finish()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return failed(e.message ?: e::class.java.simpleName)
+            } finally {
+                prepared?.close()
+            }
+        }
+
+        /** Null when the job failed (message in [errorMessage]). */
+        private fun runWithRetries(prepared: PreparedJob): PipelineResult? {
+            var params = rec.paramsJson
+            var calibrationDir = rec.calibrationDir
+            calibration = if (calibrationDir != null) "store" else "none"
+            var budgetRetried = false
+            var calibrationRetried = false
+            while (true) {
+                val result = prepared.run(calibrationDir, params, rec.rotationDegrees)
+                if (result.ok) return result
+                val code = result.status.code
+                val message = result.status.message
+                if (code == "budgetExceeded" && !budgetRetried) {
+                    val fit = AT_MOST.find(message)?.groupValues?.get(1)?.toIntOrNull()
+                    if (fit != null && fit >= 1) {
+                        budgetRetried = true
+                        params = HdrParams.withMaxFrames(params, fit)
+                        warnings += "reduced to $fit frames"
+                        continue
+                    }
+                }
+                if (calibrationDir != null && !calibrationRetried && isCalibrationRefusal(code, message)) {
+                    calibrationRetried = true
+                    calibrationDir = null
+                    calibration = "refused: $message; processed uncalibrated"
+                    continue
+                }
+                report = result.report
+                errorMessage = message.ifEmpty { code }
+                return null
+            }
+        }
+
+        private fun saveRaw(prepared: PreparedJob, result: PipelineResult, base: String): String? {
+            if (!result.linearAvailable) {
+                warnings += "RAW requested but the pipeline produced no linear image"
+                return null
+            }
+            val file = File(cacheDir, "$base.dng")
+            try {
+                prepared.writeLinearDng(file.path)?.let { error ->
+                    warnings += "linear DNG not written: $error"
+                    return null
+                }
+                return saver.saveDng("$base.dng", file)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                warnings += "linear DNG not saved: ${e.message}"
+                return null
+            } finally {
+                file.delete()
+            }
+        }
+
+        /** Spec 4: the input folder is deleted after success, or moved into bursts/ with "Keep input burst". */
+        private fun cleanUp(folder: File) {
+            if (!rec.keepInputBurst) {
+                if (!folder.deleteRecursively()) warnings += "input folder not deleted: ${folder.path}"
+                return
+            }
+            keptBurstsDir.mkdirs()
+            val dest = File(keptBurstsDir, folder.name)
+            val moved = !dest.exists() && (folder.renameTo(dest) ||
+                (runCatching { folder.copyRecursively(dest) }.getOrDefault(false) && folder.deleteRecursively()))
+            if (!moved) warnings += "input burst not moved to ${dest.path}"
+        }
+
+        private fun timing(change: JobTimings.() -> JobTimings) {
+            rec = rec.copy(timings = rec.timings.change())
+        }
+
+        private fun failed(error: String): JobRecord {
+            rec = rec.copy(state = JobState.FAILED, error = error)
+            return finish()
+        }
+
+        private fun finish(): JobRecord = rec.copy(
+            calibration = calibration ?: rec.calibration, warnings = warnings.toList(), pipelineReport = report,
+            peakRssBytes = peakRss(), thermalStatus = thermalStatus(),
+        )
+    }
+
+    companion object {
+        private val AT_MOST = Regex("""at most (\d+) frames""")
+        private val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS").withZone(ZoneId.systemDefault())
+
+        /** D19 and ruling P15: a refused or unloadable calibration is dropped, not a failure. */
+        private fun isCalibrationRefusal(code: String, message: String) =
+            code == "calibrationMismatch" || code == "unsupportedCalibrationSchema" || message.startsWith("calibration: ")
+
+        /** The report's framesUsed (top level, else under burst); a list of indices counts its length. */
+        fun framesUsed(report: JsonElement?): Int? {
+            val o = report as? JsonObject ?: return null
+            val v = o["framesUsed"]?.takeUnless { it is JsonNull }
+                ?: (o["burst"] as? JsonObject)?.get("framesUsed")
+            return when (v) {
+                is JsonArray -> v.size
+                is JsonPrimitive -> v.intOrNull
+                else -> null
+            }
+        }
+
+        /** bracket.used; false when no long frame was present; null without a report. */
+        fun longFrame(report: JsonElement?): Boolean? {
+            val bracket = (report as? JsonObject)?.get("bracket") as? JsonObject ?: return null
+            (bracket["used"] as? JsonPrimitive)?.booleanOrNull?.let { return it }
+            return if ((bracket["present"] as? JsonPrimitive)?.booleanOrNull == false) false else null
+        }
+    }
+}

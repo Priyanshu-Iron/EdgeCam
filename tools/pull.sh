@@ -104,9 +104,32 @@ if [ "$CALRUNS" = 1 ]; then
   mkdir -p "$RUNS"
   # Assigned first so an adb failure stops the script instead of looking like "no runs".
   NAMES="$(phone_sh "ls $(rel calibration/runs)")"
+  # A run is pulled into $RUNS/.partial/<id> and moved into place only once adb finishes, so an interrupted pull never
+  # leaves a folder that looks complete. A run present locally is pulled again when its file count or byte total
+  # differs from the phone's (a stale copy from before Continue, or one pulled while the session was still running).
+  STAGE="$RUNS/.partial"
   for name in $NAMES; do
-    if [ -d "$RUNS/$name" ]; then echo "skip $name (present)"; else echo "pull $name"; pull_dir "calibration/runs/$name" "$RUNS"; fi
+    pc="$(phone_count "calibration/runs/$name")" pb="$(phone_bytes "calibration/runs/$name")"
+    fetch=1
+    if [ -d "$RUNS/$name" ]; then
+      lc="$(local_count "$RUNS/$name")" lb="$(local_bytes "$RUNS/$name")"
+      if [ "$pc" -eq "$lc" ] && [ "$pb" -eq "$lb" ]; then
+        echo "skip $name (present)"; fetch=0
+      else
+        echo "refresh $name (phone $pc files $pb bytes, local $lc files $lb bytes)"
+      fi
+    else
+      echo "pull $name"
+    fi
+    if [ "$fetch" = 1 ]; then
+      rm -rf "${STAGE:?}/$name"
+      pull_dir "calibration/runs/$name" "$STAGE"
+      rm -rf "${RUNS:?}/$name"
+      mv "$STAGE/$name" "$RUNS/$name"
+      rmdir "$STAGE" 2>/dev/null || true
+    fi
     if [ "$DELPULLED" = 1 ]; then
+      # Counted again: the phone may have written more since the listing.
       pc="$(phone_count "calibration/runs/$name")" pb="$(phone_bytes "calibration/runs/$name")"
       lc="$(local_count "$RUNS/$name")" lb="$(local_bytes "$RUNS/$name")"
       if [ "$pc" -eq "$lc" ] && [ "$pb" -eq "$lb" ]; then

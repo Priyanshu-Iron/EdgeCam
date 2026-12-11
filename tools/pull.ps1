@@ -92,6 +92,10 @@ function Copy-PhoneDir([string]$rel, [string]$destDir) {
         Remove-Item $tar
     }
 }
+function Get-PhoneCount([string]$phonePath) { [int](Invoke-Phone "find $phonePath -type f | wc -l" | Select-Object -First 1).Trim() }
+function Get-PhoneBytes([string]$phonePath) {
+    [long](Invoke-Phone "find $phonePath -type f -exec stat -c %s {} +" | ForEach-Object { [long]$_.Trim() } | Measure-Object -Sum).Sum
+}
 function Get-LocalStats([string]$dir) {
     $m = Get-ChildItem $dir -Recurse -File | Measure-Object -Property Length -Sum
     @{ Count = [int]$m.Count; Bytes = [long]$m.Sum }
@@ -101,13 +105,37 @@ if ($CalibrationRuns) {
     $dest = Join-Path $env:EDGECAM_DATA 'calibration\runs'
     New-Item -ItemType Directory -Force $dest | Out-Null
     $names = Invoke-Phone "ls $(Get-PhonePath 'calibration/runs')" | ForEach-Object { $_.Trim() } | Where-Object { $_ }
+    # Mirrors pull.sh: pull into <runs>\.partial\<id> and move into place once adb finishes; a run present locally is
+    # pulled again when its file count or byte total differs from the phone's.
+    $stage = Join-Path $dest '.partial'
     foreach ($name in $names) {
         $local = Join-Path $dest $name
-        if (Test-Path $local) { Write-Host "skip $name (present)" } else { Write-Host "pull $name"; Copy-PhoneDir "calibration/runs/$name" $dest }
+        $phonePath = Get-PhonePath "calibration/runs/$name"
+        $pc = Get-PhoneCount $phonePath
+        $pb = Get-PhoneBytes $phonePath
+        $fetch = $true
+        if (Test-Path $local) {
+            $stats = Get-LocalStats $local
+            if ($pc -eq $stats.Count -and $pb -eq $stats.Bytes) {
+                Write-Host "skip $name (present)"; $fetch = $false
+            } else {
+                Write-Host "refresh $name (phone $pc files $pb bytes, local $($stats.Count) files $($stats.Bytes) bytes)"
+            }
+        } else {
+            Write-Host "pull $name"
+        }
+        if ($fetch) {
+            $staged = Join-Path $stage $name
+            if (Test-Path $staged) { Remove-Item -Recurse -Force $staged }
+            Copy-PhoneDir "calibration/runs/$name" $stage
+            if ($LASTEXITCODE -ne 0) { throw "pull of $name failed; $local is unchanged" }
+            if (Test-Path $local) { Remove-Item -Recurse -Force $local }
+            Move-Item $staged $local
+            Remove-Item $stage -ErrorAction SilentlyContinue
+        }
         if ($DeletePulledRuns) {
-            $phonePath = Get-PhonePath "calibration/runs/$name"
-            $pc = [int](Invoke-Phone "find $phonePath -type f | wc -l" | Select-Object -First 1).Trim()
-            $pb = [long](Invoke-Phone "find $phonePath -type f -exec stat -c %s {} +" | ForEach-Object { [long]$_.Trim() } | Measure-Object -Sum).Sum
+            $pc = Get-PhoneCount $phonePath
+            $pb = Get-PhoneBytes $phonePath
             $stats = Get-LocalStats $local
             if ($pc -eq $stats.Count -and $pb -eq $stats.Bytes) {
                 Invoke-Phone "rm -r $phonePath" | Out-Null

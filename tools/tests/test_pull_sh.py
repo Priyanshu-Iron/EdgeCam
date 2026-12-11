@@ -36,7 +36,14 @@ if args[0] == "shell":
 if args[0] == "pull":
     src, dest = local(args[1]), args[2]
     os.makedirs(dest, exist_ok=True)
-    shutil.copytree(src, os.path.join(dest, os.path.basename(src.rstrip("/"))))
+    skip = os.environ.get("FAKE_PULL_SKIP")
+    ignore = shutil.ignore_patterns(skip) if skip else None
+    out = os.path.join(dest, os.path.basename(src.rstrip("/")))
+    if os.environ.get("FAKE_PULL_FAIL"):
+        os.makedirs(out, exist_ok=True)  # a partial copy, then the transfer dies
+        sys.stderr.write("adb: error: connection reset\n")
+        sys.exit(1)
+    shutil.copytree(src, out, ignore=ignore)
     sys.exit(0)
 if args[0] == "push":
     src, dest = args[1], local(args[2])
@@ -76,6 +83,8 @@ def rig(tmp_path):
     r.phone, r.data, r.log, r.env = phone / "files", data, log, env
     r.run = lambda *a: subprocess.run(["bash", str(ROOT / "tools" / "pull.sh"), *a], env=env, capture_output=True,
                                       text=True, cwd=ROOT)
+    r.run_env = lambda extra, *a: subprocess.run(["bash", str(ROOT / "tools" / "pull.sh"), *a], env={**env, **extra},
+                                                  capture_output=True, text=True, cwd=ROOT)
     r.adb_calls = lambda verb: [ln for ln in log.read_text().splitlines() if ln.startswith(verb + " ")]
     return r
 
@@ -102,24 +111,63 @@ def test_calibration_runs_copies_new_and_skips_present(rig):
     assert len(rig.adb_calls("pull")) == 2
 
 
-def test_delete_pulled_runs_keeps_size_mismatch(rig):
+def test_present_run_with_other_size_is_pulled_again(rig):
+    # I3: a stale or half-pulled local copy (here: a later set and a longer manifest on the phone) is refreshed.
+    make_run(rig.phone, "run-x", {"calibration_run.json": 20, "bursts/b1/f.dng": 50, "bursts/b2/f.dng": 50})
+    make_run(rig.data, "run-x", {"calibration_run.json": 10, "bursts/b1/f.dng": 50})
+    res = rig.run("--calibration-runs")
+    assert res.returncode == 0, res.stderr
+    assert "refresh run-x (phone 3 files 120 bytes, local 2 files 60 bytes)" in res.stdout
+    local = rig.data / "calibration/runs/run-x"
+    assert (local / "calibration_run.json").stat().st_size == 20
+    assert (local / "bursts/b2/f.dng").is_file()
+    assert len(rig.adb_calls("pull")) == 1
+    assert not any(p.name.startswith(".") for p in (rig.data / "calibration/runs").iterdir())
+
+
+def test_present_run_with_same_count_other_bytes_is_pulled_again(rig):
+    make_run(rig.phone, "run-x", {"a": 5, "b": 5})
+    make_run(rig.data, "run-x", {"a": 5, "b": 4})
+    res = rig.run("--calibration-runs")
+    assert res.returncode == 0, res.stderr
+    assert "refresh run-x" in res.stdout
+    assert (rig.data / "calibration/runs/run-x/b").stat().st_size == 5
+
+
+def test_present_run_with_same_count_and_bytes_is_skipped(rig):
+    make_run(rig.phone, "run-x", {"a": 5, "b": 5})
+    make_run(rig.data, "run-x", {"a": 5, "b": 5})
+    res = rig.run("--calibration-runs")
+    assert "skip run-x (present)" in res.stdout
+    assert rig.adb_calls("pull") == []
+
+
+def test_failed_refresh_leaves_the_local_copy(rig):
+    make_run(rig.phone, "run-x", {"a": 5, "b": 5})
+    make_run(rig.data, "run-x", {"a": 5})
+    res = rig.run_env({"FAKE_PULL_FAIL": "1"}, "--calibration-runs")
+    assert res.returncode != 0
+    local = rig.data / "calibration/runs/run-x"
+    assert sorted(p.name for p in local.iterdir()) == ["a"]
+
+
+def test_delete_pulled_runs_after_refresh(rig):
     make_run(rig.phone, "run-ok", {"calibration_run.json": 10, "bursts/f.raw": 50})
     make_run(rig.phone, "run-bad", {"calibration_run.json": 10, "bursts/f.raw": 50})
     make_run(rig.data, "run-bad", {"calibration_run.json": 10, "bursts/f.raw": 49})  # already local, differs
     res = rig.run("--calibration-runs", "--delete-pulled-runs")
     assert res.returncode == 0, res.stderr
+    assert "refresh run-bad" in res.stdout
     assert not (rig.phone / "calibration/runs/run-ok").exists()
-    assert (rig.phone / "calibration/runs/run-bad").exists()
-    assert "deleted run-ok" in res.stdout
-    assert "kept run-bad: size differs" in res.stdout
+    assert not (rig.phone / "calibration/runs/run-bad").exists()
+    assert "deleted run-ok" in res.stdout and "deleted run-bad" in res.stdout
 
 
-def test_delete_pulled_runs_keeps_file_count_mismatch(rig):
+def test_delete_pulled_runs_keeps_a_run_whose_pull_came_up_short(rig):
     make_run(rig.phone, "run-x", {"a": 5, "b": 5})
-    make_run(rig.data, "run-x", {"a": 5, "c/d": 5})  # 2 files, 10 bytes
-    make_run(rig.data, "run-x", {"e": 0})  # now 3 files, 10 bytes
-    res = rig.run("--calibration-runs", "--delete-pulled-runs")
-    assert "kept run-x: size differs" in res.stdout
+    res = rig.run_env({"FAKE_PULL_SKIP": "b"}, "--calibration-runs", "--delete-pulled-runs")
+    assert res.returncode == 0, res.stderr
+    assert "kept run-x: size differs (phone 2 files 10 bytes, local 1 files 5 bytes)" in res.stdout
     assert (rig.phone / "calibration/runs/run-x").exists()
 
 

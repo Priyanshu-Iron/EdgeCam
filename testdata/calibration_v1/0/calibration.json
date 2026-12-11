@@ -1,0 +1,191 @@
+{
+  "schemaVersion": 1,
+  "cameraId": "0",
+  "createdAt": "2026-12-11T00:00:00Z",
+  "toolVersion": "fixture",
+  "source": "calibration-run",
+  "runIds": [
+    "fixture"
+  ],
+  "device": {
+    "model": "motorola edge 70",
+    "buildFingerprint": "fixture/fingerprint"
+  },
+  "sensor": {
+    "width": 64,
+    "height": 48,
+    "cfa": "GBRG",
+    "whiteLevel": 1023,
+    "blackLevel": [
+      64,
+      64,
+      64,
+      64
+    ]
+  },
+  "channelOrder": "cfaPosition",
+  "noise": {
+    "model": "variance = a * signal + b",
+    "isos": [
+      {
+        "iso": 100,
+        "exposureNs": 10000000,
+        "a": [
+          0.1,
+          0.11,
+          0.12,
+          0.13
+        ],
+        "b": [
+          0.5,
+          0.51,
+          0.52,
+          0.53
+        ],
+        "signalRangeDn": [
+          1.0,
+          800.0
+        ],
+        "points": 20,
+        "fitRmsRelative": 0.05,
+        "fitQuality": "good",
+        "spatialCorrelationFactor": 1.0,
+        "noiseShape": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "halRatio": 0.07
+      },
+      {
+        "iso": 1600,
+        "exposureNs": 10000000,
+        "a": [
+          1.6,
+          1.7,
+          1.8,
+          1.9
+        ],
+        "b": [
+          8.0,
+          8.1,
+          8.2,
+          8.3
+        ],
+        "signalRangeDn": [
+          2.0,
+          700.0
+        ],
+        "points": 18,
+        "fitRmsRelative": 0.12,
+        "fitQuality": "fair",
+        "spatialCorrelationFactor": 1.25,
+        "noiseShape": [
+          1.4,
+          1.2,
+          1.1,
+          1.0,
+          0.95,
+          0.9,
+          0.85,
+          0.8
+        ],
+        "halRatio": 0.47
+      }
+    ],
+    "darkCurrent": [
+      {
+        "iso": 1600,
+        "exposuresNs": [
+          10000000,
+          2000000000
+        ],
+        "varianceDn2": [
+          [
+            8,
+            8,
+            8,
+            8
+          ],
+          [
+            10,
+            10,
+            10,
+            10
+          ]
+        ],
+        "meanOffsetDn": [
+          [
+            0,
+            0,
+            0,
+            0
+          ],
+          [
+            0.5,
+            0.5,
+            0.5,
+            0.5
+          ]
+        ]
+      }
+    ]
+  },
+  "hotPixels": {
+    "status": "measured",
+    "reason": null,
+    "file": "hotpixels.bin",
+    "count": 3,
+    "detectionSigma": 8.0,
+    "isos": [
+      1600
+    ],
+    "maxExposureNs": 2000000000
+  },
+  "shading": {
+    "status": "measured",
+    "reason": null,
+    "rawShadingApplied": false,
+    "rawCornerToCentre": [
+      0.28,
+      0.27,
+      0.25,
+      0.28
+    ],
+    "halMapCornerToCentre": [
+      3.26,
+      3.2,
+      3.77,
+      3.26
+    ],
+    "iso": 1600,
+    "file": "shading_gain.bin",
+    "gridWidth": 4,
+    "gridHeight": 3
+  },
+  "halHotPixelCorrection": {
+    "verdict": "inconclusive",
+    "reason": "no high-quality-mode frames",
+    "offCount": 0,
+    "onCount": 0
+  },
+  "colour": {
+    "status": "skipped",
+    "reason": "no ColorChecker available"
+  },
+  "skipped": [
+    {
+      "item": "colour",
+      "reason": "no ColorChecker available"
+    },
+    {
+      "item": "halHotPixelCorrection",
+      "reason": "no high-quality-mode frames"
+    }
+  ]
+}

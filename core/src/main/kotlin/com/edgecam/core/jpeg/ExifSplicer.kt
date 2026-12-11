@@ -1,0 +1,105 @@
+package com.edgecam.core.jpeg
+
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+
+data class ExifFields(
+    val make: String, val model: String, val software: String, val dateTime: LocalDateTime,
+    val exposureNs: Long, val iso: Int, val fNumber: Double?, val focalLengthMm: Double?,
+)
+
+object ExifSplicer {
+    private val EXIF_ID = "Exif\u0000\u0000".toByteArray(Charsets.ISO_8859_1)
+    private val DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss")
+
+    /**
+     * Inserts APP1 "Exif\0\0" + little-endian TIFF right after SOI. Nothing else moves relative to anything else:
+     * MPF offsets count from the MP header, which shifts with the bytes it points into, so they stay valid.
+     */
+    fun insert(jpeg: ByteArray, fields: ExifFields): ByteArray {
+        require(JpegWalker.isJpeg(jpeg)) { "not a JPEG (no SOI)" }
+        for (s in JpegWalker.segments(jpeg)) {
+            require(!(s.marker == 0xE1 && JpegWalker.startsWith(jpeg, s.payloadStart, s.payloadEnd, EXIF_ID))) {
+                "JPEG already has an Exif APP1 segment"
+            }
+        }
+        val tiff = buildTiff(fields)
+        val length = 2 + EXIF_ID.size + tiff.size
+        require(length <= 0xFFFF) { "EXIF block too large" }
+        val out = ByteArrayOutputStream(jpeg.size + length + 2)
+        out.write(jpeg, 0, 2)
+        out.write(0xFF); out.write(0xE1); out.write(length shr 8); out.write(length and 0xFF)
+        out.write(EXIF_ID); out.write(tiff)
+        out.write(jpeg, 2, jpeg.size - 2)
+        return out.toByteArray()
+    }
+
+    private class Entry(val tag: Int, val type: Int, val count: Int, val data: ByteArray, val pointer: Boolean = false)
+
+    private fun ascii(tag: Int, s: String): Entry {
+        val d = s.toByteArray(Charsets.US_ASCII) + 0
+        return Entry(tag, 2, d.size, d)
+    }
+    private fun short(tag: Int, v: Int) = Entry(tag, 3, 1, le(2) { putShort(v.toShort()) })
+    private fun rational(tag: Int, n: Long, d: Long) = Entry(tag, 5, 1, le(8) { putInt(n.toInt()); putInt(d.toInt()) })
+    private fun le(size: Int, f: ByteBuffer.() -> Unit): ByteArray =
+        ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).also(f).array()
+
+    private fun gcd(a: Long, b: Long): Long = if (b == 0L) a else gcd(b, a % b)
+
+    /** Serialises one IFD at [offset]; values over 4 bytes follow the entry table. [pointerValue] fills pointer entries. */
+    private fun writeIfd(entries: List<Entry>, offset: Int, pointerValue: Int): ByteArray {
+        val sorted = entries.sortedBy { it.tag }
+        val tableSize = 2 + sorted.size * 12 + 4
+        val buf = ByteBuffer.allocate(tableSize + sorted.sumOf { if (it.data.size > 4) (it.data.size + 1) and -2 else 0 })
+            .order(ByteOrder.LITTLE_ENDIAN)
+        buf.putShort(sorted.size.toShort())
+        var dataPos = offset + tableSize
+        val tail = ByteArrayOutputStream()
+        for (e in sorted) {
+            buf.putShort(e.tag.toShort()); buf.putShort(e.type.toShort()); buf.putInt(e.count)
+            when {
+                e.pointer -> buf.putInt(pointerValue)
+                e.data.size <= 4 -> { buf.put(e.data); repeat(4 - e.data.size) { buf.put(0) } }
+                else -> {
+                    buf.putInt(dataPos)
+                    tail.write(e.data)
+                    if (e.data.size % 2 == 1) tail.write(0)
+                    dataPos += (e.data.size + 1) and -2
+                }
+            }
+        }
+        buf.putInt(0)
+        buf.put(tail.toByteArray())
+        return buf.array()
+    }
+
+    private fun buildTiff(f: ExifFields): ByteArray {
+        val date = f.dateTime.format(DATE_FORMAT)
+        val g = gcd(f.exposureNs, 1_000_000_000L).coerceAtLeast(1)
+        val exif = buildList {
+            add(rational(0x829A, f.exposureNs / g, 1_000_000_000L / g))
+            f.fNumber?.let { add(rational(0x829D, Math.round(it * 100), 100)) }
+            add(short(0x8827, minOf(f.iso, 65535).coerceAtLeast(0)))
+            add(Entry(0x9000, 7, 4, "0232".toByteArray(Charsets.US_ASCII)))
+            add(ascii(0x9003, date))
+            f.focalLengthMm?.let { add(rational(0x920A, Math.round(it * 100), 100)) }
+        }
+        val ifd0 = listOf(
+            ascii(0x010F, f.make), ascii(0x0110, f.model), short(0x0112, 1),
+            ascii(0x0131, f.software), ascii(0x0132, date),
+            Entry(0x8769, 4, 1, ByteArray(4), pointer = true),
+        )
+        val ifd0Bytes = writeIfd(ifd0, 8, 0)
+        val exifOffset = 8 + ifd0Bytes.size
+        val out = ByteArrayOutputStream()
+        out.write(byteArrayOf('I'.code.toByte(), 'I'.code.toByte(), 0x2A, 0))
+        out.write(le(4) { putInt(8) })
+        out.write(writeIfd(ifd0, 8, exifOffset))
+        out.write(writeIfd(exif, exifOffset, 0))
+        return out.toByteArray()
+    }
+}

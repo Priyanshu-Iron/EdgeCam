@@ -22,21 +22,24 @@ object JpegFixtures {
 
     private fun secondary(): ByteArray = SOI + SOS_STUB + EOI
 
-    private fun be32(v: Int) = byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte())
-    private fun be16(v: Int) = byteArrayOf((v ushr 8).toByte(), v.toByte())
+    private var little = false
+    private fun be32(v: Int) = byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte()).let { if (little) it.reversedArray() else it }
+    private fun be16(v: Int) = byteArrayOf((v ushr 8).toByte(), v.toByte()).let { if (little) it.reversedArray() else it }
 
     /** APP2 MPF segment (big-endian MP header). [secondaryOffset] is relative to the MP header. */
+    private var mpCount = 2
+    private var offsetDelta = 0
     private fun mpfSegment(secondaryOffset: Int, secondarySize: Int, primarySize: Int): ByteArray {
         val o = ByteArrayOutputStream()
         o.write("MPF\u0000".toByteArray(Charsets.ISO_8859_1))
-        o.write(byteArrayOf(0x4D, 0x4D, 0, 0x2A)); o.write(be32(8))           // MP header: "MM\0*", first IFD at 8
+        o.write(if (little) byteArrayOf(0x49, 0x49, 0x2A, 0) else byteArrayOf(0x4D, 0x4D, 0, 0x2A)); o.write(be32(8))           // MP header: "MM\0*", first IFD at 8
         o.write(be16(3))
         o.write(be16(0xB000)); o.write(be16(7)); o.write(be32(4)); o.write("0100".toByteArray())
-        o.write(be16(0xB001)); o.write(be16(4)); o.write(be32(1)); o.write(be32(2))
+        o.write(be16(0xB001)); o.write(be16(4)); o.write(be32(1)); o.write(be32(mpCount))
         o.write(be16(0xB002)); o.write(be16(7)); o.write(be32(32)); o.write(be32(8 + 2 + 36 + 4))  // entries after IFD + next-IFD
         o.write(be32(0))                                                     // next IFD
         o.write(be32(0x20030000)); o.write(be32(primarySize)); o.write(be32(0)); o.write(be16(0)); o.write(be16(0))
-        o.write(be32(0x00000000)); o.write(be32(secondarySize)); o.write(be32(secondaryOffset)); o.write(be16(0)); o.write(be16(0))
+        o.write(be32(0x00000000)); o.write(be32(secondarySize)); o.write(be32(secondaryOffset + offsetDelta)); o.write(be16(0)); o.write(be16(0))
         return segment(0xE2, o.toByteArray())
     }
 
@@ -52,7 +55,11 @@ object JpegFixtures {
         return head + mpf + SOS_STUB + EOI + sec
     }
 
-    fun withMpf(): ByteArray = multiPicture(segment(0xE1, HDRGM_XMP.toByteArray(Charsets.ISO_8859_1)))
+    fun withMpf(littleEndian: Boolean = false, count: Int = 2, offsetDelta: Int = 0): ByteArray {
+        little = littleEndian; mpCount = count; this.offsetDelta = offsetDelta
+        try { return multiPicture(segment(0xE1, HDRGM_XMP.toByteArray(Charsets.ISO_8859_1))) }
+        finally { little = false; mpCount = 2; this.offsetDelta = 0 }
+    }
 
     fun withIso(): ByteArray = multiPicture(segment(0xE2, ISO_URN.toByteArray(Charsets.ISO_8859_1)))
 }

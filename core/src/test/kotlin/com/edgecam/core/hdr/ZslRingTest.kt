@@ -212,4 +212,16 @@ class ZslRingTest {
         ring.detach(ring.entries().map { it.timestampNs }).forEach { it.release() }
         assertEquals(17, pool.free)
     }
+
+    @Test
+    fun canShootWithMinFrames_needsCompleteRingFrames_andTargetIsTheNewestBeforeTheShutter() {
+        val ring = ZslRing<Int>(8, pool())
+        assertTrue(ring.canShoot(9), "no minimum: the pool alone")
+        assertFalse(ring.canShoot(9, minFrames = 3), "empty ring after open")
+        assertEquals(null, ring.target(100))
+        for (i in 0L until 3) ring.push(i)
+        assertTrue(ring.canShoot(9, minFrames = 3))
+        assertEquals(2L, ring.target(100)?.timestampNs)
+        assertEquals(1L, ring.target(1)?.timestampNs)
+    }
 }

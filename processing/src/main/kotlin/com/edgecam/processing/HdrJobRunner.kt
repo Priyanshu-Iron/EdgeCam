@@ -1,6 +1,7 @@
 package com.edgecam.processing
 
 import com.edgecam.core.hdr.HdrParams
+import com.edgecam.core.hdr.LongFrameRatio
 import com.edgecam.core.jobs.JobRecord
 import com.edgecam.core.jobs.JobRunner
 import com.edgecam.core.jobs.JobState
@@ -12,6 +13,7 @@ import com.edgecam.core.jpeg.UltraHdrInspector
 import com.edgecam.pipelinejni.GainMapInfo
 import com.edgecam.pipelinejni.PipelineResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -19,6 +21,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.nio.ByteBuffer
 import java.time.Instant
@@ -29,6 +32,9 @@ import java.time.format.DateTimeFormatter
  * Runs one HDR job (spec 6.7 and 7): prepare (memory or folder) -> release the frames -> run, with at most one retry
  * for the budget (fewer frames, D20) and one for a refused calibration (uncalibrated, D19), both on the same prepared
  * job -> copy RGBA and gain map -> Ultra HDR encode -> EXIF -> inspect -> MediaStore (+ linear DNG).
+ * Final review I1: a long frame whose exposure ratio to the base frames is below bracket.minRatio is left out before
+ * prepare (memory: dropped from the input; folder: marked dropped in burst.json), and a "long frame ratio below"
+ * refusal still reruns once with bracketing off; either way the record says longFrame=false with a warning.
  * Every outcome is a DONE or FAILED record; the prepared job is always closed and a memory input released exactly once.
  * An OutOfMemoryError (large RGBA, bitmap and JPEG buffers) fails the job with "out of memory" instead of the process.
  * The input folder is not touched here: the queue's onFinished ([InputCleanup]) disposes of it once the final record
@@ -59,6 +65,54 @@ class HdrJobRunner(
         private var calibration: String? = null
         private var report: JsonElement? = null
         private var errorMessage = ""
+        /** The long frame was left out for its exposure ratio (final review I1); the record says longFrame=false. */
+        private var longDropped = false
+
+        private val minRatio: Double = runCatching {
+            LongFrameRatio.minRatioOf(Json.parseToJsonElement(rec.paramsJson).jsonObject)
+        }.getOrDefault(LongFrameRatio.DEFAULT_MIN_RATIO)
+
+        /** The manifest's long frame (index, ratio) when its ratio is below minRatio, else null (also when unreadable). */
+        private fun lowRatioLong(manifest: JsonObject): Pair<Int, Double>? {
+            val (index, ratio) = LongFrameRatio.manifestRatio(manifest) ?: return null
+            return if (LongFrameRatio.tooLow(ratio, minRatio)) index to ratio else null
+        }
+
+        /** Memory input: a long frame the pipeline would refuse for its ratio is left out of the prepared burst. */
+        private fun withoutLowRatioLong(input: ShotInput): ShotInput {
+            val manifest = runCatching { Json.parseToJsonElement(input.manifestJson).jsonObject }.getOrNull() ?: return input
+            val frameCount = (manifest["frames"] as? JsonArray)?.size ?: return input
+            if (frameCount != input.frames.size) return input
+            val (index, ratio) = lowRatioLong(manifest) ?: return input
+            dropLong(LongFrameRatio.droppedWarning(ratio, minRatio))
+            // The original input still owns every buffer and is released by the caller; this view releases nothing.
+            return ShotInput(
+                manifestJson = LongFrameRatio.withoutFrame(manifest, index).toString(),
+                colorJson = input.colorJson,
+                frames = input.frames.filterIndexed { i, _ -> i != index },
+                shutterNs = input.shutterNs,
+                releaseFrames = {},
+            )
+        }
+
+        /** Folder input: the same, by marking the long frame dropped in burst.json (the loader skips dropped frames). */
+        private fun dropLowRatioLong(folder: File) {
+            val file = File(folder, "burst.json")
+            val manifest = runCatching { Json.parseToJsonElement(file.readText()).jsonObject }.getOrNull() ?: return
+            val (index, ratio) = lowRatioLong(manifest) ?: return
+            val tmp = File(folder, "burst.json.tmp")
+            tmp.writeText(LongFrameRatio.withFrameDropped(manifest, index).toString())
+            if (!tmp.renameTo(file)) {
+                tmp.delete()
+                return // the pipeline still judges it; the refusal fallback below applies
+            }
+            dropLong(LongFrameRatio.droppedWarning(ratio, minRatio))
+        }
+
+        private fun dropLong(warning: String) {
+            longDropped = true
+            warnings += warning
+        }
 
         fun execute(): JobRecord {
             if (rec.outputUri != null) return finishSaved()
@@ -77,9 +131,10 @@ class HdrJobRunner(
             try {
                 prepared = if (input != null) {
                     // Review focus 1: the frames go back to the pool as soon as prepare has copied them, before run.
-                    try { pipeline.prepareMemory(input) } finally { input.release() }
+                    try { pipeline.prepareMemory(withoutLowRatioLong(input)) } finally { input.release() }
                 } else {
-                    pipeline.prepareFolder(folder!!.path, rec.timings.shutterNs ?: 0L)
+                    dropLowRatioLong(folder!!)
+                    pipeline.prepareFolder(folder.path, rec.timings.shutterNs ?: 0L)
                 }
                 timing { copy(preparedNs = now()) }
 
@@ -116,7 +171,8 @@ class HdrJobRunner(
 
                 val base = "EdgeCam_" + STAMP.format(Instant.ofEpochMilli(rec.createdAtMs))
                 rec = rec.copy(
-                    ultraHdr = ultraHdr, framesUsed = framesUsed(result.report), longFrame = longFrame(result.report),
+                    ultraHdr = ultraHdr, framesUsed = framesUsed(result.report),
+                    longFrame = if (longDropped) false else longFrame(result.report),
                 )
                 rec = rec.copy(outputUri = saver.saveJpeg("$base.jpg", jpeg))
                 checkpoint(snapshot())
@@ -148,6 +204,7 @@ class HdrJobRunner(
             calibration = if (calibrationDir != null) "store" else "none"
             var budgetRetried = false
             var calibrationRetried = false
+            var bracketRetried = false
             while (true) {
                 val result = prepared.run(calibrationDir, params, rec.rotationDegrees)
                 if (result.ok) return result
@@ -161,6 +218,13 @@ class HdrJobRunner(
                         warnings += "reduced to $fit frames"
                         continue
                     }
+                }
+                // Final review I1: a long frame the checks above missed is ignored (bracketing off), not the photo lost.
+                if (!bracketRetried && code == "invalidInput" && message.startsWith(RATIO_REFUSAL)) {
+                    bracketRetried = true
+                    params = HdrParams.withBracketOff(params)
+                    dropLong(LongFrameRatio.DROPPED_PREFIX + message + "; processed with bracketing off")
+                    continue
                 }
                 if (calibrationDir != null && !calibrationRetried && isCalibrationRefusal(code, message)) {
                     calibrationRetried = true
@@ -226,6 +290,8 @@ class HdrJobRunner(
     }
 
     companion object {
+        /** The pipeline's refusal of a long frame whose ratio is below bracket.minRatio. */
+        const val RATIO_REFUSAL = "long frame ratio below"
         private val AT_MOST = Regex("""at most (\d+) frames""")
         private val STAMP: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss_SSS").withZone(ZoneId.systemDefault())
 

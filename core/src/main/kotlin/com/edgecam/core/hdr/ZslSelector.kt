@@ -21,6 +21,10 @@ object ZslSelector {
      * target's, timestamp <= shutterNs; newest first, up to [frames]. At least [minFrames] -> Ready; 1 until [minFrames]
      * -> Wait(needed = minFrames - count); none -> Empty.
      */
+    /** The entry [select] would match against: the newest complete entry at or before [shutterNs], or null. */
+    fun target(ring: List<RingEntry>, shutterNs: Long): RingEntry? =
+        ring.filter { it.complete && it.timestampNs <= shutterNs }.maxByOrNull { it.timestampNs }
+
     fun select(ring: List<RingEntry>, shutterNs: Long, frames: Int, minFrames: Int = 3): Selection {
         require(frames >= 1 && minFrames in 1..frames) { "need frames >= 1 and minFrames in 1..frames" }
         val eligible = ring.filter { it.complete && it.timestampNs <= shutterNs }.sortedByDescending { it.timestampNs }

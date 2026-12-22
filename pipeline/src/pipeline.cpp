@@ -523,7 +523,6 @@ Status Run::execute() {
     ColourSetup colour;
     if (params.produceFinished) {
         if (Status s = colourFor(refMeta, burst.color, burst.cfa, &colour); !s.ok()) return s;
-        rep.whiteBalanceGains = colour.wbPerPosition;
         rep.matrixSource = colour.source;
     }
 
@@ -651,6 +650,13 @@ Status Run::execute() {
 
     if (params.produceFinished) {
         t = Clock::now();
+        rep.whiteBalanceMode = params.finish.whiteBalance.mode;
+        rep.whiteBalance = nightWhiteBalance(merged, burst.cfa, refKept.whiteLevel, meanBlack(refKept),
+                                             refKept.neutral, params.finish.whiteBalance);
+        const auto& wb = *rep.whiteBalance;
+        if (rep.whiteBalanceMode == "night") applyWhiteBalanceGains(wb.gains, burst.cfa, &colour);
+        rep.whiteBalanceGains = colour.wbPerPosition;
+        rep.warnings.insert(rep.warnings.end(), wb.warnings.begin(), wb.warnings.end());
         std::optional<Image<float>> rgbOpt = Image<float>::allocate(budget, w, h, 3);
         if (!rgbOpt) return overBudget("linear RGB", frameSize * 3 * sizeof(float), budget);
         Image<float> rgb = std::move(*rgbOpt);

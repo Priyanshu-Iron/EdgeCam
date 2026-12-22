@@ -59,6 +59,18 @@ json build(const ReportData& r) {
     } else {
         j["colour"] = nullptr;
     }
+    if (r.whiteBalance) {
+        const auto& wb = *r.whiteBalance;
+        auto& entry = j["whiteBalance"];
+        entry = {{"mode", r.whiteBalanceMode}, {"source", wb.source}, {"halNeutral", wb.halNeutral}, {"gains", wb.gains}};
+        if (r.whiteBalanceMode == "night") {
+            entry["sogNeutral"] = wb.sogNeutral;
+            entry["finalNeutral"] = wb.finalNeutral;
+            entry["blockFraction"] = wb.blockFraction;
+            entry["angleDeg"] = wb.angleDeg;
+            entry["blendUsed"] = wb.blendUsed;
+        }
+    }
     j["brightnessGain"] = r.brightnessGain ? json(*r.brightnessGain) : json(nullptr);
 
     json align = json::array();

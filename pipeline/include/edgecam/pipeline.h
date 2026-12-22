@@ -65,9 +65,15 @@ struct BurstInput {
 
 struct AlignParams { int searchRadiusCoarse = 4; int searchRadiusFine = 2; };
 struct MergeParams { double temporalStrength = 8.0; double spatialStrength = 1.0; };
+struct WhiteBalanceParams {
+    std::string mode = "hal";
+    double blend = 0.5, minkowskiP = 4.0, retainCast = 0.1;
+    double minSignal = 0.002, maxSignal = 0.9, minBlockFraction = 0.01;
+};
 struct FinishParams {
     std::optional<double> brightness;                       // empty = auto (section 6.6 step 6)
     double maxAutoGain = 8.0, compression = 4.0, contrast = 0.2, sharpenAmount = 0.3, sharpenSigma = 1.0, shadingStrength = 1.0;
+    WhiteBalanceParams whiteBalance;
 };
 /** Fusion of the long frame (M3 spec 6.3). Valid: 0 < clipFraction <= 1, motionSigma > 0, ratioTolerance >= 0,
  *  minRatio > 1 (validateModeParams in params.h). */

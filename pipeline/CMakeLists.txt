@@ -37,6 +37,7 @@ add_library(edgecam_pipeline STATIC
   src/finish.cpp
   src/gain_map.cpp
   src/sharpness.cpp
+  src/night_wb.cpp
   src/output.cpp
   src/image_out.cpp
   src/report.cpp

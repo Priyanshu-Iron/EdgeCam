@@ -85,7 +85,18 @@ void applyParams(const json& j, ModeParams* p) {
                   }},
                  {"finish", [p, num](const json& v, const std::string& path) {
                       applyObject(v, path, "FinishParams",
-                                  {{"brightness", [p](const json& b, const std::string& bp) {
+                                  {{"whiteBalance", [p, num](const json& obj, const std::string& key) {
+                                        auto& w = p->finish.whiteBalance;
+                                        applyObject(obj, key, "WhiteBalanceParams", {
+                                            {"mode", [&w](const json& m, const std::string& field) {
+                                                if (!m.is_string()) bad(field, "expected a string");
+                                                w.mode = m.get<std::string>();
+                                            }},
+                                            {"blend", num(&w.blend)}, {"retainCast", num(&w.retainCast)},
+                                            {"minkowskiP", num(&w.minkowskiP)}, {"minSignal", num(&w.minSignal)},
+                                            {"maxSignal", num(&w.maxSignal)}, {"minBlockFraction", num(&w.minBlockFraction)}});
+                                    }},
+                                   {"brightness", [p](const json& b, const std::string& bp) {
                                         if (b.is_null()) {
                                             p->finish.brightness.reset();
                                         } else {
@@ -145,6 +156,17 @@ Status invalidField(const char* field, double value, const char* rule) {
 }  // namespace
 
 Status validateModeParams(const ModeParams& p) {
+    const auto& w = p.finish.whiteBalance;
+    if (w.mode != "hal" && w.mode != "night")
+        return {StatusCode::kInvalidInput, "whiteBalance.mode must be hal or night"};
+    auto fraction = [](double v) { return v >= 0 && v <= 1; };
+    if (!fraction(w.blend)) return invalidField("whiteBalance.blend", w.blend, "in [0, 1]");
+    if (!fraction(w.retainCast)) return invalidField("whiteBalance.retainCast", w.retainCast, "in [0, 1]");
+    if (!fraction(w.minBlockFraction)) return invalidField("whiteBalance.minBlockFraction", w.minBlockFraction, "in [0, 1]");
+    if (!fraction(w.minSignal) || !fraction(w.maxSignal) || w.minSignal >= w.maxSignal)
+        return {StatusCode::kInvalidInput, "whiteBalance requires 0 <= minSignal < maxSignal <= 1"};
+    if (!(std::isfinite(w.minkowskiP) && w.minkowskiP >= 1))
+        return invalidField("whiteBalance.minkowskiP", w.minkowskiP, ">= 1");
     const BracketParams& b = p.bracket;
     const GainMapParams& g = p.gainMap;
     if (!(std::isfinite(b.clipFraction) && b.clipFraction > 0 && b.clipFraction <= 1))

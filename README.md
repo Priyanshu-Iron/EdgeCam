@@ -1,9 +1,10 @@
 # EdgeCam
 
-EdgeCam is an Android Camera2 research prototype for inspecting camera capabilities, probing selected sensor behavior, and capturing metadata-rich RAW bursts. The current app is a developer tool; it does not yet include a computational photography image-processing pipeline.
+EdgeCam is an Android Camera2 research prototype for computational photography. It captures RAW bursts, aligns and merges them in a native pipeline, and saves HDR photos. Developer tools let you inspect sensor capabilities and collect calibration data.
 
 ## What it does
 
+- Captures and processes HDR shots in the background, with Ultra HDR gain maps on supported devices.
 - Lists camera capabilities and displays a full characteristics dump.
 - Saves the advertised camera profile and results of supported on-device probes.
 - Probes the main camera for clock alignment, temperature access, RAW burst rate, long exposure, and in-sensor HDR behavior. The ultrawide probe covers clock alignment, burst rate, and long exposure.
@@ -19,11 +20,15 @@ The app's Capture screen currently requests `RAW_SENSOR` frames. The camera libr
 | `app` | Jetpack Compose screens, permissions, and probe/capture workflow |
 | `camera` | Camera2 sessions, RAW burst capture, DNG writing, sensor logging, and probe tests |
 | `core` | Android-independent profile and burst data models, storage, statistics, and probe logic |
-| `tools` | Supporting Python utilities and Windows toolchain scripts |
+| `pipeline` | C++ and Halide image processing, host CLI and native tests |
+| `pipeline-jni` | Kotlin bindings and native builds for Android and host tests |
+| `processing` | Background processing, JPEG encoding and MediaStore saving |
+| `tools` | Python utilities, data collection and toolchain scripts |
 | `docs` | Device dumps and design specifications |
 
 ## Requirements
 
+- Apple silicon Mac for the current native host preset, with Homebrew Halide, CMake, Ninja and the Android NDK
 - JDK 17 or newer
 - Android SDK with Android SDK Platform 36 and platform tools
 - A connected Android device or emulator running Android 13 (API 33) or newer to install the app
@@ -33,9 +38,10 @@ The app targets API 36, has a minimum API level of 33, and currently builds only
 
 ## Build and install
 
-From the project root:
+On macOS, `bash tools/install-toolchain.sh` installs the development tools. From the project root, load the environment in each new shell before running Gradle. Gradle builds the host generators before cross-compiling the Android library.
 
 ```bash
+source tools/env.sh
 ./gradlew assembleDebug
 ```
 
@@ -51,9 +57,13 @@ Install it on a connected device with:
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Grant camera permission when prompted. The app also requests high-rate sensor access for gyro logging. No broad storage permission is required; data is written to the app-specific external files directory.
+Grant camera permission when prompted. The app also requests high-rate sensor access for gyro logging. No broad storage permission is required; developer captures use app-specific external storage and finished photos go to MediaStore.
 
 ## Using the app
+
+### HDR camera
+
+The app opens on the camera. Wait for the shutter to become ready, then tap it to capture. Finished photos appear in `Pictures/EdgeCam`. Tap the gear to open the developer tools. **Processing** shows HDR settings and recent jobs. **Calibrate** provides dark and flat capture sessions.
 
 ### Probe
 
@@ -101,6 +111,12 @@ Run JVM unit tests for the project:
 ./gradlew test
 ```
 
+Run the native unit tests from the project root after loading the environment.
+
+```bash
+(cd pipeline && cmake --preset host && cmake --build --preset host && ctest --preset host -L unit)
+```
+
 Run Android instrumentation tests on a connected device:
 
 ```bash
@@ -109,4 +125,11 @@ Run Android instrumentation tests on a connected device:
 
 ## Current scope
 
-This project currently focuses on capability discovery, on-device experiments, and reproducible RAW capture. It does not yet implement HDR/night image merging, a gallery, or a release distribution workflow. Camera capabilities and vendor behavior vary by device and system build; probe results describe what was measured and should not be assumed for other devices.
+Night mode is in development. The native pipeline supports sharpness-based frame selection, blur rescue and experimental white balance. To try just the white balance on a saved RAW burst, replace the input folder below with a directory containing `burst.json` and its DNGs.
+
+```bash
+pipeline/build/host/pipeline-cli /path/to/burst --out build/night-wb --no-calibration --no-dng \
+  --params '{"finish":{"whiteBalance":{"mode":"night"}}}'
+```
+
+Check `whiteBalance` in the output `report.json` for the camera neutral, estimated neutral, applied gains and usable block fraction. The default mode is `hal`, which uses the camera white balance. Night mode still needs tone mapping and camera integration. Camera capabilities and vendor behavior vary by device and system build.

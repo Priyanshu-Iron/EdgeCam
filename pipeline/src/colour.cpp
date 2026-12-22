@@ -17,10 +17,18 @@ constexpr Mat3 kXyzD50ToSrgb = {3.1338561, -1.6168667, -0.4906146, -0.9787684, 1
 
 Status invalid(const std::string& message) { return {StatusCode::kInvalidInput, "colourFor: " + message}; }
 
+}  // namespace
+
 int cfaColour(Cfa cfa, int position) {   // 0 R, 1 G, 2 B
     static constexpr int kPat[4][4] = {{0, 1, 1, 2}, {1, 0, 2, 1}, {1, 2, 0, 1}, {2, 1, 1, 0}};
     return kPat[static_cast<int>(cfa)][position];
 }
+
+void applyWhiteBalanceGains(const std::array<double, 3>& gains, Cfa cfa, ColourSetup* setup) {
+    for (int p = 0; p < 4; ++p) setup->wbPerPosition[size_t(p)] = float(gains[size_t(cfaColour(cfa, p))]);
+}
+
+namespace {
 
 // DNG CalibrationIlluminant (EXIF LightSource) to correlated colour temperature: the two the device writes.
 std::optional<double> illuminantCct(int code) {
@@ -90,7 +98,7 @@ Status colourFor(const FrameMetadata& ref, const DngColorInfo& dng, Cfa cfa, Col
 
     ColourSetup c;
     // Spec 6.6 step 3: gains 1 / neutral_c divided by the green gain.
-    for (int p = 0; p < 4; ++p) c.wbPerPosition[size_t(p)] = float(double(n[1]) / double(n[size_t(cfaColour(cfa, p))]));
+    applyWhiteBalanceGains({double(n[1]) / n[0], 1, double(n[1]) / n[2]}, cfa, &c);
 
     if (ref.colorTransform) {
         c.ccm = *ref.colorTransform;

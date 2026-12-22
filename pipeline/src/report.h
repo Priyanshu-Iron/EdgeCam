@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "edgecam/pipeline.h"
+#include "night_wb.h"
 
 namespace edgecam {
 
@@ -125,6 +126,8 @@ struct ReportData {
     std::optional<bool> shadingApplied;
     std::string shadingReason;
 
+    std::optional<NightWb> whiteBalance;
+    std::string whiteBalanceMode;
     std::optional<std::array<float, 4>> whiteBalanceGains;   // CFA position order, green 1
     std::string matrixSource;
     std::optional<double> brightnessGain;

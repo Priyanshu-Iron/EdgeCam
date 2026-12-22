@@ -12,9 +12,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 
-private val TABS = listOf("Tests", "Capture", "Calibrate")
+private val TABS = listOf("Tests", "Capture", "Calibrate", "Thermal")
 
-/** Tools for measuring this phone's cameras: capability tests, test bursts and calibration sessions. */
+/** Tools for measuring this phone's cameras: capability tests, test bursts, calibration sessions and the thermal log. */
 @Composable
 fun LabScreen() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
@@ -27,7 +27,8 @@ fun LabScreen() {
         when (tab) {
             0 -> ProbeScreen()
             1 -> CaptureScreen()
-            else -> CalibrationScreen()
+            2 -> CalibrationScreen()
+            else -> ThermalLogScreen()
         }
     }
 }

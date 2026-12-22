@@ -90,7 +90,7 @@
     "EdgeCam: tuned params installed and calibration pushed. Turn on Keep input burst and RAW only where a setup says so.",
     "Identification shots: one photo of anything in stock, then one in GCam, then one in EdgeCam, in that order, before the first setup.",
     "No computer is present, so shots are matched to setups by their order: keep exactly to this list and note any extra shot.",
-    "Thermal log: in EdgeCam's Developer tab switch on Thermal log before the first photo of this session and leave it running to the end.",
+    "Thermal log: in EdgeCam open Settings, Camera lab, Thermal, and switch on Thermal log before the first photo of this session and leave it running to the end.",
     "Phone on the tripod for the whole session. Wait until an app has saved before its next shot. No tap to focus or expose. Flash off."
    ],
    "after": [

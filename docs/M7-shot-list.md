@@ -288,7 +288,7 @@ Before you start:
 2. EdgeCam: tuned params installed and calibration pushed. Turn on Keep input burst and RAW only where a setup says so.
 3. Identification shots: one photo of anything in stock, then one in GCam, then one in EdgeCam, in that order, before the first setup.
 4. No computer is present, so shots are matched to setups by their order: keep exactly to this list and note any extra shot.
-5. Thermal log: in EdgeCam's Developer tab switch on Thermal log before the first photo of this session and leave it running to the end.
+5. Thermal log: in EdgeCam open Settings, Camera lab, Thermal, and switch on Thermal log before the first photo of this session and leave it running to the end.
 6. Phone on the tripod for the whole session. Wait until an app has saved before its next shot. No tap to focus or expose. Flash off.
 
 ### ASTRO-SKY: clear moonless sky, away from lights

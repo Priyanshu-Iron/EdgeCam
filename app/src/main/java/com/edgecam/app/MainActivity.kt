@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.edgecam.app.camera.CameraScreen
 import com.edgecam.app.camera.CameraViewModel
@@ -29,13 +30,13 @@ class MainActivity : ComponentActivity() {
     private val calibration: CalibrationViewModel by viewModels()
     private val camera: CameraViewModel by viewModels()
 
-    /** The camera opens first; the gear shows the developer screen (Probe, Capture, Calibrate, Processing). */
-    private var showDeveloper by mutableStateOf(false)
+    /** The camera opens first; Settings holds the options, recent photos and the lab. */
+    private var showSettings by mutableStateOf(false)
     private var volumeShutterHeld = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        showDeveloper = savedInstanceState?.getBoolean(KEY_DEVELOPER) ?: false
+        showSettings = savedInstanceState?.getBoolean(KEY_SETTINGS) ?: false
         // Creates the app-specific external files directory so adb can reach it.
         getExternalFilesDir(null)
         // Touch the view models now so each has registered its cancel hook with CameraGate.
@@ -58,20 +59,15 @@ class MainActivity : ComponentActivity() {
             }
         }
         setContent {
-            LaunchedEffect(showDeveloper) {
-                if (showDeveloper) {
-                    enableEdgeToEdge()
-                } else {
-                    enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
-                }
+            val palette = camera.ui.collectAsStateWithLifecycle().value.mode.palette
+            LaunchedEffect(palette) {
+                val bars = if (palette.dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                enableEdgeToEdge(bars, bars)
             }
-            PermissionGate {
-                if (showDeveloper) {
-                    DeveloperScreen(onBack = { showDeveloper = false })
-                } else {
-                    EdgeCamTheme {
-                        CameraScreen(vm = camera, onOpenDeveloper = { showDeveloper = true })
-                    }
+            EdgeCamTheme(palette) {
+                PermissionGate {
+                    if (showSettings) SettingsScreen(onBack = { showSettings = false })
+                    else CameraScreen(vm = camera, onOpenSettings = { showSettings = true })
                 }
             }
         }
@@ -79,7 +75,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putBoolean(KEY_DEVELOPER, showDeveloper)
+        outState.putBoolean(KEY_SETTINGS, showSettings)
     }
 
     /**
@@ -90,7 +86,7 @@ class MainActivity : ComponentActivity() {
         val volumeKey = keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
         if (volumeKey && event.repeatCount > 0 && volumeShutterHeld) return true // a held key shoots once
         volumeShutterHeld = false
-        if (volumeKey && !showDeveloper && hasCameraPermission() && camera.canShoot()) {
+        if (volumeKey && !showSettings && hasCameraPermission() && camera.canShoot()) {
             volumeShutterHeld = camera.onShutter()
             return true
         }
@@ -101,6 +97,6 @@ class MainActivity : ComponentActivity() {
         checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
 
     private companion object {
-        const val KEY_DEVELOPER = "developer"
+        const val KEY_SETTINGS = "settings"
     }
 }

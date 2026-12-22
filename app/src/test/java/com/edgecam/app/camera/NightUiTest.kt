@@ -13,7 +13,7 @@ class NightUiTest {
         MotionEstimate(1.0, MotionSource.GYRO, true, null, null, 1.0, 0.0), frame, frame.exposureNs, 100, false)
 
     @Test fun labels() {
-        assertEquals("NIGHT 12 × 1/8 s · tripod", NightLabels.plan(plan))
+        assertEquals("12 frames at 1/8 s", NightLabels.plan(plan))
         assertEquals("1/67 s", NightLabels.exposure(15_000_000))
         assertEquals("1.0 s", NightLabels.exposure(1_000_000_000))
         assertEquals("0.0 s", NightLabels.countdown(0))
@@ -25,11 +25,12 @@ class NightUiTest {
         logic.on(CameraEvent.ModeChanged(CaptureMode.NIGHT))
         assertFalse(logic.on(CameraEvent.ShutterPressed))
         logic.on(CameraEvent.NightPlanChanged(plan))
-        assertEquals(listOf("Uncalibrated", "Tripod: longer frames", "Motion: shorter frames",
-            "Dark scene: exposure limited"), logic.state.chips)
+        assertEquals(listOf("Uncalibrated", "On a tripod", "Very dark scene"), logic.state.chips)
         logic.on(CameraEvent.ShutterReady(true))
         assertTrue(logic.on(CameraEvent.ShutterPressed))
         logic.on(CameraEvent.CaptureProgress(3, 12, 1_349_000_000))
+        assertEquals("Hold still", logic.state.notice)
+        assertEquals(12, logic.state.frames)
         assertEquals(0.25f, logic.state.captureFraction)
         assertEquals("1.4 s", logic.state.countdown)
         logic.on(CameraEvent.ShotCaptured)
@@ -37,7 +38,7 @@ class NightUiTest {
         assertNull(logic.state.countdown)
         logic.on(CameraEvent.ModeChanged(CaptureMode.HDR))
         logic.on(CameraEvent.NightPlanChanged(plan))
-        assertTrue(logic.state.planLabel.startsWith("HDR"))
+        assertTrue(logic.state.planLabel.startsWith("8 frames"))
         assertNull(logic.state.duration)
     }
 
@@ -48,7 +49,7 @@ class NightUiTest {
             logic.on(CameraEvent.NightPlanChanged(plan))
             assertNull(logic.state.duration)
             logic.on(CameraEvent.NightPlanChanged(plan.copy(style = requireNotNull(mode.style))))
-            assertTrue(logic.state.planLabel.startsWith(mode.label.uppercase()))
+            assertEquals("12 frames at 1/8 s", logic.state.planLabel)
             assertNotNull(logic.state.duration)
             assertFalse(mode.supportsRaw)
             logic.on(CameraEvent.ShutterReady(true))

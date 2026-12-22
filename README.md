@@ -63,9 +63,9 @@ Grant camera permission when prompted. The app also requests high-rate sensor ac
 
 ### Camera modes
 
-The app opens on the camera. Wait for the shutter to become ready, then tap it to capture. Finished photos appear in `Pictures/EdgeCam`. Tap the gear to open the developer tools. **Processing** shows HDR and Night settings and recent jobs. **Calibrate** provides dark and flat capture sessions.
+The app opens on the camera. Wait for the shutter to become ready, then tap it to capture. Finished photos appear in `Pictures/EdgeCam`. The marks around the shutter are the frames of the next photo. **Settings** holds the capture options and three pages: **Recent photos** shows how each photo was made, **Camera lab** has the sensor tests, test captures and calibration sessions, and **About** has the version and licences.
 
-Tap a mode or swipe horizontally on the viewfinder. The app remembers the last mode. Hold still until the countdown clears. The thumbnail shows processing status.
+Tap a mode or swipe horizontally on the viewfinder. HDR and Super Res use a grey surround that does not tint how you judge colour, Night is black, and Astro is red on black to spare dark-adapted eyes. The app remembers the last mode. Hold still until the countdown clears. The thumbnail shows processing status.
 
 | Mode | How to shoot | Processing |
 |---|---|---|

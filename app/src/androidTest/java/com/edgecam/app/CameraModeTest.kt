@@ -36,7 +36,7 @@ class CameraModeTest {
             suspend fun awaitReady(mode: CaptureMode) {
                 val state = withTimeout(15000) {
                     vm.ui.first { it.mode == mode && it.shutter == ShutterState.Ready &&
-                        (mode == CaptureMode.HDR || it.planLabel.startsWith(mode.label.uppercase() + " ")) }
+                        it.frames != null }
                 }
                 if (mode != CaptureMode.HDR) assertNotNull(state.duration)
             }

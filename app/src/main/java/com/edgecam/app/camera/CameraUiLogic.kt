@@ -2,6 +2,9 @@ package com.edgecam.app.camera
 
 import com.edgecam.core.night.NightPlan
 import com.edgecam.core.night.BurstStyle
+import com.edgecam.app.ui.Darkroom
+import com.edgecam.app.ui.GreyCard
+import com.edgecam.app.ui.NightDeck
 import java.util.Locale
 import kotlin.math.roundToLong
 import com.edgecam.core.hdr.HdrPlan
@@ -14,6 +17,12 @@ enum class CaptureMode(val label: String, val style: BurstStyle? = null) {
     HDR("HDR"), NIGHT("Night", BurstStyle.NIGHT), SUPER_RES("Super Res", BurstStyle.SUPER_RES),
     ASTRO("Astro", BurstStyle.ASTRO);
 
+    /** The controls' look: a grey card by day, black at night, safelight red under the stars. */
+    val palette get() = when (this) {
+        HDR, SUPER_RES -> GreyCard
+        NIGHT -> NightDeck
+        ASTRO -> Darkroom
+    }
     val supportsRaw get() = this == HDR || this == NIGHT
     fun adjacent(delta: Int) = entries[(ordinal + delta).coerceIn(0, entries.lastIndex)]
 }
@@ -22,7 +31,7 @@ object NightLabels {
     fun exposure(ns: Long) = if (ns < 1_000_000_000L) "1/${(1e9 / ns).roundToLong()} s"
         else String.format(Locale.ROOT, "%.1f s", ns / 1e9)
     fun countdown(ns: Long) = String.format(Locale.ROOT, "%.1f s", kotlin.math.ceil(ns / 1e8) / 10)
-    fun plan(p: NightPlan) = "NIGHT ${p.frames} × ${exposure(p.frame.exposureNs)}" + if (p.tripod) " · tripod" else ""
+    fun plan(p: NightPlan) = "${p.frames} frames at ${exposure(p.frame.exposureNs)}"
 }
 
 sealed interface ShutterState {
@@ -51,7 +60,19 @@ data class CameraUiState(
     val countdown: String? = null,
     val captureFraction: Float? = null,
     val duration: String? = null,
-)
+    /** Frames in the next photo, null until metered; [longFrame] adds the long HDR exposure. */
+    val frames: Int? = null,
+    val longFrame: Boolean = false,
+) {
+    /** The one line next to the plan: what to do now, else the first status and how many more there are. */
+    val notice: String?
+        get() = when {
+            shutter == ShutterState.Capturing && mode.style != null -> "Hold still"
+            shutter == ShutterState.Blocked(CameraUiLogic.PROCESSING_PREVIOUS) -> CameraUiLogic.PROCESSING_PREVIOUS
+            chips.size > 1 -> "${chips[0]} (+${chips.size - 1})"
+            else -> chips.firstOrNull()
+        }
+}
 
 sealed interface CameraEvent {
     data class Opened(val calibrated: Boolean) : CameraEvent
@@ -186,7 +207,12 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
             }
             is CameraEvent.LensesChanged -> state = state.copy(lensLabels = event.labels)
         }
-        state = state.copy(chips = chips(), planLabel = planLabel())
+        state = state.copy(
+            chips = chips(),
+            planLabel = planLabel(),
+            frames = if (state.mode == CaptureMode.HDR) baseFrames else night?.frames,
+            longFrame = state.mode == CaptureMode.HDR && plan?.long != null,
+        )
         return startCapture
     }
 
@@ -213,21 +239,20 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
 
     private fun chips(): List<String> = buildList {
         if (openUncalibrated || jobUncalibrated) add("Uncalibrated")
-        if (state.mode == CaptureMode.ASTRO) add(if (night?.tripod == true) "Tripod · infinity focus" else "Use a tripod")
-        if (state.mode == CaptureMode.SUPER_RES) add("2× · hold steady")
-        if (state.mode == CaptureMode.NIGHT && night?.tripod == true) add("Tripod: longer frames")
-        if (night?.motionLimited == true) add("Motion: shorter frames")
-        if (night?.exposureLimited == true) add("Dark scene: exposure limited")
-        if (night?.viewfinderDarker == true || plan?.viewfinderDarker == true) add("Viewfinder darker than photo")
-        if (plan?.exposureLimited == true) add("Dark scene: exposure limited")
+        if (state.mode == CaptureMode.ASTRO) add(if (night?.tripod == true) "Tripod, focus at infinity" else "Use a tripod")
+        if (state.mode == CaptureMode.SUPER_RES) add("2x, hold steady")
+        if (state.mode == CaptureMode.NIGHT && night?.tripod == true) add("On a tripod")
+        if (night?.motionLimited == true && night?.tripod != true) add("Motion, shorter frames")
+        if (night?.exposureLimited == true) add("Very dark scene")
+        if (night?.viewfinderDarker == true || plan?.viewfinderDarker == true) add("Photo will be brighter")
+        if (plan?.exposureLimited == true) add("Very dark scene")
         if (hot) add("Phone is hot")
         if (lastPhotoFailed) add("Last photo failed")
     }
 
     private fun planLabel(): String = when (state.mode) {
-        CaptureMode.HDR -> if (plan?.long != null) "HDR $baseFrames+1" else "HDR $baseFrames"
-        CaptureMode.NIGHT -> night?.let(NightLabels::plan) ?: "NIGHT"
-        else -> state.mode.label.uppercase() + (night?.let { " ${it.frames} × ${NightLabels.exposure(it.frame.exposureNs)}" } ?: "")
+        CaptureMode.HDR -> "$baseFrames frames" + if (plan?.long != null) " + 1 long" else ""
+        else -> night?.let(NightLabels::plan) ?: "Measuring light"
     }
 
     companion object {
@@ -264,15 +289,12 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
             shutter = ShutterState.Ready,
             chips = emptyList(),
             thumbnail = ThumbState.None,
-            planLabel = "HDR ${HdrSettings().baseFrames}",
+            planLabel = "${HdrSettings().baseFrames} frames",
+            frames = HdrSettings().baseFrames,
             iconRotation = 0,
             keepRaw = false,
             lensLabels = emptyList(),
         )
-
-        /** Spec 8: at most two chips, then "+n". */
-        fun visibleChips(chips: List<String>): List<String> =
-            if (chips.size <= 2) chips else chips.take(2) + "+${chips.size - 2}"
 
         /**
          * A tap at ([u], [v]) in 0..1 of the portrait viewfinder to 0..1 of the sensor's active array, for a sensor

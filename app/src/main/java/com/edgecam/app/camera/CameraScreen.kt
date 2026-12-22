@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,13 +45,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -64,16 +63,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.edgecam.app.ui.EdgeCamColors
 import com.edgecam.app.ui.EdgeCamType
-import kotlin.math.cos
+import com.edgecam.app.ui.LocalPalette
 import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlinx.coroutines.delay
 
-/** Spec section 8: the full-screen HDR camera (portrait, edge-to-edge). [onOpenDeveloper] runs after the camera closes. */
+/** Spec section 8: the full-screen HDR camera (portrait, edge-to-edge). [onOpenSettings] runs after the camera closes. */
 @Composable
-fun CameraScreen(vm: CameraViewModel, onOpenDeveloper: () -> Unit) {
+fun CameraScreen(vm: CameraViewModel, onOpenSettings: () -> Unit) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val lens by vm.lensIndex.collectAsStateWithLifecycle()
     val moments by vm.shutterMoments.collectAsStateWithLifecycle()
@@ -87,47 +84,49 @@ fun CameraScreen(vm: CameraViewModel, onOpenDeveloper: () -> Unit) {
 
     val rotation = rememberIconRotation(ui.iconRotation)
 
-    Column(modifier = Modifier.fillMaxSize().background(EdgeCamColors.Background).systemBarsPadding()) {
-        TopBar(
-            keepRaw = ui.keepRaw,
-            supportsRaw = ui.mode.supportsRaw,
-            planLabel = ui.planLabel,
-            rotation = rotation,
-            onToggleRaw = vm::toggleRaw,
-            onGear = {
-                vm.setActive(false)
-                onOpenDeveloper()
-            },
-        )
+    val palette = LocalPalette.current
+    val capturing = ui.shutter == ShutterState.Capturing
+    Column(Modifier.fillMaxSize().background(palette.deck).systemBarsPadding()) {
+        Readout(plan = ui.planLabel, notice = ui.notice)
         Viewfinder(vm = vm, ui = ui)
-        Spacer(Modifier.weight(1f))
-        ModeDial(ui.mode, ui.shutter != ShutterState.Capturing, vm::switchMode)
-        Row(
-            modifier = Modifier.fillMaxWidth().height(120.dp).padding(horizontal = 32.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ThumbnailButton(
-                state = ui.thumbnail,
-                lastUri = lastPhoto,
-                rotation = rotation,
-                onOpen = { uri -> openPhoto(context, uri) },
-            )
-            ShutterButton(
-                state = ui.shutter,
-                pressCount = moments,
-                fraction = ui.captureFraction,
-                nightDuration = ui.duration,
-                modeLabel = ui.mode.label,
-                countdown = ui.countdown,
-                onPress = {
-                    val started = vm.onShutter()
-                    view.performHapticFeedback(
-                        if (started) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.REJECT,
-                    )
-                },
-            )
-            LensToggle(labels = ui.lensLabels, selected = lens, rotation = rotation, onToggle = vm::switchLens)
+        // Everything touched sits below the picture, within reach of the thumb.
+        Column(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 16.dp), verticalArrangement = Arrangement.SpaceEvenly) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                if (ui.mode.supportsRaw) RawSwitch(ui.keepRaw, enabled = !capturing, onToggle = vm::toggleRaw) else Spacer(Modifier)
+                SettingsButton(enabled = !capturing) {
+                    vm.setActive(false)
+                    onOpenSettings()
+                }
+            }
+            ModeDial(ui.mode, !capturing, onSelect = { mode ->
+                if (mode != ui.mode) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                vm.switchMode(mode)
+            })
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    ThumbnailButton(ui.thumbnail, lastPhoto, rotation, onOpen = { uri -> openPhoto(context, uri) })
+                }
+                ShutterButton(
+                    state = ui.shutter,
+                    pressCount = moments,
+                    frames = ui.frames ?: 0,
+                    longFrame = ui.longFrame,
+                    rotation = rotation,
+                    fraction = ui.captureFraction,
+                    duration = ui.duration,
+                    modeLabel = ui.mode.label,
+                    countdown = ui.countdown,
+                    onPress = {
+                        val started = vm.onShutter()
+                        view.performHapticFeedback(
+                            if (started) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.REJECT,
+                        )
+                    },
+                )
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    LensToggle(labels = ui.lensLabels, selected = lens, rotation = rotation, onToggle = vm::switchLens)
+                }
+            }
         }
     }
 }
@@ -144,66 +143,31 @@ private fun rememberIconRotation(target: Int): Float {
     return animated
 }
 
+/** The state is in the words as well as the fill, so it reads at a glance and without colour. */
 @Composable
-private fun TopBar(keepRaw: Boolean, supportsRaw: Boolean, planLabel: String, rotation: Float, onToggleRaw: () -> Unit, onGear: () -> Unit) {
-    Box(modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp)) {
-        val pillShape = RoundedCornerShape(14.dp)
-        if (supportsRaw) Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .size(width = 64.dp, height = 48.dp)
-                .semantics { contentDescription = "Save RAW DNG, ${if (keepRaw) "on" else "off"}" }
-                .clickable(role = Role.Switch, onClick = onToggleRaw),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .clip(pillShape)
-                    .then(if (keepRaw) Modifier.border(1.dp, EdgeCamColors.Amber, pillShape) else Modifier)
-                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                    .rotate(rotation),
-            ) {
-                Text(
-                    "RAW",
-                    style = EdgeCamType.TopBar,
-                    color = if (keepRaw) EdgeCamColors.Amber else EdgeCamColors.TextSecondary,
-                )
-            }
-        }
-        Text(
-            planLabel,
-            style = EdgeCamType.TopBar,
-            color = EdgeCamColors.TextPrimary,
-            modifier = Modifier.align(Alignment.Center).rotate(rotation),
-        )
+private fun RawSwitch(on: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+    val p = LocalPalette.current
+    val shape = RoundedCornerShape(18.dp)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.height(48.dp).toggleable(on, enabled, Role.Switch) { onToggle() }
+            .semantics { contentDescription = "Save a RAW file with each photo" },
+    ) {
         Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .size(48.dp)
-                .semantics { contentDescription = "Developer tools" }
-                .clickable(role = Role.Button, onClick = onGear),
             contentAlignment = Alignment.Center,
-        ) {
-            GearIcon(Modifier.size(24.dp).rotate(rotation))
-        }
+            modifier = Modifier.height(36.dp).background(if (on) p.plate else Color.Transparent, shape).border(2.dp, p.ink, shape)
+                .padding(horizontal = 14.dp),
+        ) { Text(if (on) "RAW on" else "RAW off", style = EdgeCamType.Control, color = if (on) p.onPlate else p.ink) }
     }
 }
 
 @Composable
-private fun GearIcon(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val c = center
-        val r = size.minDimension / 2
-        val stroke = r * 0.18f
-        drawCircle(EdgeCamColors.TextPrimary, radius = r * 0.42f, center = c, style = Stroke(stroke))
-        drawCircle(EdgeCamColors.TextPrimary, radius = r * 0.68f, center = c, style = Stroke(stroke))
-        for (i in 0 until 8) {
-            val a = Math.toRadians(i * 45.0)
-            val inner = Offset(c.x + (r * 0.68f) * cos(a).toFloat(), c.y + (r * 0.68f) * sin(a).toFloat())
-            val outer = Offset(c.x + (r * 0.98f) * cos(a).toFloat(), c.y + (r * 0.98f) * sin(a).toFloat())
-            drawLine(EdgeCamColors.TextPrimary, inner, outer, strokeWidth = stroke * 1.4f, cap = StrokeCap.Butt)
-        }
-    }
+private fun SettingsButton(enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.height(48.dp).clip(RoundedCornerShape(18.dp)).clickable(enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp),
+    ) { Text("Settings", style = EdgeCamType.Control, color = LocalPalette.current.ink) }
 }
 
 @Composable
@@ -258,26 +222,19 @@ private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState) {
             },
         )
         reticle?.let { pos -> Reticle(pos, reticleKey) { k -> if (reticleKey == k) reticle = null } }
-        ui.countdown?.let { time ->
-            Text("Hold still · $time", color = Color.White, style = EdgeCamType.TopBar,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp)
-                    .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(20.dp))
-                    .padding(horizontal = 18.dp, vertical = 10.dp))
-        }
-        StatusChips(ui.chips, Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
         (ui.shutter as? ShutterState.Unavailable)?.let { s ->
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(24.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(EdgeCamColors.ErrorFill)
+                    .background(Color.Black)
                     .clickable(role = Role.Button, onClickLabel = "Retry", onClick = vm::retry)
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(s.message, style = EdgeCamType.TopBar, color = EdgeCamColors.ErrorText)
-                Text("Tap to retry", style = EdgeCamType.Chip, color = EdgeCamColors.TextSecondary)
+                Text(s.message, style = EdgeCamType.Readout, color = Color.White)
+                Text("Tap to retry", style = EdgeCamType.Control, color = Color.White)
             }
         }
     }
@@ -306,8 +263,11 @@ private fun Reticle(at: Offset, key: Int, onGone: (Int) -> Unit) {
         val arm = size.width * 0.28f
         val s = size.width
         fun corner(x: Float, y: Float, dx: Float, dy: Float) {
-            drawLine(Color.White, Offset(x, y), Offset(x + dx * arm, y), w)
-            drawLine(Color.White, Offset(x, y), Offset(x, y + dy * arm), w)
+            // A dark edge keeps the marks visible over a white scene.
+            for ((color, width) in listOf(Color.Black.copy(alpha = 0.6f) to 2 * w, Color.White to w)) {
+                drawLine(color, Offset(x, y), Offset(x + dx * arm, y), width, StrokeCap.Square)
+                drawLine(color, Offset(x, y), Offset(x, y + dy * arm), width, StrokeCap.Square)
+            }
         }
         corner(0f, 0f, 1f, 1f)
         corner(s, 0f, -1f, 1f)

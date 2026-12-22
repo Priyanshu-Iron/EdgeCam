@@ -319,7 +319,7 @@ class ZslEngine<R, P>(
     fun ringSize(): Int = ring.entries().size
 
     /**
-     * The pool covers [shotFrames] more buffers and the ring holds at least [minRingFrames] complete frames; right after
+     * The pool covers [shotFrames] after pending preview replacements and the ring holds at least [minRingFrames] complete frames; right after
      * open the ring is empty and a press would fail with "no frames", so the shutter is not Ready yet.
      */
     fun canShoot(shotFrames: Int, minRingFrames: Int = MIN_READY_FRAMES): Boolean = ring.canShoot(shotFrames, minRingFrames)

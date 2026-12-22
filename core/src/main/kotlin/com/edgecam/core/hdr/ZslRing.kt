@@ -94,10 +94,13 @@ class ZslRing<T>(val capacity: Int, private val pool: FramePool) {
     fun target(shutterNs: Long): RingEntry? = synchronized(lock) { ZslSelector.target(slots.map { it.entry }, shutterNs) }
 
     /**
-     * True when a shot can be taken: the pool covers [shotFrames] more buffers and the ring holds at least [minFrames]
-     * complete frames (right after open the ring is empty, and a press would only fail with "no frames").
+     * A pending preview image either replaces a ring slot or returns to the pool. Count only
+     * buffers beyond the ring capacity as temporary overlap. Detached shots never get credit.
+     * Keep a free buffer for the long exposure and require complete frames before opening.
      */
     fun canShoot(shotFrames: Int, minFrames: Int = 0): Boolean = synchronized(lock) {
-        pool.free >= shotFrames && slots.count { it.entry.complete } >= minFrames
+        val free = pool.free
+        val overlap = (slots.size + outstanding.size - capacity).coerceAtLeast(0)
+        free > 0 && free + overlap >= shotFrames && slots.count { it.entry.complete } >= minFrames
     }
 }

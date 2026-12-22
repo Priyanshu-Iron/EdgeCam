@@ -99,7 +99,7 @@ fun CameraScreen(vm: CameraViewModel, onOpenDeveloper: () -> Unit) {
                 onOpenDeveloper()
             },
         )
-        Viewfinder(vm = vm, ui = ui, moments = moments)
+        Viewfinder(vm = vm, ui = ui)
         Spacer(Modifier.weight(1f))
         ModeDial(ui.mode, ui.shutter != ShutterState.Capturing, vm::switchMode)
         Row(
@@ -207,15 +207,7 @@ private fun GearIcon(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, moments: Int) {
-    val dim = remember { Animatable(0f) }
-    LaunchedEffect(moments) {
-        if (moments == 0) return@LaunchedEffect
-        // Spec 8 shutter moment: dim to 60% black for 100 ms; no white flash, the frames were already taken.
-        dim.snapTo(0.6f)
-        delay(100)
-        dim.snapTo(0f)
-    }
+private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState) {
     var reticle by remember { mutableStateOf<Offset?>(null) }
     var reticleKey by remember { mutableIntStateOf(0) }
     Box(
@@ -265,7 +257,6 @@ private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, moments: Int) {
                 }
             },
         )
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dim.value)))
         reticle?.let { pos -> Reticle(pos, reticleKey) { k -> if (reticleKey == k) reticle = null } }
         ui.countdown?.let { time ->
             Text("Hold still · $time", color = Color.White, style = EdgeCamType.TopBar,

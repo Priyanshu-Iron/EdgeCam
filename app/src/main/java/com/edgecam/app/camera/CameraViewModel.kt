@@ -95,7 +95,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** The newest saved photo (for the thumbnail), also while newer jobs run. */
     val lastPhotoUri: StateFlow<String?> = _lastPhotoUri.asStateFlow()
 
-    /** Bumped at every shutter press, so the screen can dim the viewfinder (spec 8 "shutter moment"). */
+    /** Drives the shutter button pulse on accepted captures. */
     private val _shutterMoments = MutableStateFlow(0)
     val shutterMoments: StateFlow<Int> = _shutterMoments.asStateFlow()
 

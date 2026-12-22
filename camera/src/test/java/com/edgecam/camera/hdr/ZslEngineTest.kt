@@ -100,14 +100,14 @@ class ZslEngineTest {
     }
 
     @Test
-    fun loneOrphan_isFreedOnceTwoFrameDurationsOlderThanTheNewestPair_andTheShutterRecovers() = runTest {
+    fun loneOrphan_agesOutWithoutFlickeringTheShutter() = runTest {
         val e = engine(frameDurationNs = 100)
         for (ts in 1L..4L) e.frame(ts * 100)
         e.onImage(500) { } // its result never comes
         e.frame(600)
         e.frame(700)
         assertEquals(pool.capacity - 4 - 1, pool.free, "still within 2 frame durations of 700")
-        assertEquals(false, e.canShoot(baseFrames + 1))
+        assertTrue(e.canShoot(baseFrames + 1))
         e.frame(800)
         assertEquals(pool.capacity - ring.entries().size, pool.free)
         assertTrue(e.canShoot(baseFrames + 1))
@@ -304,6 +304,26 @@ class ZslEngineTest {
         assertEquals(listOf(100L, 200L, 300L, 400L), s.ordered().map { it.entry.timestampNs }, "strictly ascending")
         assertEquals(listOf(100L, 200L, 400L), s.ordered(keepLong = false).map { it.entry.timestampNs })
         s.release()
+        e.close()
+        assertEquals(pool.capacity, pool.free)
+    }
+
+    @Test
+    fun previewOverlapDoesNotHideARealShotOrBlockAnIdleShutter() = runTest {
+        val e = engine()
+        for (ts in 1L..4L) e.frame(ts)
+        e.onImage(5) { it.put(0, 5) }
+        e.onImage(6) { it.put(0, 6) }
+        assertTrue(e.canShoot(baseFrames + 1))
+        val shot = e.collect(4, baseFrames, null)
+        e.onResult(5, Res())
+        e.onResult(6, Res())
+        e.frame(7)
+        e.frame(8)
+        e.onImage(9) { it.put(0, 9) }
+        assertEquals(false, e.canShoot(baseFrames + 1))
+        shot.release()
+        assertTrue(e.canShoot(baseFrames + 1))
         e.close()
         assertEquals(pool.capacity, pool.free)
     }

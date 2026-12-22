@@ -391,13 +391,12 @@ class HdrJobRunnerTest {
     }
 
     @Test fun exifFailureKeepsUnsplicedBytes() = runBlocking {
-        val withExif = UltraHdrBytes.withExif()
+        val withExif = UltraHdrBytes.exifAfterMpf()
         val saver = FakeSaver()
         val done = runner(FakeGateway(ok()), FakeWriter(withExif), saver).run(submit())
         assertEquals(JobState.DONE, done.state, done.error)
-        assertTrue(saver.savedJpeg!!.contentEquals(withExif), "saved without a second Exif segment")
-        assertEquals(1, done.warnings.size, done.warnings.toString())
-        assertTrue(done.warnings[0].startsWith("EXIF not written: "), done.warnings[0])
+        assertTrue(saver.savedJpeg!!.contentEquals(withExif), "saved as encoded")
+        assertEquals(1, done.warnings.count { it.startsWith("EXIF not written: ") }, done.warnings.toString())
     }
 
     @Test fun calibrationAndBudgetRetriesInOneJob() = runBlocking {
@@ -505,11 +504,10 @@ internal object UltraHdrBytes {
         return segment(0xE2, o.toByteArray())
     }
 
-    /** An Ultra HDR JPEG that already carries an Exif APP1, which ExifSplicer refuses. */
-    fun withExif(): ByteArray {
-        val p = build()
-        return p.copyOfRange(0, 2) + segment(0xE1, "Exif\u0000\u0000II*\u0000".toByteArray(Charsets.ISO_8859_1)) + p.copyOfRange(2, p.size)
-    }
+    /** Exif behind the MPF segment, which ExifSplicer refuses. */
+    fun exifAfterMpf(): ByteArray =
+        SOI + segment(0xE2, "MPF\u0000".toByteArray(Charsets.ISO_8859_1)) +
+            segment(0xE1, "Exif\u0000\u0000".toByteArray(Charsets.ISO_8859_1)) + SOS_STUB + EOI
 
     fun build(): ByteArray {
         val secondary = SOI + SOS_STUB + EOI

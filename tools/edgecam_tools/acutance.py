@@ -45,10 +45,13 @@ def fit_beta(target: np.ndarray) -> float:
     return float(-slope)
 
 
-def texture_mtf(patch, flat, beta: float, scale: int = 1) -> tuple[np.ndarray, np.ndarray]:
-    """(freq in cycles per output pixel, MTF); C fitted over [2 / L_in, 0.04] cycles per input pixel."""
+def texture_mtf(patch, flat, beta: float, scale: float = 1, noise_psd=None) -> tuple[np.ndarray, np.ndarray]:
+    """(freq in cycles per output pixel, MTF); C fitted over [2 / L_in, 0.04] cycles per input pixel.
+
+    The noise spectrum is that of `flat`, or `noise_psd` at the patch's own frequencies. Where noise subtraction leaves a
+    negative power the MTF is negative too: clipping it to 0 would keep only the upward errors, so noise would read as detail."""
     f, pimg = radial_psd(patch)
-    _, pnoise = radial_psd(flat)
+    pnoise = radial_psd(flat)[1] if noise_psd is None else np.asarray(noise_psd)
     net = pimg - pnoise
     n = np.asarray(patch).shape[0]
     f_in = f * scale
@@ -56,7 +59,7 @@ def texture_mtf(patch, flat, beta: float, scale: int = 1) -> tuple[np.ndarray, n
     if not band.any():
         raise ValueError("no bins with signal above the noise in the fit band")
     c = math.exp(float(np.mean(np.log(net[band]) + beta * np.log(f[band]))))
-    return f, np.sqrt(np.maximum(net, 0.0) / (c * f ** (-beta)))
+    return f, np.sign(net) * np.sqrt(np.abs(net) / (c * f ** (-beta)))
 
 
 def acutance(freq: np.ndarray, mtf: np.ndarray, ppd: float) -> float:

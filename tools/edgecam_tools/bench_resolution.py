@@ -59,13 +59,11 @@ def edge_results(y: np.ndarray, fit: ChartFit) -> list[dict]:
     return out
 
 
-def _noise_like(flat: np.ndarray, side: int) -> np.ndarray:
-    """A side x side noise field with the radial power spectrum of `flat`. The chart's flat patches are smaller than its texture,
-    while texture_mtf subtracts two spectra with the same bins. The seed is fixed, so results repeat."""
-    f, psd = ac.radial_psd(flat)
-    grid = np.hypot(np.fft.fftfreq(side)[:, None], np.fft.rfftfreq(side)[None, :])
-    white = np.fft.rfft2(np.random.default_rng(0).normal(size=(side, side)))
-    return np.fft.irfft2(white * np.sqrt(np.interp(grid, f, psd)), s=(side, side))
+def _noise_psd(flats: list[np.ndarray], side: int) -> np.ndarray:
+    """The flats' mean radial power spectrum at the frequencies of a patch of `side` pixels: the chart's flats are smaller than
+    its texture. The mean of both, because the quieter of two samples underestimates the noise."""
+    freq = np.arange(1, side // 2 + 1) / side
+    return np.mean([np.interp(freq, *ac.radial_psd(f)) for f in flats], axis=0)
 
 
 def _square(a: np.ndarray) -> np.ndarray:
@@ -83,10 +81,9 @@ def acutance_common(y: np.ndarray, fit: ChartFit, rho_ref: float) -> float:
     camera's pixels can hold counts as absent, not as unasked."""
     rois = chart.chart_rois_mm()
     patch = _square(_crop(y, fit, rois["deadLeaves"]))
-    # The quieter of the two flat patches: shading or a reflection on one of them would count as noise.
-    flat = min((_square(_crop(y, fit, r)) for r in rois["flat"]), key=lambda a: a.std())
     side = patch.shape[0]
-    freq, mtf = ac.texture_mtf(patch, _noise_like(flat, side), chart.chart_beta(), scale=fit.px_per_mm / rho_ref)
+    freq, mtf = ac.texture_mtf(patch, None, chart.chart_beta(), scale=fit.px_per_mm / rho_ref,
+                               noise_psd=_noise_psd([_square(_crop(y, fit, r)) for r in rois["flat"]], side))
     ppd = ac.PPD_100 * fit.px_per_mm / rho_ref
     beyond = np.arange(len(freq) + 1, math.ceil(CSF_END_CPD / ppd * side) + 1) / side
     return ac.acutance(np.concatenate([freq, beyond]), np.concatenate([mtf, np.zeros(len(beyond))]), ppd)

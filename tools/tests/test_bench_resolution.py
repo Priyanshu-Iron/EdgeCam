@@ -97,9 +97,16 @@ def _at(blurred, scale, noise=0.0):
 def test_acutance_common_magnification(blurred_chart):
     a, b = (br.acutance_common(*_at(blurred_chart, s), 3.0) for s in (2.0, 4.0))
     assert 0.3 < a < 1.0 and abs(a - b) < 0.03
-    assert br.acutance_common(*_at(blurred_chart, 4.0, noise=0.01), 3.0) == pytest.approx(b, abs=0.03)
     y, fit = _at(blurred_chart, 4.0)
     assert br.chart_resolution(y, fit, 3.0)["acutance"] == b
+
+
+def test_noise_does_not_raise_acutance(blurred_chart):
+    """A win needs 0.02, so a noisy camera must not gain a fair part of that. Mean of 8 shots at sigma 0.02."""
+    y, fit = _at(blurred_chart, 4.0)
+    clean = br.acutance_common(y, fit, 3.0)
+    noisy = [br.acutance_common(y + np.random.default_rng(k).normal(0, 0.02, y.shape), fit, 3.0) for k in range(8)]
+    assert np.mean(noisy) == pytest.approx(clean, abs=0.008)
 
 
 def test_overshoot():

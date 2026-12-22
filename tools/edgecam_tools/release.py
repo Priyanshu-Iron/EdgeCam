@@ -19,3 +19,14 @@ def parse_version(path: Path) -> tuple[str, int]:
     """(VERSION_NAME, VERSION_CODE) of version.properties."""
     p = parse_properties(path)
     return p["VERSION_NAME"], int(p["VERSION_CODE"])
+
+
+def changelog_section(text: str, version: str) -> str:
+    """The body of the `## <version>` section, or "" when it is missing or empty."""
+    lines = text.splitlines()
+    try:
+        start = lines.index(f"## {version}") + 1
+    except ValueError:
+        return ""
+    end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end]).strip()

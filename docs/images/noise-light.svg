@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="292" viewBox="0 0 720 292" role="img" font-family="system-ui, -apple-system, 'Segoe UI', sans-serif">
+<title>Noise falls almost as far as theory allows</title>
+<text x="0" y="20" fill="#191919" font-size="17" text-anchor="start" font-weight="600">Noise falls almost as far as theory allows</text>
+<text x="0" y="43" fill="#666666" font-size="14" text-anchor="start" font-weight="400">How many times less noise after merging 8 RAW frames of a flat grey scene</text>
+<path d="M164.0 86V252" stroke="#c2c2c2"/>
+<text x="164.0" y="272" fill="#666666" font-size="13" text-anchor="middle" font-weight="400">0×</text>
+<path d="M305.7 86V252" stroke="#e7e7e7"/>
+<text x="305.7" y="272" fill="#666666" font-size="13" text-anchor="middle" font-weight="400">1×</text>
+<path d="M447.4 86V252" stroke="#e7e7e7"/>
+<text x="447.4" y="272" fill="#666666" font-size="13" text-anchor="middle" font-weight="400">2×</text>
+<path d="M589.1 86V252" stroke="#e7e7e7"/>
+<text x="589.1" y="272" fill="#666666" font-size="13" text-anchor="middle" font-weight="400">3×</text>
+<text x="152" y="114.0" fill="#191919" font-size="14" text-anchor="end" font-weight="400">ISO 1600</text>
+<path d="M164 99.0H529.9a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4H164z" fill="#257de0"/>
+<text x="575.1" y="114.0" fill="#191919" font-size="14" text-anchor="start" font-weight="600">2.61×</text>
+<text x="152" y="154.0" fill="#191919" font-size="14" text-anchor="end" font-weight="400">ISO 6400</text>
+<path d="M164 139.0H559.6a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4H164z" fill="#257de0"/>
+<text x="575.1" y="154.0" fill="#191919" font-size="14" text-anchor="start" font-weight="600">2.82×</text>
+<text x="152" y="194.0" fill="#191919" font-size="14" text-anchor="end" font-weight="400">ISO 12800</text>
+<path d="M164 179.0H563.9a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4H164z" fill="#257de0"/>
+<text x="577.9" y="194.0" fill="#191919" font-size="14" text-anchor="start" font-weight="600">2.85×</text>
+<text x="152" y="234.0" fill="#191919" font-size="14" text-anchor="end" font-weight="400">ISO 25600</text>
+<path d="M164 219.0H566.7a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4H164z" fill="#257de0"/>
+<text x="580.7" y="234.0" fill="#191919" font-size="14" text-anchor="start" font-weight="600">2.87×</text>
+<path d="M565.1 86V252" stroke="#666666" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="565.1" y="78" fill="#666666" font-size="13" text-anchor="middle" font-weight="400">√8 = 2.83×, ideal</text>
+</svg>

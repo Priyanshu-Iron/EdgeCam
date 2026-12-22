@@ -199,7 +199,7 @@ if (Test-Path $venvPython) {
     if (-not $PythonExe) { $PythonExe = Find-Python }
     Write-Host "Using Python: $PythonExe"
     Invoke-Native { & $PythonExe -m venv $venvDir }
-    Invoke-Native { & $venvPython -m pip install --disable-pip-version-check numpy tifffile pillow matplotlib pytest }
+    Invoke-Native { & $venvPython -m pip install --disable-pip-version-check -r (Join-Path $PSScriptRoot "requirements.txt") }
 }
 
 Write-Host 'Toolchain ready. Next: . .\tools\env.ps1'

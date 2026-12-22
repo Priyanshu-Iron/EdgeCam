@@ -109,7 +109,7 @@ if [[ -x "$VENV/bin/python" ]]; then
   echo "venv: already created, skipping"
 else
   python3 -m venv "$VENV"
-  "$VENV/bin/python" -m pip install --disable-pip-version-check numpy tifffile pillow matplotlib pytest
+  "$VENV/bin/python" -m pip install --disable-pip-version-check -r "$(dirname "$0")/requirements.txt"
 fi
 
 # ---- local.properties ---------------------------------------------------------

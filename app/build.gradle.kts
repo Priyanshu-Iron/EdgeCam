@@ -56,6 +56,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    sourceSets["main"].assets.srcDir("../pipeline/params/tuned")
+
     signingConfigs {
         (signing as? Signing.Release)?.let { key ->
             create("release") {

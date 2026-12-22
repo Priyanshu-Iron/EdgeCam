@@ -1,0 +1,32 @@
+{
+  "referenceRule": "sharpestAll",
+  "blurRescue": {
+    "enabled": true
+  },
+  "bracket": {
+    "enabled": false
+  },
+  "gainMap": {
+    "enabled": true,
+    "maxBoost": 4.0
+  },
+  "finish": {
+    "brightnessRule": "logAverage",
+    "maxAutoGain": 64,
+    "compression": 6,
+    "contrast": 0.25,
+    "sharpenAmount": 0.3,
+    "whiteBalance": {
+      "mode": "night"
+    },
+    "night": {
+      "enabled": true
+    },
+    "sharpenSigma": 1.4,
+    "shadingStrength": 0.8
+  },
+  "merge": {
+    "temporalStrength": 16.0,
+    "spatialStrength": 1.0
+  }
+}

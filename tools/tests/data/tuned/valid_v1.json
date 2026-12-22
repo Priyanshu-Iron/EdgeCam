@@ -1,0 +1,37 @@
+{
+  "createdAt": "2026-01-01T00:00:00Z",
+  "heldOut": {
+    "hdr": "accepted",
+    "night": "accepted"
+  },
+  "heldOutBursts": [],
+  "inputsSha256": null,
+  "modes": {
+    "hdr": {
+      "finish": {
+        "sharpenAmount": 0.45,
+        "sharpenSigma": 0.8
+      },
+      "merge": {
+        "spatialStrength": 2.0,
+        "temporalStrength": 4.0
+      }
+    },
+    "night": {
+      "finish": {
+        "shadingStrength": 0.8,
+        "sharpenAmount": 0.3,
+        "sharpenSigma": 1.4
+      },
+      "merge": {
+        "spatialStrength": 1.0,
+        "temporalStrength": 16.0
+      }
+    }
+  },
+  "pipelineVersion": null,
+  "rule": "test fixture, not a measurement",
+  "schemaVersion": 1,
+  "tuningBursts": [],
+  "version": 1
+}

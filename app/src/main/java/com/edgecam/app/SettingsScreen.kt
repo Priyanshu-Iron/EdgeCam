@@ -35,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -192,13 +193,12 @@ private fun RecentPhotos() {
     val context = LocalContext.current
     var flow by remember { mutableStateOf<StateFlow<List<JobRecord>>?>(null) }
     LaunchedEffect(Unit) { flow = withContext(Dispatchers.IO) { ProcessingHub.get(context).jobs } }
+    val tuned by produceState("") { value = withContext(Dispatchers.IO) { TunedOverlay.get(context).label } }
     val jobs by (flow ?: return).collectAsStateWithLifecycle()
-    if (jobs.isEmpty()) {
-        Text("No photos yet. Take one, then come back to see how it was made.", Modifier.padding(20.dp))
-        return
-    }
     val time = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+        item { Text(tuned, Modifier.padding(top = 14.dp), style = MaterialTheme.typography.bodySmall) }
+        if (jobs.isEmpty()) item { Text("No photos yet. Take one, then come back to see how it was made.", Modifier.padding(top = 14.dp)) }
         items(jobs.take(SHOWN_JOBS), key = { it.jobId }) { job ->
             Column(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 val mode = CaptureMode.entries.firstOrNull { it.style?.jobMode == job.mode } ?: CaptureMode.HDR
@@ -270,7 +270,7 @@ private fun PageLink(label: String, hint: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SettingSwitch(label: String, hint: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+internal fun SettingSwitch(label: String, hint: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     val p = LocalPalette.current
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(checked, role = Role.Switch, onValueChange = onChange).padding(vertical = 8.dp),

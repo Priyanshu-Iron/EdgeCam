@@ -1,6 +1,9 @@
 package com.edgecam.core.jobs
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.io.File
 import java.nio.file.Files
@@ -35,11 +38,19 @@ class JobStoreTest {
             ultraHdr = true, framesUsed = 8, longFrame = true, ringFps = 29.5, peakRssBytes = 123456789012L, thermalStatus = 2,
             warnings = listOf("w1", "w2"), error = "e",
             timings = JobTimings(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11),
-            pipelineReport = buildJsonObject { put("referenceRule", "nearestShutter3") },
+            pipelineReport = buildJsonObject { put("referenceRule", "nearestShutter3") }, tunedParamsVersion = 1,
         )
         store.write(r)
         assertEquals(listOf(r), store.all())
         assertEquals(emptyList(), store.problems)
+    }
+
+    @Test fun readsRecordsFromBeforeTunedParams() {
+        val store = JobStore(dir)
+        store.write(sampleJob("old"))
+        val file = File(dir, "old.json")
+        file.writeText(JsonObject(Json.parseToJsonElement(file.readText()).jsonObject - "tunedParamsVersion").toString())
+        assertEquals(listOf(sampleJob("old")), store.all())
     }
 
     @Test fun sortsAndSkipsBadFiles() {

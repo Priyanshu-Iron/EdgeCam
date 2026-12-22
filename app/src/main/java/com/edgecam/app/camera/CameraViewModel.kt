@@ -14,6 +14,7 @@ import android.view.Surface
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.edgecam.app.CameraGate
+import com.edgecam.app.TunedOverlay
 import com.edgecam.camera.CameraRoles
 import com.edgecam.camera.CharacteristicsDumper
 import com.edgecam.camera.hdr.HdrBurstWriter
@@ -506,7 +507,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val nowMs = System.currentTimeMillis()
             val newestBase = shot.frames.lastOrNull { it.payload.entry.bracketRole != "long" } ?: shot.frames.last()
             val result = newestBase.payload.result
-            record = JobRecord(
+            val untuned = JobRecord(
                 jobId = withContext(Dispatchers.IO) { jobIds.newJobId(nowMs) },
                 createdAtMs = nowMs,
                 state = JobState.QUEUED,
@@ -527,6 +528,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 warnings = shot.warnings,
                 timings = JobTimings(shutterNs = shot.shutterNs, longFrameNs = shot.longFrameNs, framesReadyNs = shot.framesReadyNs),
             )
+            record = withContext(Dispatchers.IO) { TunedOverlay.get(context).apply(untuned, ns) }
             input = if (folderPath) null else ShotInput(
                 manifestJson = BurstManifestJson.encode(shot.manifest),
                 colorJson = DngColor.toJson(shot.color),

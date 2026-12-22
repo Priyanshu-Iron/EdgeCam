@@ -1,0 +1,9 @@
+bad_schema.json	unsupported schemaVersion 2
+bad_version.json	version is not a non-negative integer
+bad_mode.json	unknown mode astro
+bad_key.json	key finish.compression not tunable
+shading_in_hdr.json	finish.shadingStrength not tunable in hdr
+out_of_range.json	merge.temporalStrength 40.0 outside 4.0..16.0
+text_value.json	merge.temporalStrength is not a finite number
+missing_modes.json	modes is not an object
+not_json.json	not valid JSON

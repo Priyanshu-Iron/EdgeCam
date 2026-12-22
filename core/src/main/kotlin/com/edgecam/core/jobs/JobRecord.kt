@@ -37,4 +37,6 @@ data class JobRecord(
     val warnings: List<String> = emptyList(), val error: String? = null,
     val timings: JobTimings = JobTimings(), val pipelineReport: JsonElement? = null,
     val nightPlan: JsonElement? = null,
+    /** Version of the tuned parameters file in [paramsJson]; null when untuned or from before M7. */
+    val tunedParamsVersion: Int? = null,
 )

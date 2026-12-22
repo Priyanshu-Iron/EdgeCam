@@ -16,6 +16,8 @@ data class HdrSettings(
     val keepInputBurst: Boolean = false,
     val hotPath: HotPath = DEFAULT_HOT_PATH,
     val maxBoost: Double = 4.0,
+    /** Mains frequency for [antiBanding]: 50, 60, or 0 for off. */
+    val lightingHz: Int = 50,
 ) {
     companion object {
         val DEFAULT_HOT_PATH = HotPath.MEMORY

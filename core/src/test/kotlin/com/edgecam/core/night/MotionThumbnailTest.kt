@@ -16,6 +16,16 @@ class MotionThumbnailTest {
     }
 
     @Test
+    fun readsUnsignedSamplesFromIndexZeroAndSkipsLeftoverColumns() {
+        val b = ByteBuffer.allocateDirect(10 * 4 * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (y in 0 until 4) for (x in 0 until 10) b.putShort((y * 10 + x) * 2, (if (x < 4) 60_000 else if (x < 8) 100 * y else 9_999).toShort())
+        b.position(6)
+        val t = MotionThumbnail.fromRaw16(b, 10, 4, floatArrayOf(0f, 0f, 0f, 0f), 0L)
+        assertEquals(listOf(60_000f, 150f), t.pixels.toList())
+        assertEquals(6, b.position())
+    }
+
+    @Test
     fun oddSizeDropsLeftover() {
         val b = ByteBuffer.allocate(10 * 9 * 2).order(ByteOrder.LITTLE_ENDIAN)
         val t = MotionThumbnail.fromRaw16(b, 10, 9, floatArrayOf(0f, 0f, 0f, 0f), 0L)

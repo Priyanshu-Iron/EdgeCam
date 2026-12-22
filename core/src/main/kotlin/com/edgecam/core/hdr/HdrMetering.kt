@@ -44,7 +44,26 @@ data class HdrPlan(
     val exposureLimited: Boolean,
 ) : CapturePlan
 
-class HdrMetering(private val limits: SensorLimits, private val tuning: HdrTuning = HdrTuning()) {
+/**
+ * Mains lamps pulse at twice [lightingHz]. A rolling shutter shows moving bands unless every row integrates whole
+ * pulses, so this shortens the exposure to the nearest whole number and raises ISO to match. Exposures shorter than one
+ * pulse (daylight) stay as they are. The 20 us slack accepts a sensor that runs just above 30 fps at 60 Hz.
+ */
+fun ExposurePart.antiBanding(lightingHz: Int, limits: SensorLimits): ExposurePart {
+    if (lightingHz != 50 && lightingHz != 60) return this
+    val pulseNs = 500_000_000.0 / lightingHz
+    val pulses = ((exposureNs + 20_000) / pulseNs).toLong()
+    val duration = min(exposureNs, (pulses * pulseNs).roundToLong())
+    if (pulses == 0L || duration == exposureNs || duration < limits.exposureMinNs) return this
+    val sensitivity = (product / duration).roundToLong().coerceIn(limits.isoMin.toLong(), limits.isoMax.toLong())
+    return ExposurePart(duration, sensitivity.toInt())
+}
+
+class HdrMetering(
+    private val limits: SensorLimits,
+    private val tuning: HdrTuning = HdrTuning(),
+    private val lightingHz: Int = 0,
+) {
     private class Split(val part: ExposurePart, val limited: Boolean)
 
     private fun log2(x: Double) = ln(x) / ln(2.0)
@@ -52,9 +71,9 @@ class HdrMetering(private val limits: SensorLimits, private val tuning: HdrTunin
     private fun split(e: Double, tCap: Long): Split {
         val cap = min(tCap, limits.exposureMaxNs)
         val t = (e / limits.isoMin).roundToLong().coerceIn(limits.exposureMinNs, max(limits.exposureMinNs, cap))
-        val isoRaw = (e / t).roundToLong()
-        val iso = isoRaw.coerceIn(limits.isoMin.toLong(), limits.isoMax.toLong()).toInt()
-        return Split(ExposurePart(t, iso), isoRaw > limits.isoMax)
+        val iso = (e / t).roundToLong().coerceIn(limits.isoMin.toLong(), limits.isoMax.toLong()).toInt()
+        val part = ExposurePart(t, iso).antiBanding(lightingHz, limits)
+        return Split(part, (e / part.exposureNs).roundToLong() > limits.isoMax)
     }
 
     fun plan(stats: MeteringStats, current: ExposurePart, bracket: Boolean): HdrPlan {

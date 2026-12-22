@@ -3,6 +3,7 @@ package com.edgecam.core.night
 import com.edgecam.core.hdr.ExposurePart
 import com.edgecam.core.hdr.MeteringStats
 import com.edgecam.core.hdr.SensorLimits
+import com.edgecam.core.hdr.antiBanding
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.ln
@@ -10,7 +11,11 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 
-class NightPlanner(private val limits: SensorLimits, private val tuning: NightTuning = NightTuning()) {
+class NightPlanner(
+    private val limits: SensorLimits,
+    private val tuning: NightTuning = NightTuning(),
+    private val lightingHz: Int = 0,
+) {
     private fun log2(x: Double) = ln(x) / ln(2.0)
 
     fun plan(stats: MeteringStats, current: ExposurePart, motion: MotionEstimate, maxFrames: Int = tuning.maxFrames): NightPlan {
@@ -44,7 +49,8 @@ class NightPlanner(private val limits: SensorLimits, private val tuning: NightTu
             (eAuto / limits.isoMin).coerceIn(limits.exposureMinNs.toDouble(), min(limits.rawMinFrameDurationNs, limits.exposureMaxNs).toDouble()),
         )
         val isoVf = Math.round(eAuto / tVf).coerceIn(limits.isoMin.toLong(), limits.isoMax.toLong()).toInt()
-        val need = 100 * eAuto / (tVf.toDouble() * isoVf)
+        val viewfinder = ExposurePart(tVf, isoVf).antiBanding(lightingHz, limits)
+        val need = 100 * eAuto / viewfinder.product
         val boost = if (limits.boostSupported) Math.round(need).coerceIn(limits.boostMin.toLong(), limits.boostMax.toLong()).toInt() else 100
         val k = 2.0.pow(1.0 / 3)
         val darker = (!limits.boostSupported && need > 100 * k) || need > limits.boostMax * k
@@ -52,7 +58,7 @@ class NightPlanner(private val limits: SensorLimits, private val tuning: NightTu
         return NightPlan(
             frame = ExposurePart(exp, iso), frames = frames, frameDurationNs = frameDuration, captureNs = frames * frameDuration,
             tripod = still, motionLimited = motionLimited, exposureLimited = exposureLimited, deficit = deficit, autoProduct = eAuto,
-            motion = motion, viewfinder = ExposurePart(tVf, isoVf), viewfinderFrameDurationNs = limits.rawMinFrameDurationNs,
+            motion = motion, viewfinder = viewfinder, viewfinderFrameDurationNs = limits.rawMinFrameDurationNs,
             previewBoost = boost, viewfinderDarker = darker,
         )
     }

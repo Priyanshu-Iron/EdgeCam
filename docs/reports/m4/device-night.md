@@ -23,3 +23,15 @@ An HDR buffer assertion sampled two outstanding frames during streaming. The tes
 ## Live preview and mode switching
 
 The first activity test timed out while the phone was locked. After unlocking, `CameraModeTest.switchesWithLivePreview` passed in 4.264 seconds. The test launched the installed app with a live preview, switched between HDR and Night through the activity's view model, then restored the starting mode. It verified shutter readiness at each step and checked that Night displayed a capture plan and duration in the UI state. It did not simulate taps or swipes or save a photo.
+
+## Later fixes on the same day
+
+These replace the finite-burst capture described above.
+
+| Problem | Cause | Before | After |
+| --- | --- | --- | --- |
+| Moving light bands in the idle preview | 33.3 ms exposures under 50 Hz lighting cover 3.33 light pulses | Median frame-to-frame band change 5.13 code values (HDR) | 0.03 in HDR and in Night, with 30 ms exposures at the same mean brightness |
+| Night photo failed with "Only 2 of 6 burst frames arrived" | The camera drops requests of a finite burst when the exposure changes | Failed in every run, with flicker reduction on or off | All planned frames arrived in every run (6, 6, 7 and 15 frames) |
+| Night preview black after opening | Motion metering took 1.2 to 3 s per metered frame on the camera thread in the debug build, which delayed the exposure request | About 8 s or longer at 10 ms, ISO 100 | Metered exposure applied about 1 s after launch |
+
+Night now repeats one tagged request until its frames arrive, like Super Res and Astro, and discards the first three frames while focus settles. A capture of six 250 ms frames takes about 5.1 s. The earlier finite burst took 2.35 s when it succeeded. The band change is measured on 10 s screen recordings of one static indoor scene. Lighting at 60 Hz was not tested on the phone.

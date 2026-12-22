@@ -74,7 +74,7 @@ Tap a mode or swipe horizontally on the viewfinder. The app remembers the last m
 | Super Res (experimental) | Frame the 2× preview. Use a stationary subject and a steady handheld grip in good light. | Reconstructs the center crop from up to eight RAW frames. Very little inter-frame movement limits recoverable detail. |
 | Astro (experimental) | Point at the sky from a tripod. Focus is set to infinity on adjustable lenses. | Combines up to twelve exposures of at most 250 ms each. It uses star matches for small shifts and rotations, with fixed alignment when matches are insufficient. |
 
-**Processing** controls the shared frame limit and input retention for the three post-shutter modes. Night has handheld and tripod budgets, shadow color smoothing (0 to 4) and sharpening (0 to 60%). Blur rescue applies to Night and Super Res. HDR and Night each have a RAW preference. Super Res and Astro save JPEGs. The burst-folder processing option applies to all modes.
+**Processing** controls the shared frame limit and input retention for the three post-shutter modes. Night has handheld and tripod budgets, shadow color smoothing (0 to 4) and sharpening (0 to 60%). Blur rescue applies to Night and Super Res. HDR and Night each have a RAW preference. Super Res and Astro save JPEGs. The burst-folder processing option applies to all modes. **Light flicker reduction** matches the preview and HDR exposures to 50 Hz (default) or 60 Hz mains lighting, which prevents moving bands indoors.
 
 See the [Night device checks](docs/reports/m4/device-night.md) and [experimental mode checks](docs/reports/burst-modes.md) for measurements and limitations.
 

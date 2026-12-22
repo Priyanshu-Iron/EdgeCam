@@ -110,6 +110,16 @@ fun ProcessingScreen() {
                 }
             }
             item {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Light flicker reduction", modifier = Modifier.weight(1f))
+                    for (hz in listOf(50, 60, 0)) {
+                        OutlinedButton(enabled = s.lightingHz != hz, onClick = { update { it.copy(lightingHz = hz) } }) {
+                            Text(if (hz == 0) "Off" else "$hz Hz")
+                        }
+                    }
+                }
+            }
+            item {
                 Text(
                     "Frame pool: ${PoolSizing.capacity(s.baseFrames, night?.maxFrames ?: 15)} RAW buffers. The camera uses these settings when it reopens.",
                     style = MaterialTheme.typography.bodySmall,

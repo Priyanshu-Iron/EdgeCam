@@ -17,18 +17,25 @@ object MotionThumbnail {
     fun fromRaw16(buffer: ByteBuffer, width: Int, height: Int, black: FloatArray, timestampNs: Long): Thumbnail {
         val tw = width / 4
         val th = height / 4
-        val b = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+        // Whole rows, not single samples: per-sample ByteBuffer reads took over a second per frame in a debug build.
+        val samples = buffer.duplicate().apply { clear() }.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val row = ShortArray(width)
+        val sums = IntArray(tw)
         val blackMean = if (black.isEmpty()) 0f else black.sum() / black.size
         val out = FloatArray(tw * th)
         for (j in 0 until th) {
-            for (i in 0 until tw) {
-                var sum = 0
-                for (dy in 0 until 4) {
-                    val rowByte = ((4 * j + dy) * width + 4 * i) * 2
-                    for (dx in 0 until 4) sum += b.getShort(rowByte + dx * 2).toInt() and 0xFFFF
+            sums.fill(0)
+            for (dy in 0 until 4) {
+                samples.position((4 * j + dy) * width)
+                samples.get(row)
+                var x = 0
+                for (i in 0 until tw) {
+                    sums[i] += (row[x].toInt() and 0xFFFF) + (row[x + 1].toInt() and 0xFFFF) +
+                        (row[x + 2].toInt() and 0xFFFF) + (row[x + 3].toInt() and 0xFFFF)
+                    x += 4
                 }
-                out[j * tw + i] = sum / 16f - blackMean
             }
+            for (i in 0 until tw) out[j * tw + i] = sums[i] / 16f - blackMean
         }
         return Thumbnail(tw, th, out, timestampNs)
     }

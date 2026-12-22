@@ -59,7 +59,8 @@ def _check_angle(m: float) -> float:
 
 
 def edge_mtf(roi: np.ndarray) -> dict:
-    """MTF of the single edge in `roi` (h, w): {"freq": cycles/px, "mtf", "angle_deg", "transposed"}."""
+    """MTF of the single edge in `roi` (h, w): {"freq": cycles/px, "mtf", "angle_deg", "transposed",
+    "esf": the edge spread function in quarter-pixel bins}."""
     img = np.asarray(roi, dtype=np.float64)
     if img.ndim != 2 or min(img.shape) < 16:
         raise EdgeError("region too small or not a single plane")
@@ -102,7 +103,7 @@ def edge_mtf(roi: np.ndarray) -> dict:
     mtf = spec / spec[0]
     mtf = mtf / np.maximum(np.sinc(2.0 * freq / OVERSAMPLE), 1.0 / CORRECTION_CAP)
     sel = freq <= FREQ_MAX
-    return {"freq": freq[sel], "mtf": mtf[sel], "angle_deg": angle, "transposed": transposed}
+    return {"freq": freq[sel], "mtf": mtf[sel], "angle_deg": angle, "transposed": transposed, "esf": esf}
 
 
 def mtf50(freq: np.ndarray, mtf: np.ndarray) -> float | None:

@@ -1,0 +1,603 @@
+{
+ "schemaVersion": 1,
+ "sessions": [
+  {
+   "id": "T",
+   "title": "Tuning",
+   "when": "Any evening, on a different day from B1, before it",
+   "durationMin": 30,
+   "marks": true,
+   "before": [
+    "EdgeCam only; no identification shots are needed. Turn on Keep input burst.",
+    "Handheld, standing with the lens 100 cm from the chart wall.",
+    "Room dark except one lamp: curtains closed, screens dimmed and turned away. Lamp at 45 degrees to one side.",
+    "Lux: hold the meter at the chart centre, facing the camera. Move or dim the lamp until it reads the target within 15%. Read it before and after each setup; if it drifted by more than 10%, repeat the setup.",
+    "Shoot 4 HDR photos, then 4 Night photos at each light level. No tap to focus or expose. Flash off."
+   ],
+   "after": [
+    "Turn off Keep input burst after the agent has pulled the bursts."
+   ]
+  },
+  {
+   "id": "B1",
+   "title": "Chart at four light levels",
+   "when": "Dark room",
+   "durationMin": 75,
+   "marks": true,
+   "before": [
+    "Print everything at 100% scale. Set stock and GCam to defaults except: JPEG output, watermark off, location off. Write down the GCam port's name, version and configuration, and the ColorChecker's purchase year.",
+    "EdgeCam: tuned params installed and calibration pushed. Turn on Keep input burst and RAW only where a setup says so.",
+    "Identification shots: one photo of anything in stock, then one in GCam, then one in EdgeCam, in that order, before the first setup.",
+    "Phone on the tripod clamp, lens 80 cm from the chart and level with its centre, square to the wall: the chart's four black squares form a rectangle in the viewfinder. Same position for 2x.",
+    "Room dark except one lamp: curtains closed, screens dimmed and turned away. Lamp at 45 degrees to one side.",
+    "Lux: hold the meter at the chart centre, facing the camera. Move or dim the lamp until it reads the target within 15%. Read it before and after each setup; if it drifted by more than 10%, repeat the setup.",
+    "Keep the app order printed for each setup. Wait until an app has saved before its next shot. No tap to focus or expose. Flash off."
+   ],
+   "after": [
+    "Open each app's last photo and check that the chart is in frame and sharp.",
+    "Tell the agent the session is over so that it can check the counts and pull the photos."
+   ]
+  },
+  {
+   "id": "B2",
+   "title": "Dynamic range and highlights",
+   "when": "Daytime",
+   "durationMin": 30,
+   "marks": true,
+   "before": [
+    "Print everything at 100% scale. Set stock and GCam to defaults except: JPEG output, watermark off, location off. Write down the GCam port's name, version and configuration, and the ColorChecker's purchase year.",
+    "EdgeCam: tuned params installed and calibration pushed. Turn on Keep input burst and RAW only where a setup says so.",
+    "Identification shots: one photo of anything in stock, then one in GCam, then one in EdgeCam, in that order, before the first setup.",
+    "For WEDGE-CAL and DR put up the two wedge sheets as in the layout below; WINDOW needs a window filling about a third of the frame and an unlit room.",
+    "Lux: hold the meter against the middle of each wedge sheet, facing the camera. Read it before and after each setup; if it drifted by more than 10%, repeat the setup.",
+    "Keep the app order printed for each setup. Wait until an app has saved before its next shot. No tap to focus or expose. Flash off."
+   ],
+   "after": [
+    "Open each app's last photo and check that the chart is in frame and sharp.",
+    "Tell the agent the session is over so that it can check the counts and pull the photos.",
+    "Turn RAW off again."
+   ]
+  },
+  {
+   "id": "B3",
+   "title": "Moving pendulum and handheld",
+   "when": "Dark room",
+   "durationMin": 75,
+   "marks": true,
+   "before": [
+    "Print everything at 100% scale. Set stock and GCam to defaults except: JPEG output, watermark off, location off. Write down the GCam port's name, version and configuration, and the ColorChecker's purchase year.",
+    "EdgeCam: tuned params installed and calibration pushed. Turn on Keep input burst and RAW only where a setup says so.",
+    "Identification shots: one photo of anything in stock, then one in GCam, then one in EdgeCam, in that order, before the first setup.",
+    "Phone on the tripod clamp, lens 80 cm from the chart and level with its centre, square to the wall: the chart's four black squares form a rectangle in the viewfinder. Same position for 2x.",
+    "Room dark except one lamp: curtains closed, screens dimmed and turned away. Lamp at 45 degrees to one side.",
+    "Lux: hold the meter at the chart centre, facing the camera. Move or dim the lamp until it reads the target within 15%. Read it before and after each setup; if it drifted by more than 10%, repeat the setup.",
+    "Keep the app order printed for each setup. Wait until an app has saved before its next shot. No tap to focus or expose. Flash off.",
+    "Pendulum setups: hold the object at the taped mark and let go when you press the shutter, the same way for every shot."
+   ],
+   "after": [
+    "Open each app's last photo and check that the chart is in frame and sharp.",
+    "Tell the agent the session is over so that it can check the counts and pull the photos."
+   ]
+  },
+  {
+   "id": "B4",
+   "title": "Astro, covered lens and heat",
+   "when": "Clear moonless night, away from lights",
+   "durationMin": 90,
+   "marks": false,
+   "before": [
+    "Print everything at 100% scale. Set stock and GCam to defaults except: JPEG output, watermark off, location off. Write down the GCam port's name, version and configuration, and the ColorChecker's purchase year.",
+    "EdgeCam: tuned params installed and calibration pushed. Turn on Keep input burst and RAW only where a setup says so.",
+    "Identification shots: one photo of anything in stock, then one in GCam, then one in EdgeCam, in that order, before the first setup.",
+    "No computer is present, so shots are matched to setups by their order: keep exactly to this list and note any extra shot.",
+    "Thermal log: in EdgeCam's Developer tab switch on Thermal log before the first photo of this session and leave it running to the end.",
+    "Phone on the tripod for the whole session. Wait until an app has saved before its next shot. No tap to focus or expose. Flash off."
+   ],
+   "after": [
+    "Tap Stop in the thermal log's notification.",
+    "At home, look through the contact sheet with the agent and correct any shot matched to the wrong setup."
+   ]
+  }
+ ],
+ "setups": [
+  {
+   "id": "T50",
+   "session": "T",
+   "light": "50 lux",
+   "lux": [
+    50
+   ],
+   "support": "Handheld",
+   "distanceCm": 100,
+   "modes": {
+    "stock": null,
+    "gcam": null,
+    "edgecam": "4 HDR, then 4 Night"
+   },
+   "shots": {
+    "edgecam": 8,
+    "stock": 0,
+    "gcam": 0
+   },
+   "metrics": [
+    "tuning"
+   ],
+   "notes": "Keep input burst on.",
+   "keepInputBurst": true,
+   "raw": false
+  },
+  {
+   "id": "T10",
+   "session": "T",
+   "light": "10 lux",
+   "lux": [
+    10
+   ],
+   "support": "Handheld",
+   "distanceCm": 100,
+   "modes": {
+    "stock": null,
+    "gcam": null,
+    "edgecam": "4 HDR, then 4 Night"
+   },
+   "shots": {
+    "edgecam": 8,
+    "stock": 0,
+    "gcam": 0
+   },
+   "metrics": [
+    "tuning"
+   ],
+   "notes": "Keep input burst on.",
+   "keepInputBurst": true,
+   "raw": false
+  },
+  {
+   "id": "T3",
+   "session": "T",
+   "light": "3 lux",
+   "lux": [
+    3
+   ],
+   "support": "Handheld",
+   "distanceCm": 100,
+   "modes": {
+    "stock": null,
+    "gcam": null,
+    "edgecam": "4 HDR, then 4 Night"
+   },
+   "shots": {
+    "edgecam": 8,
+    "stock": 0,
+    "gcam": 0
+   },
+   "metrics": [
+    "tuning"
+   ],
+   "notes": "Keep input burst on.",
+   "keepInputBurst": true,
+   "raw": false
+  },
+  {
+   "id": "C100-1x",
+   "session": "B1",
+   "light": "100 lux",
+   "lux": [
+    100
+   ],
+   "support": "Tripod",
+   "distanceCm": 80,
+   "modes": {
+    "stock": "Photo",
+    "gcam": "Camera",
+    "edgecam": "HDR"
+   },
+   "shots": {
+    "edgecam": 3,
+    "stock": 3,
+    "gcam": 3
+   },
+   "metrics": [
+    "chart",
+    "checker"
+   ],
+   "notes": "",
+   "keepInputBurst": false,
+   "raw": false
+  },
+  {
+   "id": "C100-2x",
+   "session": "B1",
+   "light": "100 lux",
+   "lux": [
+    100
+   ],
+   "support": "Tripod",
+   "distanceCm": 80,
+   "modes": {
+    "stock": "Photo, 2x",
+    "gcam": "Camera, 2x",
+    "edgecam": "SUPER RES 2x"
+   },
+   "shots": {
+    "edgecam": 3,
+    "stock": 3,
+    "gcam": 3
+   },
+   "metrics": [
+    "chart",
+    "checker"
+   ],
+   "notes": "Do not move the phone: zoom in the app only.",
+   "keepInputBurst": false,
+   "raw": false
+  },
+  {
+   "id": "C20-photo",
+   "session": "B1",
+   "light": "20 lux",
+   "lux": [
+    20
+   ],
+   "support": "Tripod",
+   "distanceCm": 80,
+   "modes": {
+    "stock": "Photo",
+    "gcam": "Camera",
+    "edgecam": "HDR"
+   },
+   "shots": {
+    "edgecam": 3,
+    "stock": 3,
+    "gcam": 3
+   },
+   "metrics": [
+    "chart",
+    "checker"
+   ],
+   "notes": "",
+   "keepInputBurst": false,
+   "raw": false
+  },
+  {
+   "id": "C5-photo",
+   "session": "B1",
+   "light": "5 lux",
+   "lux": [
+    5
+   ],
+   "support": "Tripod",
+   "distanceCm": 80,
+   "modes": {
+    "stock": "Photo",
+    "gcam": "Camera",
+    "edgecam": "HDR"
+   },
+   "shots": {
+    "edgecam": 3,
+    "stock": 3,
+    "gcam": 3
+   },
+   "metrics": [
+    "chart",
+    "checker"
+   ],
+   "notes": "If the stock app switches to night by itself, leave it.",
+   "keepInputBurst": false,
+   "raw": false
+  },
+  {
+   "id": "C5-night",
+   "session": "B1",
+   "light": "5 lux",
+   "lux": [
+    5
+   ],
+   "support": "Tripod",
+   "distanceCm": 80,
+   "modes": {
+    "stock": "Night Vision",
+    "gcam": "Night Sight",
+    "edgecam": "Night"
+   },
+   "shots": {
+    "edgecam": 3,
+    "stock": 3,
+    "gcam": 3
+   },
+   "metrics": [
+    "chart",
+    "checker"
+   ],
+   "notes": "",
+   "keepInputBurst": false,
+   "raw": false
+  },
+  {
+   "id": "C1-photo",
+   "session": "B1",
+   "light": "1 lux",
+   "lux": [
+    1
+   ],
+   "support": "Tripod",
+   "distanceCm": 80,
+   "modes": {
+    "stock": "Photo",
+    "gcam": "Camera",
+    "edgecam": "HDR"
+   },
+   "shots": {
+    "edgecam": 3,
+    "stock": 3,
+    "gcam": 3
+   },
+   "metrics": [
+    "chart",
+    "checker"
+   ],
+   "notes": "If the stock app switches to night by itself, leave it.",
+   "keepInputBurst": false,
+   "raw": false
+  },
+  {
+   "id": "C1-night",
+   "session": "B1",
+   "light": "1 lux",
+   "lux": [
+    1
+   ],
+   "support": "Tripod",
+   "distanceCm": 80,
+   "modes": {
+    "stock": "Night Vision",
+    "gcam": "Night Sight",
+    "edgecam": "Night"
+   },
+   "shots": {
+    "edgecam": 3,
+    "stock": 3,
+    "gcam": 3
+   },
+   "metrics": [
+    "chart",
+    "checker"
+   ],
+   "notes": "Write down the meter's smallest step.",
+   "keepInputBurst": false,
+   "raw": false
+  },
+  {
+   "id": "WEDGE-CAL",
+   "session": "B2",
+   "light": "one lamp on both wedge sheets, about 200 lux on each",
+   "lux": [
+    200
+   ],
+   "support": "Tripod",
+   "distanceCm": 80,
+   "modes": {
+    "stock": null,
+    "gcam": null,
+    "edgecam": "HDR with RAW on"
+   },
+   "shots": {
+    "edgecam": 2,
+    "stock": 0,
+    "gcam": 0
+   },
+   "metrics": [
+    "wedgeCalibration"
+   ],
+   "notes": "Turn RAW on. The light must be even across both sheets.",
+   "keepInputBurst": false,
+   "raw": true
+  },
+  {
+   "id": "DR",
+   "session": "B2",
+   "light": "left sheet at least 1000 lux, right sheet at most 1/64 of the left",
+   "lux": [
+    1000,
+    15
+   ],
+   "support": "Tripod",
+   "distanceCm": 80,
+   "modes": {
+    "stock": "Photo",
+    "gcam": "Camera",
+    "edgecam": "HDR"
+   },
+   "shots": {
+    "edgecam": 3,
+    "stock": 3,
+    "gcam": 3
+   },
+   "metrics": [
+    "wedge"
+   ],
+   "notes": "Turn RAW off. Read and give the agent the lux of both sheets.",
+   "keepInputBurst": false,
+   "raw": false
+  },
+  {
+   "id": "WINDOW",
+   "session": "B2",
+   "light": "daylight through a window, room unlit",
+   "lux": [],
+   "support": "Tripod",
+   "distanceCm": 0,
+   "modes": {
+    "stock": "Photo",
+    "gcam": "Camera",
+    "edgecam": "HDR"
+   },
+   "shots": {
+    "edgecam": 3,
+    "stock": 3,
+    "gcam": 3
+   },
+   "metrics": [
+    "clipping"
+   ],
+   "notes": "The window fills about a third of the frame.",
+   "keepInputBurst": false,
+   "raw": false
+  },
+  {
+   "id": "GHOST-PHOTO",
+   "session": "B3",
+   "light": "100 lux, pendulum",
+   "lux": [
+    100
+   ],
+   "support": "Tripod",
+   "distanceCm": 80,
+   "modes": {
+    "stock": "Photo",
+    "gcam": "Camera",
+    "edgecam": "HDR"
+   },
+   "shots": {
+    "edgecam": 10,
+    "stock": 10,
+    "gcam": 10
+   },
+   "metrics": [
+    "ghosts"
+   ],
+   "notes": "Pendulum swinging in every shot.",
+   "keepInputBurst": false,
+   "raw": false
+  },
+  {
+   "id": "GHOST-NIGHT",
+   "session": "B3",
+   "light": "5 lux, pendulum",
+   "lux": [
+    5
+   ],
+   "support": "Tripod",
+   "distanceCm": 80,
+   "modes": {
+    "stock": "Night Vision",
+    "gcam": "Night Sight",
+    "edgecam": "Night"
+   },
+   "shots": {
+    "edgecam": 10,
+    "stock": 10,
+    "gcam": 10
+   },
+   "metrics": [
+    "ghosts"
+   ],
+   "notes": "Pendulum swinging in every shot.",
+   "keepInputBurst": false,
+   "raw": false
+  },
+  {
+   "id": "KEEPER",
+   "session": "B3",
+   "light": "5 lux, chart wall without the pendulum",
+   "lux": [
+    5
+   ],
+   "support": "Handheld",
+   "distanceCm": 80,
+   "modes": {
+    "stock": "Night Vision",
+    "gcam": "Night Sight",
+    "edgecam": "Night"
+   },
+   "shots": {
+    "edgecam": 20,
+    "stock": 20,
+    "gcam": 20
+   },
+   "metrics": [
+    "keeper"
+   ],
+   "notes": "Take the phone off the tripod and stand at about 80 cm. Lower the phone between shots.",
+   "keepInputBurst": false,
+   "raw": false
+  },
+  {
+   "id": "ASTRO-SKY",
+   "session": "B4",
+   "light": "clear moonless sky, away from lights",
+   "lux": [],
+   "support": "Tripod",
+   "distanceCm": 0,
+   "modes": {
+    "stock": "Night Vision, longest tripod option",
+    "gcam": "Night Sight (astrophotography)",
+    "edgecam": "Astro"
+   },
+   "shots": {
+    "edgecam": 3,
+    "stock": 3,
+    "gcam": 3
+   },
+   "metrics": [
+    "stars"
+   ],
+   "notes": "Same framing for all three apps.",
+   "keepInputBurst": false,
+   "raw": false
+  },
+  {
+   "id": "ASTRO-CAP",
+   "session": "B4",
+   "light": "lens covered with black tape and a folded cloth",
+   "lux": [],
+   "support": "Tripod",
+   "distanceCm": 0,
+   "modes": {
+    "stock": "Night Vision, longest tripod option",
+    "gcam": "Night Sight (astrophotography)",
+    "edgecam": "Astro"
+   },
+   "shots": {
+    "edgecam": 1,
+    "stock": 1,
+    "gcam": 1
+   },
+   "metrics": [
+    "hotPixels"
+   ],
+   "notes": "EdgeCam: Keep input burst on for this shot, off again afterwards.",
+   "keepInputBurst": true,
+   "raw": false
+  },
+  {
+   "id": "THERMAL",
+   "session": "B4",
+   "light": "sky, continuous captures for 15 minutes per app",
+   "lux": [],
+   "support": "Tripod",
+   "distanceCm": 0,
+   "modes": {
+    "stock": "Night Vision, longest tripod option",
+    "gcam": "Night Sight (astrophotography)",
+    "edgecam": "Astro"
+   },
+   "shots": {
+    "edgecam": 1,
+    "stock": 1,
+    "gcam": 1
+   },
+   "metrics": [
+    "temperature"
+   ],
+   "notes": "Tap Next phase in the thermal log's notification at the start of each app's 15 minutes. Start an app only when the battery temperature shown there is within 2 degrees C of the first app's start. The order is fixed.",
+   "keepInputBurst": false,
+   "raw": false,
+   "order": [
+    "edgecam",
+    "stock",
+    "gcam"
+   ]
+  }
+ ]
+}

@@ -66,13 +66,15 @@ def pipeline(t: dict) -> str:
 
 
 def icon() -> str:
-    """The launcher icon, from its Android drawable."""
-    source = (ROOT / "app/src/main/res/drawable/lens_aperture.xml").read_text()
-    paths = re.findall(r'(?:android:rotation="(\d+)">\s*)?<path android:fillColor="(#\w+)" android:pathData="([^"]+)"', source)
-    body = "\n".join(f'<path fill="{c}" d="{d}" transform="rotate({r or 0} 54 54)"/>' for r, c, d in paths)
-    return ('<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="13 13 82 82" role="img">\n<title>EdgeCam</title>\n'
-            '<defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#173048"/><stop offset="1" stop-color="#050912"/></linearGradient></defs>\n'
-            f'<rect x="13" y="13" width="82" height="82" rx="20" fill="url(#g)"/>\n{body}\n</svg>\n')
+    """The launcher icon, from its Android drawables."""
+    drawable = ROOT / "app/src/main/res/drawable"
+    background = re.search(r'android:color="(#\w+)"', (drawable / "icon_background.xml").read_text())[1]
+    names = {"fillColor": "fill", "strokeColor": "stroke", "strokeWidth": "stroke-width", "pathData": "d"}
+    paths = [{names[k]: v for k, v in re.findall(r'android:(\w+)="([^"]+)"', p)}
+             for p in re.findall(r"<path ([^>]+)/>", (drawable / "icon_mark.xml").read_text())]
+    body = "\n".join("<path " + " ".join(f'{k}="{v}"' for k, v in {"fill": "none", **p}.items()) + "/>" for p in paths)
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="18 18 72 72" role="img">\n<title>EdgeCam</title>\n'
+            f'<rect x="18" y="18" width="72" height="72" rx="17" fill="{background}"/>\n{body}\n</svg>\n')
 
 
 def main() -> None:

@@ -1,5 +1,5 @@
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@drawable/lens_background" />
-    <foreground android:drawable="@drawable/lens_aperture" />
-    <monochrome android:drawable="@drawable/lens_aperture" />
+    <background android:drawable="@drawable/icon_background" />
+    <foreground android:drawable="@drawable/icon_mark" />
+    <monochrome android:drawable="@drawable/icon_mark" />
 </adaptive-icon>

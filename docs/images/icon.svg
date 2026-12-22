@@ -1,12 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="13 13 82 82" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="18 18 72 72" role="img">
 <title>EdgeCam</title>
-<defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="#173048"/><stop offset="1" stop-color="#050912"/></linearGradient></defs>
-<rect x="13" y="13" width="82" height="82" rx="20" fill="url(#g)"/>
-<path fill="#FFBC54" d="M40.5,28.32 A29,29 0,0 1,67.5,28.32 L59,43 L49,43 Z" transform="rotate(0 54 54)"/>
-<path fill="#FFE3AA" d="M40.5,28.32 A29,29 0,0 1,67.5,28.32 L59,43 L49,43 Z" transform="rotate(60 54 54)"/>
-<path fill="#FFF7DB" d="M40.5,28.32 A29,29 0,0 1,67.5,28.32 L59,43 L49,43 Z" transform="rotate(120 54 54)"/>
-<path fill="#B2F6EB" d="M40.5,28.32 A29,29 0,0 1,67.5,28.32 L59,43 L49,43 Z" transform="rotate(180 54 54)"/>
-<path fill="#53DFD4" d="M40.5,28.32 A29,29 0,0 1,67.5,28.32 L59,43 L49,43 Z" transform="rotate(240 54 54)"/>
-<path fill="#50ADCD" d="M40.5,28.32 A29,29 0,0 1,67.5,28.32 L59,43 L49,43 Z" transform="rotate(300 54 54)"/>
-<path fill="#FFFFFF" d="M54,46 Q55,53 62,54 Q55,55 54,62 Q53,55 46,54 Q53,53 54,46 Z" transform="rotate(0 54 54)"/>
+<rect x="18" y="18" width="72" height="72" rx="17" fill="#0B0B0C"/>
+<path fill="#FF7A66" d="M63.05,29.74A25,25 0 0 1 50.95,78.26Z"/>
+<path fill="none" stroke="#F4F1EC" stroke-width="3.6" d="M59.01,32.39A23.2,23.2 0 0 0 47.79,77.41"/>
+<path fill="none" stroke="#F4F1EC" stroke-width="3.6" d="M57.17,39.76A15.6,15.6 0 0 0 49.63,70.04"/>
+<path fill="none" stroke="#F4F1EC" stroke-width="3.6" d="M55.34,47.14A8,8 0 0 0 51.46,62.66"/>
 </svg>

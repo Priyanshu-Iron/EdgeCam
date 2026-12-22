@@ -2,6 +2,10 @@
 
 Newest first. `tools/release.sh` uses the section of the current version as the GitHub release notes.
 
+## 1.1.1
+
+- New app icon: rings for the frames of a burst, meeting the finished photo along one sharp edge.
+
 ## 1.1.0
 
 - Every photo now records which version of the tuned HDR and Night settings made it, so camera comparisons can tell results apart. This release ships version 0: no tuning yet, so photos look the same as in 1.0.0.

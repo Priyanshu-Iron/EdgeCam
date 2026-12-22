@@ -11,3 +11,9 @@ __pycache__/
 .pytest_cache/
 Thumbs.db
 .DS_Store
+*.jks
+*.p12
+*.keystore
+*.pem
+keystore.properties
+dist/

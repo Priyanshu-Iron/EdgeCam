@@ -71,12 +71,12 @@ class CameraUiLogicTest {
         logic.on(CameraEvent.PlanChanged(plan(darker = true, limited = true)))
         logic.on(CameraEvent.Thermal(3))
         assertEquals(
-            listOf("Uncalibrated", "Viewfinder darker than photo", "Dark scene: exposure limited", "Phone is hot"),
+            listOf("Uncalibrated", "Photo will be brighter", "Very dark scene", "Phone is hot"),
             logic.state.chips,
         )
         logic.on(CameraEvent.Thermal(2))
         assertEquals(
-            listOf("Uncalibrated", "Viewfinder darker than photo", "Dark scene: exposure limited"),
+            listOf("Uncalibrated", "Photo will be brighter", "Very dark scene"),
             logic.state.chips,
         )
         logic.on(CameraEvent.Opened(calibrated = true))
@@ -89,11 +89,11 @@ class CameraUiLogicTest {
         val logic = CameraUiLogic()
         logic.on(CameraEvent.SettingsChanged(HdrSettings(baseFrames = 8)))
         logic.on(CameraEvent.PlanChanged(plan(long = true)))
-        assertEquals("HDR 8+1", logic.state.planLabel)
+        assertEquals("8 frames + 1 long", logic.state.planLabel)
         logic.on(CameraEvent.PlanChanged(plan(long = false)))
-        assertEquals("HDR 8", logic.state.planLabel)
+        assertEquals("8 frames", logic.state.planLabel)
         logic.on(CameraEvent.SettingsChanged(HdrSettings(baseFrames = 12, keepRaw = true)))
-        assertEquals("HDR 12", logic.state.planLabel)
+        assertEquals("12 frames", logic.state.planLabel)
         assertTrue(logic.state.keepRaw)
     }
 
@@ -237,7 +237,7 @@ class CameraUiLogicTest {
         logic.on(CameraEvent.Closed)
         assertEquals(ShutterState.Blocked(CameraUiLogic.OPENING), logic.state.shutter)
         assertEquals(emptyList(), logic.state.chips)
-        assertEquals("HDR 8", logic.state.planLabel)
+        assertEquals("8 frames", logic.state.planLabel)
         logic.on(CameraEvent.ShutterReady(true))
         assertEquals(ShutterState.Blocked(CameraUiLogic.OPENING), logic.state.shutter)
         assertFalse(logic.on(CameraEvent.ShutterPressed))
@@ -297,10 +297,26 @@ class CameraUiLogicTest {
     }
 
     @Test
-    fun visibleChipsAtMostTwo() {
-        assertEquals(listOf("a"), CameraUiLogic.visibleChips(listOf("a")))
-        assertEquals(listOf("a", "b"), CameraUiLogic.visibleChips(listOf("a", "b")))
-        assertEquals(listOf("a", "b", "+2"), CameraUiLogic.visibleChips(listOf("a", "b", "c", "d")))
+    fun noticeShowsOneStatusAndCountsTheRest() {
+        val logic = CameraUiLogic()
+        assertEquals(null, logic.state.notice)
+        logic.on(CameraEvent.Opened(calibrated = false))
+        logic.on(CameraEvent.ShutterReady(true))
+        assertEquals("Uncalibrated", logic.state.notice)
+        logic.on(CameraEvent.Thermal(3))
+        assertEquals("Uncalibrated (+1)", logic.state.notice)
+        logic.on(CameraEvent.ShutterReady(false))
+        assertEquals(CameraUiLogic.PROCESSING_PREVIOUS, logic.state.notice)
+    }
+
+    @Test
+    fun shutterMarksFollowThePlan() {
+        val logic = CameraUiLogic()
+        logic.on(CameraEvent.SettingsChanged(HdrSettings(baseFrames = 12)))
+        logic.on(CameraEvent.PlanChanged(plan(long = true)))
+        assertEquals(12 to true, logic.state.frames to logic.state.longFrame)
+        logic.on(CameraEvent.ModeChanged(CaptureMode.NIGHT))
+        assertEquals(null to false, logic.state.frames to logic.state.longFrame)
     }
 
     @Test

@@ -88,9 +88,23 @@ class ExifSplicerTest {
         assertEquals(65535, tiff.short(exif.getValue(0x8827)))
     }
 
-    @Test fun refusesExisting() {
-        val once = ExifSplicer.insert(JpegFixtures.plain(), fields())
-        assertFailsWith<IllegalArgumentException> { ExifSplicer.insert(once, fields()) }
+    @Test fun replacesTheEncodersExif() {
+        val src = JpegFixtures.plain()
+        val stub = "Exif\u0000\u0000MM\u0000*".toByteArray(Charsets.ISO_8859_1)
+        val app1 = byteArrayOf(0xFF.toByte(), 0xE1.toByte(), 0, (stub.size + 2).toByte()) + stub
+        val app0 = byteArrayOf(0xFF.toByte(), 0xE0.toByte(), 0, 4, 1, 2)
+        val soi = src.copyOf(2); val rest = src.copyOfRange(2, src.size)
+        // As Android writes it: APP0, then its own Exif.
+        assertContentEquals(ExifSplicer.insert(soi + app0 + rest, fields()), ExifSplicer.insert(soi + app0 + app1 + rest, fields()))
+        val once = ExifSplicer.insert(src, fields())
+        assertContentEquals(once, ExifSplicer.insert(once, fields()))
+        // Replacing a longer block shrinks the primary image; the MPF size entry must follow.
+        val uhdr = ExifSplicer.insert(JpegFixtures.withMpf(), fields())
+        val long = ExifSplicer.insert(JpegFixtures.withMpf(), fields().copy(software = "EdgeCam with a much longer name"))
+        assertContentEquals(uhdr, ExifSplicer.insert(long, fields()))
+    }
+
+    @Test fun refusesNonJpeg() {
         assertFailsWith<IllegalArgumentException> { ExifSplicer.insert(byteArrayOf(1, 2, 3, 4), fields()) }
         assertFailsWith<IllegalArgumentException> { ExifSplicer.insert(ByteArray(0), fields()) }
     }

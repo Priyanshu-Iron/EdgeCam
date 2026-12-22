@@ -54,15 +54,14 @@ fun PermissionGate(content: @Composable () -> Unit) {
     if (granted) {
         content()
     } else {
-        MaterialTheme {
-            Surface(modifier = Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-                ) {
-                    Text("EdgeCam needs the camera permission to read camera capabilities and capture frames.")
-                    Button(onClick = { openAppSettings(context) }) { Text("Open app settings") }
-                }
+        Surface(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            ) {
+                Text("EdgeCam needs your camera", style = MaterialTheme.typography.titleLarge)
+                Text("Allow camera access in the app settings to take photos. Photos are processed on this phone.")
+                Button(onClick = { openAppSettings(context) }) { Text("Open app settings") }
             }
         }
     }

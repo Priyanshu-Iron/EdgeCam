@@ -17,16 +17,18 @@ object ExifSplicer {
     private val DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss")
 
     /**
-     * Inserts APP1 "Exif\0\0" + little-endian TIFF right after SOI. Nothing else moves relative to anything else:
-     * MPF offsets count from the MP header, which shifts with the bytes it points into, so they stay valid.
+     * Inserts APP1 "Exif\0\0" + little-endian TIFF right after SOI, replacing an Exif segment the encoder wrote
+     * (Android's Ultra HDR encoder adds one that holds only a version). MPF offsets count from the MP header, so they
+     * stay valid as long as every change is before it; an Exif segment after it is refused.
      */
     fun insert(jpeg: ByteArray, fields: ExifFields): ByteArray {
         require(JpegWalker.isJpeg(jpeg)) { "not a JPEG (no SOI)" }
-        for (s in JpegWalker.segments(jpeg)) {
-            require(!(s.marker == 0xE1 && JpegWalker.startsWith(jpeg, s.payloadStart, s.payloadEnd, EXIF_ID))) {
-                "JPEG already has an Exif APP1 segment"
-            }
-        }
+        val segments = JpegWalker.segments(jpeg)
+        fun JpegSegment.has(marker: Int, id: ByteArray) =
+            this.marker == marker && JpegWalker.startsWith(jpeg, payloadStart, payloadEnd, id)
+        val replaced = segments.filter { it.has(0xE1, EXIF_ID) }
+        val mpfStart = segments.firstOrNull { it.has(0xE2, MPF_ID) }?.payloadStart ?: Int.MAX_VALUE
+        require(replaced.all { it.payloadStart < mpfStart }) { "Exif segment after the MPF segment" }
         val tiff = buildTiff(fields)
         val length = 2 + EXIF_ID.size + tiff.size
         require(length <= 0xFFFF) { "EXIF block too large" }
@@ -34,17 +36,24 @@ object ExifSplicer {
         out.write(jpeg, 0, 2)
         out.write(0xFF); out.write(0xE1); out.write(length shr 8); out.write(length and 0xFF)
         out.write(EXIF_ID); out.write(tiff)
-        out.write(jpeg, 2, jpeg.size - 2)
+        var from = 2
+        for (s in replaced) {
+            val start = s.payloadStart - 4 // marker and length
+            out.write(jpeg, from, start - from)
+            from = s.payloadEnd
+        }
+        out.write(jpeg, from, jpeg.size - from)
         val result = out.toByteArray()
-        // The primary image grew by the inserted segment: patch MP Entry 0's size (offset stays 0).
+        val growth = result.size - jpeg.size
+        // The primary image changed size: patch MP Entry 0's size (offset stays 0).
         for (s in JpegWalker.segments(result)) {
             if (s.marker == 0xE2 && JpegWalker.startsWith(result, s.payloadStart, s.payloadEnd, MPF_ID)) {
                 val mpf = UltraHdrInspector.parseMpf(result, s.payloadStart + MPF_ID.size, s.payloadEnd) ?: break
                 val buf = ByteBuffer.wrap(result).order(mpf.order)
                 val p = mpf.entriesAbs + 4
                 val old = buf.getInt(p).toLong() and 0xFFFFFFFFL
-                require(old + length + 2 <= 0xFFFFFFFFL) { "primary image too large" }
-                buf.putInt(p, (old + length + 2).toInt())
+                require(old + growth in 0..0xFFFFFFFFL) { "primary image too large" }
+                buf.putInt(p, (old + growth).toInt())
                 break
             }
         }

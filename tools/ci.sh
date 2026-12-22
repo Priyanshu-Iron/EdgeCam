@@ -15,11 +15,12 @@ logs="$(mktemp -d)"; echo "Test logs: $logs"
 # Built first: Gradle and a Python test both use this folder, and a fresh checkout breaks when they configure it at once.
 ( cd pipeline && cmake --preset host && cmake --build --preset host ) >"$logs/build.log" 2>&1 || { tail -n 60 "$logs/build.log"; echo "ci: build failed" >&2; exit 1; }
 # The suites are independent from here.
-./gradlew --parallel test >"$logs/gradle.log" 2>&1 & jvm=$!
+# test_cross_readers.py starts Gradle in the same folders, so it waits for the main Gradle run.
+( ./gradlew --parallel test >"$logs/gradle.log" 2>&1 && python -m pytest tools/tests/test_cross_readers.py -q >"$logs/readers.log" 2>&1 ) & jvm=$!
 ( cd pipeline && ctest --preset host -L unit -j4 --output-on-failure ) >"$logs/native.log" 2>&1 & cpp=$!
 # The calibration tests take most of the Python time, so they run beside the rest.
-EDGECAM_SKIP_GRADLE=1 python -m pytest tools/tests -q --ignore=tools/tests/test_calibrate.py >"$logs/python.log" 2>&1 & py=$!
+EDGECAM_SKIP_GRADLE=1 python -m pytest tools/tests -q --ignore=tools/tests/test_calibrate.py --ignore=tools/tests/test_cross_readers.py >"$logs/python.log" 2>&1 & py=$!
 python -m pytest tools/tests/test_calibrate.py -q >"$logs/calibrate.log" 2>&1 & cal=$!
 failed=0; for pid in $jvm $cpp $py $cal; do wait "$pid" || failed=1; done
 [ "$failed" = 0 ] || { tail -n 60 "$logs"/*.log; echo "ci: tests failed" >&2; exit 1; }
-grep -h -E "passed|tests passed" "$logs/python.log" "$logs/calibrate.log" "$logs/native.log"
+grep -h -E "passed|tests passed" "$logs/python.log" "$logs/readers.log" "$logs/calibrate.log" "$logs/native.log"

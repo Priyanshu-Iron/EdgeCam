@@ -21,7 +21,7 @@ def test_workflow_runs_only_known_steps():
 
 def test_ci_script_runs_every_suite():
     assert subprocess.run(["bash", "-n", str(ROOT / "tools/ci.sh")]).returncode == 0
-    for command in ("check_no_secrets.py", "check_jni_keep.py", "gradlew --parallel test", "pytest tools/tests ", "test_calibrate.py -q", "ctest --preset host -L unit"):
+    for command in ("check_no_secrets.py", "check_jni_keep.py", "gradlew --parallel test", "pytest tools/tests ", "test_calibrate.py -q", "gradle.log\" 2>&1 && python -m pytest tools/tests/test_cross_readers.py", "ctest --preset host -L unit"):
         assert command in CI
     assert "assembleRelease" not in CI
 

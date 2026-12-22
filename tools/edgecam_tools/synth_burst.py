@@ -1,4 +1,5 @@
 """Synthetic bursts for the pipeline evaluation tests (built on synth_calibration.write_burst_folder)."""
+import json
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +20,25 @@ def _scene(width, height, mean_dn, margin, rng, flat):
     return mean_dn * (1 + 0.3 * np.sin(x / 9.0) * np.cos(y / 7.0)) + 20.0 * texture
 
 
+def write_frames(folder: Path, frames: list[np.ndarray], cfa: str = "GBRG", black: int = sc.BLACK, white: int = sc.WHITE,
+                 iso: int = 1600, exposure_ns: int = 10_000_000, a: float = 0.5, b: float = 4.0, neutral=(1.0, 1.0, 1.0),
+                 color_transform=None, frame_interval_ns: int = 33_333_333) -> Path:
+    """Given uint16 mosaics as a burst folder. a, b: noise variance a * signal + b in DN above black, written as the HAL noise
+    profile. color_transform: 9 values row by row, identity by default."""
+    folder = Path(folder)
+    rng_dn = white - black
+    sc.write_burst_folder(folder, np.stack(frames), iso, exposure_ns, cfa, white, black, (a / rng_dn, b / (rng_dn * rng_dn)))
+    doc = json.loads((folder / "burst.json").read_text())
+    start = doc["frames"][0]["sensorTimestampNs"]
+    for i, entry in enumerate(doc["frames"]):
+        entry["sensorTimestampNs"] = start + i * frame_interval_ns
+        entry["neutralPoint"] = [float(v) for v in neutral]
+        if color_transform is not None:
+            entry["colorTransform"] = [float(v) for v in np.asarray(color_transform).ravel()]
+    (folder / "burst.json").write_text(json.dumps(doc))
+    return folder
+
+
 def write_synthetic_burst(folder: Path, frames: int = 8, width: int = 256, height: int = 192, shifts: list | None = None,
                           a: float = 0.5, b: float = 4.0, mean_dn: float = 200.0, seed: int = 1, flat: bool = False) -> Path:
     """GBRG burst, ISO 100, 10 ms, black 64 / white 1023, temporal noise of variance a * signal + b (signal = DN above black).
@@ -35,12 +55,11 @@ def write_synthetic_burst(folder: Path, frames: int = 8, width: int = 256, heigh
         # The generator subtracts the 1/12 DN^2 that rounding adds (see synth_calibration).
         sigma = np.sqrt(np.maximum(a * signal.clip(0) + b - 1.0 / 12.0, 0.0))
         out[k] = np.clip(np.rint(sc.BLACK + signal + rng.normal(size=signal.shape) * sigma), 0, sc.WHITE)
-    rng_dn = sc.WHITE - sc.BLACK
-    sc.write_burst_folder(folder, out, ISO, EXPOSURE_NS, "GBRG", sc.WHITE, sc.BLACK, (a / rng_dn, b / (rng_dn * rng_dn)))
-    return Path(folder)
+    return write_frames(folder, list(out), iso=ISO, exposure_ns=EXPOSURE_NS, a=a, b=b)
 
 
-def write_matching_calibration(camera_dir: Path, width: int = 256, height: int = 192, a: float = 0.5, b: float = 4.0) -> Path:
+def write_matching_calibration(camera_dir: Path, width: int = 256, height: int = 192, a: float = 0.5, b: float = 4.0,
+                               iso: int = ISO) -> Path:
     """A schema-1 calibration store whose identity and noise model match write_synthetic_burst (no hot pixels, no shading)."""
     import make_calibration_fixture as fixture  # tools/ is on sys.path when the tests or scripts run
     doc = fixture.build_doc()
@@ -48,7 +67,7 @@ def write_matching_calibration(camera_dir: Path, width: int = 256, height: int =
     doc["device"]["buildFingerprint"] = "synthetic/fingerprint"
     doc["sensor"] = {"width": width, "height": height, "cfa": "GBRG", "whiteLevel": sc.WHITE, "blackLevel": [sc.BLACK] * 4}
     entry = doc["noise"]["isos"][0]
-    entry.update({"iso": ISO, "exposureNs": EXPOSURE_NS, "a": [a] * 4, "b": [b] * 4, "halRatio": 1.0,
+    entry.update({"iso": iso, "exposureNs": EXPOSURE_NS, "a": [a] * 4, "b": [b] * 4, "halRatio": 1.0,
                   "spatialCorrelationFactor": 1.0, "noiseShape": [1.0] * 8, "fitQuality": "good", "fitRmsRelative": 0.02})
     doc["noise"]["isos"] = [entry]
     doc["noise"]["darkCurrent"] = []

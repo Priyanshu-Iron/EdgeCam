@@ -100,6 +100,7 @@ class ZslHdrCameraTest {
         val pressed = SystemClock.elapsedRealtimeNanos()
         val shot = camera.shoot(0)
         val waitMs = (SystemClock.elapsedRealtimeNanos() - pressed) / 1_000_000
+        Log.i("EdgeCamM3", "shootWaitMs=$waitMs")
         try {
             val base = shot.frames.filter { it.payload.entry.bracketRole == "base" }
             assertTrue("base frames ${base.size}", base.size in 3..settings.baseFrames)
@@ -118,11 +119,14 @@ class ZslHdrCameraTest {
         withTimeout(3_000) {
             while (camera.ringSize() < settings.baseFrames) delay(20)
         }
-        delay(200)
-        assertTrue(
-            "free ${pool.free}, capacity ${pool.capacity}, ring ${camera.ringSize()}",
-            abs(pool.free - (pool.capacity - camera.ringSize())) <= 1, // one buffer may be mid-copy
-        )
+        // Image and result delivery can be two frames apart. Wait for the callbacks to catch up,
+        // then check for leaks deterministically after stopping the session.
+        withTimeout(2000) {
+            while (abs(pool.free - (pool.capacity - camera.ringSize())) > 1) delay(10)
+        }
+        camera.close()
+        assertEquals(pool.capacity, pool.free)
+
     }
 
     @Test
@@ -136,6 +140,40 @@ class ZslHdrCameraTest {
         assertTrue("requests built: ${keys.size}", keys.size >= 3) // initial repeating, forced repeating, long
         assertNotNull(keys.firstOrNull { "android.sensor.exposureTime" in it })
         for (k in keys) assertTrue("OIS key set: $k", "android.lens.opticalStabilizationMode" !in k)
+    }
+
+    @Test
+    fun nightLocksExposureAndRestoresPreview() = runBlocking {
+        camera = ZslHdrCamera(context, pool, nightSettings = com.edgecam.core.night.NightSettings())
+        camera.open(main, surface, settings)
+        val preview = withTimeout(5000) { camera.state.first { it is HdrCameraState.NightPreview } } as HdrCameraState.NightPreview
+        Log.i("EdgeCamM4", "metered ${preview.plan}")
+        camera.forceNightPlan(preview.plan.copy(frame = ExposurePart(100_000_000L, 800), frames = 5,
+            frameDurationNs = 100_000_000L, captureNs = 500_000_000L))
+        val shot = camera.shoot(0)
+        try {
+            assertEquals(5, shot.frames.size)
+            val focus = shot.frames.first().payload.entry.focusDistanceDioptres
+            shot.frames.forEach {
+                assertTrue(abs(it.entry.exposureNs - 100_000_000L) <= 1_000_000L)
+                assertEquals(800, it.entry.iso)
+                assertNotNull(it.payload.entry.lensAperture)
+                assertEquals(0, it.payload.result.get(android.hardware.camera2.CaptureResult.CONTROL_AF_MODE))
+                assertEquals(requireNotNull(focus), requireNotNull(it.payload.entry.focusDistanceDioptres), 0.001f)
+            }
+            assertTrue(shot.frames.zipWithNext().all { (a, b) -> b.entry.timestampNs - a.entry.timestampNs >= 99_000_000L })
+            assertTrue(shot.manifest.gyro.first().timestampNs <= shot.frames.first().entry.timestampNs)
+            assertTrue(shot.manifest.gyro.last().timestampNs >= shot.frames.last().entry.timestampNs + shot.frames.last().entry.exposureNs)
+            assertTrue(camera.requestKeys().flatten().none {
+                it == "android.lens.opticalStabilizationMode" || it.startsWith("com.lenovo") || it.startsWith("org.codeaurora")
+            })
+            Log.i("EdgeCamM4", "night frames=${shot.frames.size} waitMs=${(shot.framesReadyNs - shot.shutterNs) / 1_000_000}")
+        } finally {
+            shot.release()
+        }
+        withTimeout(3000) { while (!camera.shutterReady.value || camera.ringSize() != 1) delay(20) }
+        camera.close()
+        assertEquals(pool.capacity, pool.free)
     }
 
     private companion object {

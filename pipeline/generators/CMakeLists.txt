@@ -13,6 +13,7 @@ add_halide_generator(edgecam_generators
     output_generator.cpp
     gain_map_generator.cpp
     sharpness_generator.cpp
+    night_generator.cpp
     dft_test_generator.cpp
   PACKAGE_NAME EdgeCamHalideGenerators
 )

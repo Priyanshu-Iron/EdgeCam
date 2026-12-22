@@ -27,6 +27,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.edgecam.app.camera.JobSummary
 import com.edgecam.core.hdr.HdrSettings
+import com.edgecam.core.night.NightSettings
+import com.edgecam.core.night.NightSettingsStore
+import com.edgecam.core.night.PoolSizing
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.edgecam.core.hdr.HdrSettingsStore
 import com.edgecam.core.hdr.HotPath
 import com.edgecam.core.jobs.JobRecord
@@ -50,9 +55,20 @@ fun ProcessingScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { HdrSettingsStore(context.getExternalFilesDir(null) ?: context.filesDir) }
+    val nightStore = remember { NightSettingsStore(context.getExternalFilesDir(null) ?: context.filesDir) }
+    val nightLock = remember { Mutex() }
+    var night by remember { mutableStateOf<NightSettings?>(null) }
+    fun updateNight(change: (NightSettings) -> NightSettings) {
+        scope.launch {
+            nightLock.withLock {
+                night = withContext(Dispatchers.IO) { change(nightStore.load()).sanitized().also(nightStore::save) }
+            }
+        }
+    }
     var settings by remember { mutableStateOf<HdrSettings?>(null) }
     var jobsFlow by remember { mutableStateOf<StateFlow<List<JobRecord>>>(MutableStateFlow(emptyList())) }
     LaunchedEffect(Unit) {
+        night = withContext(Dispatchers.IO) { nightStore.load() }
         settings = withContext(Dispatchers.IO) { store.load() }
         jobsFlow = withContext(Dispatchers.IO) { ProcessingHub.get(context).jobs }
     }
@@ -95,16 +111,37 @@ fun ProcessingScreen() {
             }
             item {
                 Text(
-                    "Frame pool: ${2 * s.baseFrames + 1} RAW buffers. The camera uses these settings when it reopens.",
+                    "Frame pool: ${PoolSizing.capacity(s.baseFrames, night?.maxFrames ?: 15)} RAW buffers. The camera uses these settings when it reopens.",
                     style = MaterialTheme.typography.bodySmall,
                 )
             }
+        }
+        night?.let { n ->
+            item { Text("Night, Super Res and Astro", style = MaterialTheme.typography.titleMedium) }
+            item { Stepper("Maximum frames", n.maxFrames.toString(), n.maxFrames, 3, 15) { delta ->
+                updateNight { it.copy(maxFrames = it.maxFrames + delta) }
+            } }
+            item { Stepper("Handheld budget", "${n.handheldBudgetMs / 1000.0} s", n.handheldBudgetMs, 1000, 6000) { delta ->
+                updateNight { it.copy(handheldBudgetMs = it.handheldBudgetMs + delta * 500) }
+            } }
+            item { Stepper("Tripod budget", "${n.tripodBudgetMs / 1000.0} s", n.tripodBudgetMs, 1000, 6000) { delta ->
+                updateNight { it.copy(tripodBudgetMs = it.tripodBudgetMs + delta * 500) }
+            } }
+            item { Stepper("Night color smoothing", n.shadowColorSmoothing.toString(), n.shadowColorSmoothing, 0, 4) { delta ->
+                updateNight { it.copy(shadowColorSmoothing = it.shadowColorSmoothing + delta) }
+            } }
+            item { Stepper("Night sharpening", "${n.sharpeningPercent}%", n.sharpeningPercent, 0, 60) { delta ->
+                updateNight { it.copy(sharpeningPercent = it.sharpeningPercent + delta * 5) }
+            } }
+            item { SettingSwitch("Blur rescue", n.blurRescue) { on -> updateNight { it.copy(blurRescue = on) } } }
+            item { SettingSwitch("Keep input bursts for these modes", n.keepInputBurst) { on -> updateNight { it.copy(keepInputBurst = on) } } }
         }
         item { Text("Jobs (newest $SHOWN_JOBS)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 12.dp)) }
         if (jobs.isEmpty()) item { Text("No jobs yet.") }
         items(jobs.take(SHOWN_JOBS), key = { it.jobId }) { job ->
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(job.mode.uppercase(), style = MaterialTheme.typography.labelMedium)
                     JobSummary.lines(job).forEachIndexed { i, line ->
                         Text(
                             line,
@@ -123,5 +160,15 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(label, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
+private fun Stepper(label: String, text: String, value: Int, min: Int, max: Int, change: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, Modifier.weight(1f))
+        OutlinedButton(enabled = value > min, onClick = { change(-1) }) { Text("−") }
+        Text(text)
+        OutlinedButton(enabled = value < max, onClick = { change(1) }) { Text("+") }
     }
 }

@@ -1,0 +1,9 @@
+{
+  "reconstruction": "superRes2x",
+  "maxFrames": 8,
+  "produceLinear": false,
+  "referenceRule": "sharpestAll",
+  "blurRescue": {"enabled": true},
+  "bracket": {"enabled": false},
+  "finish": {"sharpenAmount": 0.35, "contrast": 0.18}
+}

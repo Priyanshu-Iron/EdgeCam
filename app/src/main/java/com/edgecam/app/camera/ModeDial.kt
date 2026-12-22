@@ -1,6 +1,10 @@
 package com.edgecam.app.camera
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,24 +18,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.edgecam.app.ui.EdgeCamColors
 import com.edgecam.app.ui.EdgeCamType
 
-/** Spec 8 mode dial: one entry, "HDR", with a 4 dp amber dot under it. Nothing is shown before it works. */
 @Composable
-fun ModeDial(modifier: Modifier = Modifier) {
-    Box(modifier = modifier.fillMaxWidth().height(40.dp), contentAlignment = Alignment.Center) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.semantics { contentDescription = "Mode: HDR, selected" },
-        ) {
-            Text("HDR", style = EdgeCamType.ModeDial, color = EdgeCamColors.TextPrimary)
-            Spacer(Modifier.height(4.dp))
-            Box(Modifier.size(4.dp).clip(CircleShape).background(EdgeCamColors.Amber))
+fun ModeDial(selected: CaptureMode, enabled: Boolean, onSelect: (CaptureMode) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        for (mode in CaptureMode.entries) {
+            val active = mode == selected
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.weight(if (mode == CaptureMode.SUPER_RES) 1.45f else 1f).height(48.dp).clip(CircleShape)
+                    .selectable(active, enabled, Role.Tab) { onSelect(mode) },
+            ) {
+                Text(mode.label.uppercase(), maxLines = 1, style = EdgeCamType.ModeDial,
+                    color = if (active) EdgeCamColors.TextPrimary else EdgeCamColors.TextSecondary)
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.size(4.dp).clip(CircleShape).background(if (active) EdgeCamColors.Amber else Color.Transparent))
+            }
         }
     }
 }

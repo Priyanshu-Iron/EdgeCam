@@ -232,6 +232,56 @@ internal class ZslSession(
     }
 
     /** Replaces the repeating request with one built from the current plan, on the camera thread. */
+    @Volatile private var paused = false
+
+    fun captureNight(plan: com.edgecam.core.night.NightPlan, focus: Float?, id: Long) {
+        val (camera, s, targets) = synchronized(lock) {
+            if (closed) throw CameraFailure(null, "Camera closed")
+            Triple(requireNotNull(device), requireNotNull(session), listOf(requireNotNull(preview), requireNotNull(reader).surface))
+        }
+        val still = currentPlan().copy(base = plan.frame, frameDurationNs = plan.frameDurationNs)
+        val controls = ZslRequests.repeating(still, boostSupported)
+        camera2 {
+            // Preview requests already in flight can still move the lens after AF is disabled.
+            // Night settles at preview cadence. Continuous modes discard the first frames in shootNight.
+            val continuous = plan.style != com.edgecam.core.night.BurstStyle.NIGHT
+            val requests = buildList {
+                fun request(still: Boolean) = build(camera, targets,
+                    if (still) controls else ZslRequests.repeating(currentPlan(), boostSupported),
+                    null, LongTag(if (still) id else -id)) { rec ->
+                    if (focus != null) {
+                        rec.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+                        rec.set(CaptureRequest.LENS_FOCUS_DISTANCE, focus)
+                    }
+                    if (characteristics.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true)
+                        rec.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+                }
+                if (!continuous && focus != null) repeat(3) { add(request(false)) }
+                repeat(if (continuous) 1 else plan.frames) { add(request(true)) }
+            }
+            synchronized(lock) {
+                paused = true
+                if (continuous) {
+                    // Some devices drop finite requests during exposure changes. Keep sending
+                    // the same tagged request until shootNight restores the preview in finally.
+                    s.setRepeatingRequest(requests.single(), callback, handler)
+                    return@synchronized
+                }
+                s.stopRepeating()
+                s.captureBurst(requests, callback, handler)
+                // Camera2 drains the finite burst before the next repeating request. Keep the
+                // stream running so the HAL can return the final still without waiting for timeout.
+                paused = false
+                refreshRepeating()
+            }
+        }
+    }
+
+    fun resumePreview() {
+        paused = false
+        refreshRepeating()
+    }
+
     fun refreshRepeating() = updater.refresh()
 
     /**
@@ -244,7 +294,7 @@ internal class ZslSession(
             val targets = if (trigger) listOfNotNull(preview) else listOfNotNull(preview, reader?.surface)
             Triple(device ?: return, session ?: return, targets)
         }
-        if (targets.isEmpty()) return
+        if (targets.isEmpty() || paused) return
         camera2 {
             if (trigger) {
                 val request = build(camera, targets, ZslRequests.repeating(plan, boostSupported), region, null) {
@@ -252,7 +302,8 @@ internal class ZslSession(
                 }
                 s.capture(request, callback, handler)
             } else {
-                s.setRepeatingRequest(build(camera, targets, ZslRequests.repeating(plan, boostSupported), region, null), callback, handler)
+                val request = build(camera, targets, ZslRequests.repeating(plan, boostSupported), region, null)
+                synchronized(lock) { if (!paused && !closed) s.setRepeatingRequest(request, callback, handler) }
             }
         }
     }

@@ -10,6 +10,8 @@
 
 #include "edgecam/pipeline.h"
 #include "night_wb.h"
+#include "night_tone.h"
+#include "burst_modes.h"
 
 namespace edgecam {
 
@@ -38,7 +40,7 @@ struct AlignmentReport {
  *    include the 8-bit output, which is in toneMap.
  *  - finishLinear: spec 6.6 steps 1 to 5 (finishLinear).
  *  - toneMap: spec 6.6 steps 6 to 10 (toneAndOutput: brightness, exposure fusion, sRGB and global tone, sharpening,
- *    crop and 8-bit quantisation); one call, not split further.
+ *    crop and 8-bit quantisation), excluding nightAdjust and gainMap.
  *  - bracketAlign: bracket fusion's normalise, pyramid and alignFrame of the long frame, every pass (M3 spec 6.3 step 6).
  *  - bracketFuse: bracket fusion's exposure ratio measurements (every pass; timed here, not in bracketAlign) and
  *    hl_bracket_fuse with its statistics. Both 0 when there is no long frame or bracketing is off.
@@ -46,7 +48,7 @@ struct AlignmentReport {
  *    disabled or no finished image is produced.
  *  - sharpness (M4): measureSharpness on every used base frame, the blur rescue decision, the sharpestAll choice and
  *    the compaction of rejected frames (M4 spec 6.4); 0 unless blurRescue.enabled or referenceRule is sharpestAll.
- *  - nightAdjust (M4): hl_night_adjust (M4 spec 6.7); 0 until Task 7 runs it (ruling N6: always written).
+ *  - nightAdjust (M4): hl_night_adjust (M4 spec 6.7); 0 when disabled (ruling N6: always written).
  *  - total: the whole runPipeline call. */
 struct StageTimings {
     double hotPixels = 0, reference = 0, align = 0, merge = 0, finishLinear = 0, toneMap = 0, finishOutput = 0, total = 0;
@@ -98,6 +100,7 @@ struct BracketReport {
 
 /** Everything report.json says. Optional members are written as null until the stage that sets them has run. */
 struct ReportData {
+    BurstStats reconstruction;
     // burst
     std::string folder, cameraId, model, buildFingerprint;
     int framesAvailable = 0;              // base frames only (a long frame is not counted)
@@ -130,6 +133,7 @@ struct ReportData {
     std::string whiteBalanceMode;
     std::optional<std::array<float, 4>> whiteBalanceGains;   // CFA position order, green 1
     std::string matrixSource;
+    std::optional<NightStats> night;
     std::optional<double> brightnessGain;
 
     std::vector<AlignmentReport> alignment;

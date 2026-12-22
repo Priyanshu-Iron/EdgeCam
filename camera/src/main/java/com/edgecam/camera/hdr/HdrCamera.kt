@@ -19,6 +19,9 @@ sealed interface HdrCameraState {
 
     data class Previewing(val plan: HdrPlan, val canShoot: Boolean, val ringFps: Double) : HdrCameraState
 
+    data class NightPreview(val plan: com.edgecam.core.night.NightPlan) : HdrCameraState
+    data class Capturing(val received: Int, val total: Int, val remainingNs: Long) : HdrCameraState
+
     data class Failed(val message: String) : HdrCameraState
 }
 
@@ -39,7 +42,7 @@ class Shot(
     val frames: List<DetachedFrame<RingPayload>>,
     val manifest: BurstManifest,
     val color: DngColorInfo,
-    val plan: HdrPlan,
+    val plan: com.edgecam.core.CapturePlan,
     val ringFps: Double,
     val rotationDegrees: Int,
     val warnings: List<String>,

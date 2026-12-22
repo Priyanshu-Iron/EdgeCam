@@ -2,9 +2,14 @@ package com.edgecam.processing
 
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.edgecam.core.night.NightParams
+import com.edgecam.core.night.NightSettings
 import com.edgecam.pipelinejni.ImageSize
 import com.edgecam.pipelinejni.NativePipeline
 import com.edgecam.pipelinejni.PipelineJobs
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.nio.ByteBuffer
@@ -52,6 +57,25 @@ class NativePipelineDeviceTest {
     private val colorJson = """{"colorMatrix1": null, "colorMatrix2": null, "forwardMatrix1": null, "forwardMatrix2": null,
         |"calibrationIlluminant1": 21, "calibrationIlluminant2": 17, "defaultCropOrigin": [8, 8], "defaultCropSize": [240, 176],
         |"make": "EdgeCam", "model": "HostTest", "uniqueCameraModel": "EdgeCam HostTest"}""".trimMargin()
+
+    @Test
+    fun runsNightPresetOnDevice() {
+        NativePipeline.load()
+        val params = NightParams.paramsJson(NightSettings(maxFrames = frameCount), keepRaw = false, gainMapSupported = true)
+        PipelineJobs.prepareMemory(manifestJson, colorJson, List(frameCount) { frame(it) }, 0L).use { job ->
+            job.run(null, params, 0)
+            val result = job.result()
+            assertTrue(result.ok, "status ${result.status}")
+            assertEquals(ImageSize(240, 176), result.finished)
+            val report = requireNotNull(result.report).jsonObject
+            val night = report.getValue("night").jsonObject
+            assertEquals("true", night.getValue("enabled").jsonPrimitive.content)
+            assertEquals("default", night.getValue("keySource").jsonPrimitive.content)
+            val adjustMs = report.getValue("timingsMs").jsonObject.getValue("nightAdjust").jsonPrimitive.double
+            assertTrue(adjustMs > 0)
+            Log.i("NativePipelineDeviceTest", "nightAdjustMs=$adjustMs night timingsMs ${result.timingsMs}")
+        }
+    }
 
     @Test
     fun runsSyntheticBurst() {

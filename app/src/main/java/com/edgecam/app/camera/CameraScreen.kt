@@ -14,6 +14,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,11 +45,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -88,6 +90,7 @@ fun CameraScreen(vm: CameraViewModel, onOpenDeveloper: () -> Unit) {
     Column(modifier = Modifier.fillMaxSize().background(EdgeCamColors.Background).systemBarsPadding()) {
         TopBar(
             keepRaw = ui.keepRaw,
+            supportsRaw = ui.mode.supportsRaw,
             planLabel = ui.planLabel,
             rotation = rotation,
             onToggleRaw = vm::toggleRaw,
@@ -98,7 +101,7 @@ fun CameraScreen(vm: CameraViewModel, onOpenDeveloper: () -> Unit) {
         )
         Viewfinder(vm = vm, ui = ui, moments = moments)
         Spacer(Modifier.weight(1f))
-        ModeDial()
+        ModeDial(ui.mode, ui.shutter != ShutterState.Capturing, vm::switchMode)
         Row(
             modifier = Modifier.fillMaxWidth().height(120.dp).padding(horizontal = 32.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -113,6 +116,10 @@ fun CameraScreen(vm: CameraViewModel, onOpenDeveloper: () -> Unit) {
             ShutterButton(
                 state = ui.shutter,
                 pressCount = moments,
+                fraction = ui.captureFraction,
+                nightDuration = ui.duration,
+                modeLabel = ui.mode.label,
+                countdown = ui.countdown,
                 onPress = {
                     val started = vm.onShutter()
                     view.performHapticFeedback(
@@ -138,10 +145,10 @@ private fun rememberIconRotation(target: Int): Float {
 }
 
 @Composable
-private fun TopBar(keepRaw: Boolean, planLabel: String, rotation: Float, onToggleRaw: () -> Unit, onGear: () -> Unit) {
+private fun TopBar(keepRaw: Boolean, supportsRaw: Boolean, planLabel: String, rotation: Float, onToggleRaw: () -> Unit, onGear: () -> Unit) {
     Box(modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp)) {
         val pillShape = RoundedCornerShape(14.dp)
-        Box(
+        if (supportsRaw) Box(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .size(width = 64.dp, height = 48.dp)
@@ -215,9 +222,21 @@ private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, moments: Int) {
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(3f / 4f)
+            .clipToBounds()
             .background(Color.Black)
-            .pointerInput(Unit) {
+            .pointerInput(ui.mode) {
+                var distance = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { distance = 0f },
+                    onDragEnd = {
+                        if (distance < -60.dp.toPx()) vm.switchMode(ui.mode.adjacent(1))
+                        if (distance > 60.dp.toPx()) vm.switchMode(ui.mode.adjacent(-1))
+                    },
+                ) { _, dx -> distance += dx }
+            }
+            .pointerInput(ui.mode) {
                 detectTapGestures { p ->
+                    if (ui.mode == CaptureMode.ASTRO) return@detectTapGestures
                     reticle = p
                     reticleKey++
                     vm.focusAt(p.x / size.width, p.y / size.height)
@@ -225,7 +244,7 @@ private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, moments: Int) {
             },
     ) {
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().scale(if (ui.mode == CaptureMode.SUPER_RES) 2f else 1f),
             factory = { ctx ->
                 TextureView(ctx).apply {
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -248,6 +267,12 @@ private fun Viewfinder(vm: CameraViewModel, ui: CameraUiState, moments: Int) {
         )
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dim.value)))
         reticle?.let { pos -> Reticle(pos, reticleKey) { k -> if (reticleKey == k) reticle = null } }
+        ui.countdown?.let { time ->
+            Text("Hold still · $time", color = Color.White, style = EdgeCamType.TopBar,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp)
+                    .background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 18.dp, vertical = 10.dp))
+        }
         StatusChips(ui.chips, Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
         (ui.shutter as? ShutterState.Unavailable)?.let { s ->
             Column(

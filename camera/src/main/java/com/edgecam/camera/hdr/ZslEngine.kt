@@ -37,6 +37,7 @@ class ZslEngine<R, P>(
     private val frameDurationNs: () -> Long,
     private val maxPendingImages: Int = 4,
     private val maxPendingResults: Int = 8,
+    private val onTagged: ((Long, DetachedFrame<P>) -> Boolean)? = null,
     private val onChange: () -> Unit = {},
 ) {
     /** What a paired frame becomes: its ring entry, payload, and the long request it answers (null for ring frames). */
@@ -232,7 +233,9 @@ class ZslEngine<R, P>(
                 }
             }
         }
-        unwanted?.release()
+        unwanted?.let { frame ->
+            if (onTagged?.invoke(requireNotNull(d.longId), frame) != true) frame.release()
+        }
         changed()
     }
 

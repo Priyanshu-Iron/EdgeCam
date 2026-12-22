@@ -29,6 +29,13 @@ import com.edgecam.core.hdr.PreviewSize
 import com.edgecam.core.hdr.RawMeter
 import com.edgecam.core.hdr.RingEntry
 import com.edgecam.core.hdr.ZslRing
+import com.edgecam.core.DeviceProfile
+import com.edgecam.core.hdr.DetachedFrame
+import com.edgecam.core.hdr.ExposurePart
+import com.edgecam.core.night.BurstStyle
+import com.edgecam.core.night.NightPlan
+import com.edgecam.core.night.NightSettings
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -48,6 +55,9 @@ class ZslHdrCamera(
     context: Context,
     private val pool: FramePool,
     private val tuning: HdrTuning = HdrTuning(),
+    private val nightSettings: NightSettings? = null,
+    private val profile: DeviceProfile? = null,
+    private val style: BurstStyle = BurstStyle.NIGHT,
 ) : HdrCamera {
     private val appContext = context.applicationContext
     private val manager = appContext.getSystemService(CameraManager::class.java)
@@ -72,17 +82,26 @@ class ZslHdrCamera(
         val boostSupported: Boolean,
         val tracker: PlanTracker,
     ) : ZslSession.Listener {
+        val night = nightSettings?.let { NightController(appContext, cameraId, characteristics, rawSize, it, profile, style) }
         val engine = ZslEngine<Result, RingPayload>(
-            ring = ZslRing(settings.baseFrames, pool),
+            ring = ZslRing(if (night == null) settings.baseFrames else 1, pool),
             describe = ::describe,
             clockNs = SystemClock::elapsedRealtimeNanos,
             frameDurationNs = { plan().frameDurationNs },
+            onTagged = { id, frame ->
+                val burst = night?.burst
+                burst != null && burst.id == id && frame.entry.complete && burst.frames.trySend(frame).isSuccess
+            },
             onChange = ::publish,
         )
         val session = ZslSession(appContext, cameraId, characteristics, rawSize, boostSupported, ::plan, this)
         private var lastPublished: HdrCameraState.Previewing? = null
 
-        fun plan(): HdrPlan = synchronized(tracker) { tracker.plan }
+        fun plan(): HdrPlan {
+            val base = synchronized(tracker) { tracker.plan }
+            val vf = night?.viewfinder ?: return base
+            return base.copy(base = vf.viewfinder, frameDurationNs = vf.viewfinderFrameDurationNs, previewBoost = vf.previewBoost)
+        }
 
         override fun onImage(image: Image) {
             engine.onImage(image.timestamp) { buffer ->
@@ -108,20 +127,25 @@ class ZslHdrCamera(
 
         /** Camera thread, before the commit: the manifest entry, the ring entry, and metering of ring frames. */
         private fun describe(ts: Long, r: Result, buffer: ByteBuffer): ZslEngine.Described<RingPayload> {
-            val role = if (r.longId != null) ROLE_LONG else ROLE_BASE
+            val role = if (r.longId != null && night == null) ROLE_LONG else ROLE_BASE
             val full = FrameEntries.fromResult(characteristics, r.result, ts, null, true, false, null, emptyMap(), role)
             val exposure = full.exposureTimeNs
             val iso = full.iso
             val complete = exposure != null && iso != null
             val entry = full.copy(complete = complete) // the manifest says what the ring entry says
-            if (r.longId == null && exposure != null && iso != null) meter(entry, exposure, iso, buffer)
+            if (r.longId == null && exposure != null && iso != null) meter(entry, exposure, iso, buffer, r.result)
             val ringEntry = RingEntry(ts, exposure ?: 0L, iso ?: 0, complete)
             return ZslEngine.Described(ringEntry, RingPayload(entry, r.result), r.longId)
         }
 
-        private fun meter(entry: FrameEntry, exposure: Long, iso: Int, buffer: ByteBuffer) {
+        private fun meter(entry: FrameEntry, exposure: Long, iso: Int, buffer: ByteBuffer, result: TotalCaptureResult) {
             val black = (entry.dynamicBlackLevel ?: entry.blackLevel?.map { it.toFloat() })?.takeIf { it.size == 4 } ?: return
             val white = entry.dynamicWhiteLevel ?: entry.whiteLevel ?: return
+            if (night != null) {
+                if (night.update(result, entry.sensorTimestampNs, ExposurePart(exposure, iso), black.toFloatArray(), white, buffer))
+                    session.refreshRepeating()
+                return
+            }
             val next = synchronized(tracker) {
                 tracker.onBaseFrame(exposure, iso, SystemClock.elapsedRealtimeNanos()) {
                     RawMeter.stats(buffer, rawSize.width, rawSize.height, black.toFloatArray(), white)
@@ -134,6 +158,15 @@ class ZslHdrCamera(
         /** Shutter readiness and the Previewing state (only when something a viewer shows has changed). */
         fun publish() {
             if (synchronized(lock) { active !== this }) return // a closed camera's late release changes nothing
+            if (night != null) {
+                val planned = night.plan ?: return
+                synchronized(lock) {
+                    if (active !== this || night.burst != null) return
+                    _shutterReady.value = pool.free >= planned.frames
+                    _state.value = HdrCameraState.NightPreview(planned)
+                }
+                return
+            }
             val ready = engine.canShoot(settings.baseFrames + 1)
             val next = HdrCameraState.Previewing(plan(), ready, engine.ringFps())
             synchronized(this) {
@@ -167,6 +200,7 @@ class ZslHdrCamera(
         }
         synchronized(lock) { active = a }
         try {
+            a.night?.gyro?.start()
             a.session.open(preview)
         } catch (t: Throwable) {
             teardown(a, HdrCameraState.Failed(t.message ?: t.javaClass.simpleName))
@@ -178,6 +212,7 @@ class ZslHdrCamera(
     override suspend fun shoot(deviceOrientation: Int): Shot = shotMutex.withLock {
         val a = synchronized(lock) { active } ?: throw CameraFailure(null, "camera is not open")
         val shutterNs = SystemClock.elapsedRealtimeNanos()
+        a.night?.let { return@withLock shootNight(a, it, shutterNs, deviceOrientation) }
         val plan = a.plan()
         val warnings = ArrayList<String>()
         var longId: Long? = null
@@ -263,6 +298,81 @@ class ZslHdrCamera(
         }
     }
 
+    private suspend fun shootNight(a: Active, night: NightController, shutter: Long, orientation: Int): Shot {
+        val metered = night.plan ?: throw CameraFailure(null, "Night metering is starting")
+        val plan = NightCaptureLogic.limited(metered, pool.free)
+        val burst = NightBurst(longIds.incrementAndGet(), plan.frames)
+        val frames = mutableListOf<DetachedFrame<RingPayload>>()
+        val warnings = mutableListOf<String>()
+        night.warning?.let(warnings::add)
+        if (plan.frames < metered.frames) warnings += "reduced to ${plan.frames} frames: buffers in use"
+        val fps = a.engine.ringFps()
+        synchronized(lock) {
+            if (active !== a) throw CameraFailure(null, "Camera closed")
+            night.burst = burst
+            _shutterReady.value = false
+        }
+        var handedOff = false
+        try {
+            val focus = if (style == BurstStyle.ASTRO && night.focus != null) 0f else night.focus
+            var settling = if (style != BurstStyle.NIGHT && focus != null) 3 else 0
+            a.session.captureNight(plan, focus, burst.id)
+            // Allow the device to drain preview requests and switch sensor cadence.
+            val startupNs = if (style == BurstStyle.NIGHT) 2_000_000_000L else 6_000_000_000L
+            val deadline = shutter + plan.captureNs + settling * plan.frameDurationNs + startupNs
+            while (frames.size < plan.frames) {
+                val now = SystemClock.elapsedRealtimeNanos()
+                if (now >= deadline) break
+                synchronized(lock) {
+                    if (active !== a) throw CameraFailure(null, "Camera closed")
+                    _state.value = HdrCameraState.Capturing(frames.size, plan.frames, NightCaptureLogic.remaining(plan, now - shutter, frames.size))
+                }
+                withTimeoutOrNull(100) {
+                    val frame = burst.frames.receive()
+                    if (settling > 0) {
+                        settling--
+                        frame.release()
+                    } else frames.add(frame)
+                }
+            }
+            NightCaptureLogic.warning(plan, frames.size)?.let(warnings::add)
+            frames.sortBy { it.entry.timestampNs }
+            val ready = SystemClock.elapsedRealtimeNanos()
+            val c = a.characteristics
+            val last = frames.last().entry
+            val manifest = BurstManifest(
+                appVersion = appVersion(), model = Build.MODEL, buildFingerprint = Build.FINGERPRINT,
+                cameraId = a.cameraId, captureFormat = "RAW16", width = a.rawSize.width, height = a.rawSize.height,
+                cfa = BurstCapturer.cfaName(c),
+                requested = RequestedSettings(frameCount = plan.frames, manual = true, exposureTimeNs = plan.frame.exposureNs,
+                    iso = plan.frame.iso, frameDurationNs = plan.frameDurationNs, extraTags = NightCaptureLogic.tags(plan)),
+                frames = frames.map { it.payload.entry },
+                gyro = night.gyro.samples(frames.first().entry.timestampNs - 100_000_000L,
+                    last.timestampNs + last.exposureNs + 100_000_000L),
+                temperatures = emptyList(),
+            )
+            val rotation = Orientation.jpegRotation(c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0,
+                Orientation.roundToQuadrant(orientation), c.get(CameraCharacteristics.LENS_FACING) != CameraMetadata.LENS_FACING_FRONT)
+            return Shot(a.cameraId, shutter, null, ready, frames, manifest,
+                DngColorReader.read(c, a.rawSize.width, a.rawSize.height), plan, fps, rotation, warnings, c, a::publish)
+                .also { handedOff = true }
+        } finally {
+            night.burst = null
+            burst.frames.cancel()
+            if (!handedOff) frames.forEach { it.release() }
+            if (synchronized(lock) { active === a }) {
+                a.session.resumePreview()
+                a.publish()
+            }
+        }
+    }
+
+    internal fun forceNightPlan(plan: NightPlan) {
+        val night = synchronized(lock) { active }?.night ?: return
+        night.forced = true
+        night.plan = plan
+    }
+
     override suspend fun focusAt(xNorm: Float, yNorm: Float) {
         synchronized(lock) { active }?.session?.focusAt(xNorm, yNorm)
     }
@@ -281,6 +391,8 @@ class ZslHdrCamera(
                 true
             }
         }
+        a.night?.burst?.frames?.close(CameraFailure(null, "Camera closed"))
+        a.night?.gyro?.stop()
         a.engine.close()
         a.session.close()
         // Under a's monitor, so a publish that saw `a` still active cannot overwrite the end state afterwards.

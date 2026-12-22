@@ -31,6 +31,8 @@ add_executable(pipeline_tests
   output_test.cpp
   sharpness_test.cpp
   night_wb_test.cpp
+  night_tone_test.cpp
+  burst_modes_test.cpp
   merge_weights_test.cpp
   blur_pipeline_test.cpp
   bridge_test.cpp
@@ -50,7 +52,7 @@ target_link_libraries(pipeline_tests PRIVATE
 target_include_directories(pipeline_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 # Compile-time default; tests read it through testdataDir() (tests/testdata.h),
 # which prefers the EDGECAM_TESTDATA environment variable at run time.
-target_compile_definitions(pipeline_tests PRIVATE EDGECAM_TESTDATA="${EDGECAM_TESTDATA_DIR}")
+target_compile_definitions(pipeline_tests PRIVATE EDGECAM_SOURCE_DIR="${PROJECT_SOURCE_DIR}" EDGECAM_TESTDATA="${EDGECAM_TESTDATA_DIR}")
 # The CLI tests spawn the binary; build it first.
 add_dependencies(pipeline_tests pipeline-cli)
 target_compile_definitions(pipeline_tests PRIVATE EDGECAM_CLI="$<TARGET_FILE:pipeline-cli>")

@@ -234,8 +234,13 @@ Status fusePyramids(Image<float>&& shortEnc, Image<float>&& longEnc, Image<float
     return {};
 }
 
+bool finite(double v) { return std::isfinite(v); }
+
+}  // namespace
+
 // Normalised Gaussian taps of radius ceil(3 sigma).
 std::vector<float> gaussianKernel(double sigma) {
+    if (sigma * sigma == 0) return {1.f};
     const int radius = int(std::ceil(3 * sigma));
     std::vector<double> taps(size_t(2 * radius + 1));
     double sum = 0;
@@ -244,10 +249,6 @@ std::vector<float> gaussianKernel(double sigma) {
     for (size_t i = 0; i < taps.size(); ++i) out[i] = float(taps[i] / sum);
     return out;
 }
-
-bool finite(double v) { return std::isfinite(v); }
-
-}  // namespace
 
 float linearLuma(float r, float g, float b) {
     // No multiply-add contraction (explicitly off, and separate statements besides): the same rounding as the
@@ -306,7 +307,7 @@ Status toneAndOutput(Image<float>&& rgbIn, const DngColorInfo& dng, const Finish
 }
 
 Status toneAndOutput(Image<float>&& rgbIn, const DngColorInfo& dng, const FinishParams& params, const GainMapParams& gainMap,
-                     MemoryBudget& budget, ToneOutput* result) {
+                     MemoryBudget& budget, ToneOutput* result, const FrameMetadata& ref) {
     Image<float> rgb = std::move(rgbIn);   // owned here: released on every return
     if (result == nullptr) return toneInvalid("no output");
     const int w = rgb.width(), h = rgb.height();
@@ -340,7 +341,22 @@ Status toneAndOutput(Image<float>&& rgbIn, const DngColorInfo& dng, const Finish
                            std::to_string(ch) + ") is not inside the " + std::to_string(w) + "x" + std::to_string(h) + " image");
 
     // Step 6: brightness.
-    const double gain = params.brightness.has_value() ? *params.brightness : autoGain(rgb, params.maxAutoGain);
+    double gain = 1;
+    std::optional<NightStats> night;
+    double nightMs = 0;
+    if (params.night.enabled) {
+        night.emplace();
+        if (Status s = nightGain(rgb, ref, params, budget, &*night); !s.ok()) return s;
+        const auto start = std::chrono::steady_clock::now();
+        Image<float> adjusted;
+        if (Status s = nightAdjust(rgb, night->brightnessGain, night->blackFloor, params.night, budget, &adjusted);
+            !s.ok()) return s;
+        rgb = std::move(adjusted);
+        nightMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        // Gain is baked into adjusted RGB. Both fusion and the gain map must use unity here.
+    } else {
+        gain = params.brightness.has_value() ? *params.brightness : autoGain(rgb, params.maxAutoGain);
+    }
 
     // Step 7, inputs: Y, the two encoded exposures and the short weight.
     Image<float> y, shortEnc, longEnc, weightShort;
@@ -393,7 +409,9 @@ Status toneAndOutput(Image<float>&& rgbIn, const DngColorInfo& dng, const Finish
     y.reset();
 
     result->finished = std::move(finished);
-    result->gainUsed = gain;
+    result->gainUsed = night ? night->brightnessGain : gain;
+    result->night = std::move(night);
+    result->nightAdjustMs = nightMs;
     result->gainMap = std::move(map);
     result->gainMapMs = gainMapMs;
     return {};

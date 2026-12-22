@@ -34,7 +34,9 @@ import com.edgecam.app.ui.EdgeCamColors
  * press and drives the 0.9 scale pulse (80 ms down, 120 ms back).
  */
 @Composable
-fun ShutterButton(state: ShutterState, pressCount: Int, onPress: () -> Unit, modifier: Modifier = Modifier) {
+fun ShutterButton(state: ShutterState, pressCount: Int, onPress: () -> Unit, modifier: Modifier = Modifier,
+    modeLabel: String = "HDR", fraction: Float? = null, nightDuration: String? = null, countdown: String? = null,
+) {
     val scale = remember { Animatable(1f) }
     LaunchedEffect(pressCount) {
         if (pressCount == 0) return@LaunchedEffect
@@ -49,8 +51,8 @@ fun ShutterButton(state: ShutterState, pressCount: Int, onPress: () -> Unit, mod
     )
     val unavailable = state is ShutterState.Unavailable
     val description = when (state) {
-        ShutterState.Ready -> "Take HDR photo"
-        ShutterState.Capturing -> "Taking HDR photo"
+        ShutterState.Ready -> nightDuration?.let { "Take $modeLabel photo, about ${it.removeSuffix(" s")} seconds" } ?: "Take $modeLabel photo"
+        ShutterState.Capturing -> (countdown ?: nightDuration)?.let { "Hold still, ${it.removeSuffix(" s")} seconds" } ?: "Taking $modeLabel photo"
         is ShutterState.Blocked ->
             if (state.reason == CameraUiLogic.PROCESSING_PREVIOUS) "Shutter unavailable: processing the previous photo"
             else "Shutter unavailable: ${state.reason.lowercase()}"
@@ -78,8 +80,8 @@ fun ShutterButton(state: ShutterState, pressCount: Int, onPress: () -> Unit, mod
             if (state is ShutterState.Capturing) {
                 drawArc(
                     color = EdgeCamColors.Amber,
-                    startAngle = sweep.value - 90f,
-                    sweepAngle = 90f,
+                    startAngle = if (fraction == null) sweep.value - 90f else -90f,
+                    sweepAngle = fraction?.let { 360f * it } ?: 90f,
                     useCenter = false,
                     topLeft = androidx.compose.ui.geometry.Offset(ring / 2, ring / 2),
                     size = androidx.compose.ui.geometry.Size(size.width - ring, size.height - ring),

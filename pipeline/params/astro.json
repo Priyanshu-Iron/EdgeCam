@@ -1,0 +1,10 @@
+{
+  "reconstruction": "astro",
+  "maxFrames": 12,
+  "bracket": {"enabled": false},
+  "finish": {
+    "brightnessRule": "logAverage", "maxAutoGain": 48, "compression": 5,
+    "contrast": 0.15, "sharpenAmount": 0.18,
+    "night": {"enabled": true, "key": 0.08, "blackMax": 0.004, "chromaSigma": 1.2}
+  }
+}

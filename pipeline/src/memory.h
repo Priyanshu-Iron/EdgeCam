@@ -130,7 +130,7 @@ private:
 // Stage A (align and merge): 2NP frames, two grey pyramids of uint16 (2 x 2 (P/4)(1 + 1/4 + 1/64 + 1/1024)),
 // N offset/distance records of 8 bytes per tile, merged Bayer 4P.
 size_t estimateStageABytes(int width, int height, int frames);
-// Stage B (finish): merged 4P, linear RGB 12P, Y 4P, two exposures and two weights 16P x 4/3,
+// Stage B (finish): merged 4P, linear RGB 12P, an additional 12P for Night adjustment when enabled, Y 4P, two exposures and two weights 16P x 4/3,
 // 8-bit output 3 x (W - 16) x (H - 16), plus 2P of linear output when params.produceLinear, plus the gain map
 // ceil((W - 16) / d) x ceil((H - 16) / d) bytes when params.gainMap.enabled (M3 spec 6.4; d = gainMap.downscale).
 size_t estimateStageBBytes(int width, int height, const ModeParams& params);

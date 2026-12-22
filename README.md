@@ -61,9 +61,22 @@ Grant camera permission when prompted. The app also requests high-rate sensor ac
 
 ## Using the app
 
-### HDR camera
+### Camera modes
 
-The app opens on the camera. Wait for the shutter to become ready, then tap it to capture. Finished photos appear in `Pictures/EdgeCam`. Tap the gear to open the developer tools. **Processing** shows HDR settings and recent jobs. **Calibrate** provides dark and flat capture sessions.
+The app opens on the camera. Wait for the shutter to become ready, then tap it to capture. Finished photos appear in `Pictures/EdgeCam`. Tap the gear to open the developer tools. **Processing** shows HDR and Night settings and recent jobs. **Calibrate** provides dark and flat capture sessions.
+
+Tap a mode or swipe horizontally on the viewfinder. The app remembers the last mode. Hold still until the countdown clears. The thumbnail shows processing status.
+
+| Mode | How to shoot | Processing |
+|---|---|---|
+| HDR | Tap the shutter once. | Uses buffered RAW frames and an optional longer exposure. |
+| Night | Hold steady or use a tripod. | Meters motion and brightness, rejects blur and adjusts shadow color and brightness. |
+| Super Res (experimental) | Frame the 2× preview. Use a stationary subject and a steady handheld grip in good light. | Reconstructs the center crop from up to eight RAW frames. Very little inter-frame movement limits recoverable detail. |
+| Astro (experimental) | Point at the sky from a tripod. Focus is set to infinity on adjustable lenses. | Combines up to twelve exposures of at most 250 ms each. It uses star matches for small shifts and rotations, with fixed alignment when matches are insufficient. |
+
+**Processing** controls the shared frame limit and input retention for the three post-shutter modes. Night has handheld and tripod budgets, shadow color smoothing (0 to 4) and sharpening (0 to 60%). Blur rescue applies to Night and Super Res. HDR and Night each have a RAW preference. Super Res and Astro save JPEGs. The burst-folder processing option applies to all modes.
+
+See the [Night device checks](docs/reports/m4/device-night.md) and [experimental mode checks](docs/reports/burst-modes.md) for measurements and limitations.
 
 ### Probe
 
@@ -123,13 +136,22 @@ Run Android instrumentation tests on a connected device:
 ./gradlew connectedAndroidTest
 ```
 
-## Current scope
+## Night processing on the host
 
-Night mode is in development. The native pipeline supports sharpness-based frame selection, blur rescue and experimental white balance. To try just the white balance on a saved RAW burst, replace the input folder below with a directory containing `burst.json` and its DNGs.
+The Night preset combines sharpness-based reference selection, blur rescue, white balance, exposure-aware tone mapping and color noise reduction. The Android camera and the host CLI use the same native processing stages.
+
+Run the preset on a saved burst containing `burst.json` and its DNGs. Use `--calibration /path/to/camera-store` in place of `--no-calibration` if you have a matching store.
 
 ```bash
-pipeline/build/host/pipeline-cli /path/to/burst --out build/night-wb --no-calibration --no-dng \
-  --params '{"finish":{"whiteBalance":{"mode":"night"}}}'
+pipeline/build/host/pipeline-cli /path/to/burst --out build/night --no-calibration --no-dng \
+  --max-frames 15 --params pipeline/params/night.json
 ```
 
-Check `whiteBalance` in the output `report.json` for the camera neutral, estimated neutral, applied gains and usable block fraction. The default mode is `hal`, which uses the camera white balance. Night mode still needs tone mapping and camera integration. Camera capabilities and vendor behavior vary by device and system build.
+The output includes `final.jpg`, `final.png` and `report.json`. Check `night` for the scene EV, brightness target, applied gain and black floor. Check `whiteBalance` for the camera and estimated neutrals, gains and usable block fraction. To isolate white balance, replace the preset path with `'{"finish":{"whiteBalance":{"mode":"night"}}}'`. Omitting the preset keeps the default camera white balance and median brightness rule.
+
+See the [Night tone mapping checks](docs/reports/m4/night-tone.md) for the recorded bursts and limits of the measurements.
+
+
+## Experimental modes on the host
+
+Use `pipeline/params/superres.json` or `pipeline/params/astro.json` in the CLI command above. Supply at least three matching exposures. Super Res requires `--no-dng` because the reconstructed grid is RGB. The report includes `superRes.diverseTileFraction` or `astro.registeredAlternates`. Inspect warnings before comparing outputs.

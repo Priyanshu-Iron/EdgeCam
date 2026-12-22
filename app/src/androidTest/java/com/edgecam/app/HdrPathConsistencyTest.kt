@@ -2,7 +2,10 @@ package com.edgecam.app
 
 import android.Manifest
 import android.content.Context
-import android.graphics.SurfaceTexture
+import android.graphics.ImageFormat
+import android.media.ImageReader
+import android.os.Handler
+import android.os.Looper
 import android.hardware.camera2.CameraManager
 import android.util.Log
 import android.view.Surface
@@ -20,6 +23,9 @@ import com.edgecam.core.color.DngColor
 import com.edgecam.core.hdr.FramePool
 import com.edgecam.core.hdr.HdrSettings
 import com.edgecam.pipelinejni.PipelineJobs
+import com.edgecam.core.night.NightSettings
+import com.edgecam.core.night.BurstStyle
+import com.edgecam.core.night.NightPlan
 import java.io.File
 import java.time.LocalDateTime
 import kotlin.math.abs
@@ -59,8 +65,16 @@ class HdrPathConsistencyTest {
     private val main = CameraRoles.resolve(CharacteristicsDumper(manager)).main
     private val characteristics = manager.getCameraCharacteristics(main)
     private val settings = HdrSettings(bracket = true)
-    private lateinit var pool: FramePool
-    private lateinit var texture: SurfaceTexture
+    // The runner can retain earlier test instances. Reuse the same RAW pool as the activity does.
+    companion object {
+        private var sharedPool: FramePool? = null
+
+        @JvmStatic @org.junit.AfterClass
+        fun releasePool() { sharedPool = null }
+    }
+
+    private val pool get() = requireNotNull(sharedPool)
+    private lateinit var previewReader: ImageReader
     private lateinit var surface: Surface
     private lateinit var camera: ZslHdrCamera
     private lateinit var root: File
@@ -68,20 +82,66 @@ class HdrPathConsistencyTest {
     @Before
     fun setUp() {
         val raw = checkNotNull(ZslHdrCamera.rawSize(characteristics)) { "main camera has no RAW stream" }
-        pool = FramePool(2 * settings.baseFrames + 1, raw.width * raw.height * 2)
+        if (sharedPool == null) sharedPool = FramePool(2 * settings.baseFrames + 1, raw.width * raw.height * 2)
         val preview = ZslHdrCamera.previewSize(characteristics)
-        texture = SurfaceTexture(0).apply { setDefaultBufferSize(preview.width, preview.height) }
-        surface = Surface(texture)
+        // Drain the preview during finite bursts just as a visible viewfinder would.
+        previewReader = ImageReader.newInstance(preview.width, preview.height, ImageFormat.PRIVATE, 2)
+        previewReader.setOnImageAvailableListener({ it.acquireLatestImage()?.close() }, Handler(Looper.getMainLooper()))
+        surface = previewReader.surface
         camera = ZslHdrCamera(context, pool)
         root = File(context.cacheDir, "hdr-path-consistency").apply { deleteRecursively() }
     }
 
     @After
     fun tearDown() {
-        camera.close()
-        surface.release()
-        texture.release()
-        root.deleteRecursively()
+        if (::camera.isInitialized) camera.close()
+        if (::previewReader.isInitialized) previewReader.close()
+        if (::root.isInitialized) root.deleteRecursively()
+    }
+
+    @Test
+    fun meteredNightBurstThroughNativePipeline() = checkMode(BurstStyle.NIGHT)
+
+    @Test
+    fun superResolutionBurst() = checkMode(BurstStyle.SUPER_RES)
+
+    @Test
+    fun astroBurst() = checkMode(BurstStyle.ASTRO)
+
+    private fun checkMode(style: BurstStyle) = runBlocking<Unit> {
+        val ns = NightSettings()
+        camera = ZslHdrCamera(context, pool, nightSettings = ns, style = style)
+        camera.open(main, surface, settings)
+        withTimeout(5000) { camera.shutterReady.first { it } }
+        delay(1200)
+        val shot = camera.shoot(0)
+        try {
+            val plan = shot.plan as NightPlan
+            assertEquals(style, plan.style)
+            Log.i("EdgeCamBurst", "$style requested=${plan.frames} periodNs=${plan.frameDurationNs} received=${shot.frames.size} elapsedMs=${(shot.framesReadyNs - shot.shutterNs)/1_000_000}")
+            assertEquals(plan.frames, shot.frames.size)
+            val manifest = BurstManifestJson.encode(shot.manifest)
+            PipelineJobs.prepareMemory(manifest, DngColor.toJson(shot.color), shot.frames.map { it.buffer }, shot.shutterNs).use { job ->
+                shot.release()
+                job.run(null, style.params(ns, true), shot.rotationDegrees)
+                val result = job.result()
+                assertTrue(result.status.toString(), result.ok)
+                val size = requireNotNull(result.finished)
+                assertEquals(4080, maxOf(size.width, size.height))
+                assertEquals(3056, minOf(size.width, size.height))
+                assertTrue(result.gainMap != null)
+                val report = requireNotNull(result.report).jsonObject
+                when (style) {
+                    BurstStyle.NIGHT -> assertEquals(JsonPrimitive("ev"), report.getValue("night").jsonObject["keySource"])
+                    BurstStyle.SUPER_RES -> assertEquals(JsonPrimitive(2), report.getValue("superRes").jsonObject["zoom"])
+                    BurstStyle.ASTRO -> assertTrue(report.containsKey("astro"))
+                }
+                Log.i("EdgeCamBurst", "mode=$style size=$size frames=${plan.frames} captureMs=${(shot.framesReadyNs - shot.shutterNs)/1_000_000} " +
+                    "timings=${result.timingsMs} sr=${report["superRes"]} astro=${report["astro"]} trackedPeak=${report["trackedPeakBytes"]}")
+            }
+        } finally {
+            shot.release()
+        }
     }
 
     @Test

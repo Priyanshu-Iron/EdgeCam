@@ -22,6 +22,10 @@ import com.edgecam.camera.hdr.Shot
 import com.edgecam.camera.hdr.ZslHdrCamera
 import com.edgecam.core.BurstManifestJson
 import com.edgecam.core.BurstStore
+import com.edgecam.core.ProfileStore
+import com.edgecam.core.night.*
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToJsonElement
 import com.edgecam.core.calibration.CalibrationLoad
 import com.edgecam.core.calibration.CalibrationStore
 import com.edgecam.core.color.DngColor
@@ -67,6 +71,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val filesDir: File = context.getExternalFilesDir(null) ?: context.filesDir
     private val manager = context.getSystemService(CameraManager::class.java)
     private val power = context.getSystemService(PowerManager::class.java)
+    private val prefs = context.getSharedPreferences("edgecam_ui", 0)
+    private val nightStore = NightSettingsStore(filesDir)
+    @Volatile private var nightSettings = NightSettings()
+    @Volatile private var mode = CaptureMode.entries.firstOrNull { it.name == prefs.getString("mode", null) } ?: CaptureMode.HDR
     private val settingsStore = HdrSettingsStore(filesDir)
     private val calibrationStore = CalibrationStore(File(filesDir, "calibration/store"), File(filesDir, "calibration/incoming"))
     private val burstStore = BurstStore(File(filesDir, "hdr-inputs"))
@@ -139,6 +147,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val thermalListener = PowerManager.OnThermalStatusChangedListener { send(CameraEvent.Thermal(it)) }
 
     init {
+        send(CameraEvent.ModeChanged(mode))
         CameraGate.registerCancel(OWNER) { setActive(false) }
         send(CameraEvent.Closed)
         power?.let {
@@ -224,7 +233,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         reconcile()
     }
 
+    fun switchMode(next: CaptureMode) {
+        viewModelScope.launch(Dispatchers.Default) {
+            control.withLock {
+                if (mode == next || ui.value.shutter == ShutterState.Capturing) return@launch
+                if (opened) closeLocked()
+                mode = next
+                prefs.edit().putString("mode", mode.name).apply()
+                send(CameraEvent.ModeChanged(mode))
+                failed = false
+            }
+            reconcile()
+        }
+    }
+
     fun switchLens() {
+        if (ui.value.shutter == ShutterState.Capturing) return
         viewModelScope.launch(Dispatchers.Default) {
             control.withLock {
                 if (lensIds.size < 2) return@withLock
@@ -236,6 +260,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleRaw() {
+        if (ui.value.shutter == ShutterState.Capturing) return
+        if (!mode.supportsRaw) return
+        if (mode == CaptureMode.NIGHT) {
+            viewModelScope.launch(Dispatchers.Default) {
+                control.withLock {
+                    nightSettings = withContext(Dispatchers.IO) {
+                        nightStore.load().let { it.copy(keepRaw = !it.keepRaw) }.also(nightStore::save)
+                    }
+                    if (mode == CaptureMode.NIGHT) send(CameraEvent.SettingsChanged(settings.copy(keepRaw = nightSettings.keepRaw)))
+                }
+            }
+            return
+        }
         viewModelScope.launch(Dispatchers.Default) {
             control.withLock {
                 settings = withContext(Dispatchers.IO) {
@@ -250,7 +287,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun focusAt(u: Float, v: Float) {
         val cam = camera ?: return
-        val (x, y) = CameraUiLogic.viewToSensor(u, v, _sensorOrientation.value)
+        if (mode == CaptureMode.ASTRO || ui.value.shutter == ShutterState.Capturing) return
+        val scale = if (mode == CaptureMode.SUPER_RES) 0.5f else 1f
+        val (x, y) = CameraUiLogic.viewToSensor(0.5f + (u - 0.5f) * scale, 0.5f + (v - 0.5f) * scale, _sensorOrientation.value)
         viewModelScope.launch(Dispatchers.Default) {
             try {
                 cam.focusAt(x, y)
@@ -300,19 +339,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val id = lensIds[_lensIndex.value.coerceIn(0, lensIds.size - 1)]
         try {
             settings = withContext(Dispatchers.IO) { settingsStore.load() }
-            send(CameraEvent.SettingsChanged(settings))
+            nightSettings = withContext(Dispatchers.IO) { nightStore.load() }
+            val night = nightSettings.takeIf { mode.style != null }
+            send(CameraEvent.SettingsChanged(settings.copy(keepRaw = mode.supportsRaw && (night?.keepRaw ?: settings.keepRaw))))
             val c = manager.getCameraCharacteristics(id)
             _sensorOrientation.value = c.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
             val raw = ZslHdrCamera.rawSize(c) ?: throw NoRawException()
             val bytes = raw.width * raw.height * 2
-            val capacity = 2 * settings.baseFrames + 1
+            val capacity = PoolSizing.capacity(settings.baseFrames, nightSettings.maxFrames)
             val p = pool
-            if (p == null || p.capacity != capacity || p.bufferBytes != bytes || camera == null) {
+            if (p == null || p.capacity != capacity || p.bufferBytes != bytes) {
                 camera = null
                 pool = null // Lets the old pool go (shots still in flight keep their own buffers).
                 pool = FramePool(capacity, bytes)
-                camera = ZslHdrCamera(context, pool!!)
             }
+            val profile = if (night != null) withContext(Dispatchers.IO) { ProfileStore(filesDir).load() } else null
+            camera = ZslHdrCamera(context, pool!!, nightSettings = night, profile = profile, style = mode.style ?: BurstStyle.NIGHT)
             val load = withContext(Dispatchers.IO) { calibrationStore.load(id) }
             calibrationDir = if (load is CalibrationLoad.Loaded) File(filesDir, "calibration/store/$id").path else null
             calibrationBaselineMs = CameraUiLogic.calibrationBaseline(
@@ -335,6 +377,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 viewModelScope.launch(Dispatchers.Default) {
                     cam.state.collect { st ->
                         when (st) {
+                            is HdrCameraState.NightPreview -> send(CameraEvent.NightPlanChanged(st.plan))
+                            is HdrCameraState.Capturing -> send(CameraEvent.CaptureProgress(st.received, st.total, st.remainingNs))
                             is HdrCameraState.Previewing -> send(CameraEvent.PlanChanged(st.plan))
                             is HdrCameraState.Failed -> {
                                 send(CameraEvent.OpenFailed(st.message))
@@ -381,6 +425,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun closeLocked() {
         send(CameraEvent.Closed)
         sessionJobs.forEach { it.cancel() }
+        sessionJobs.forEach { it.join() }
         sessionJobs = emptyList()
         orientationListener.disable()
         camera?.closeAsync()
@@ -397,6 +442,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun capture() {
         val cam = camera
         val s = settings
+        val ns = nightSettings
         val dir = calibrationDir
         if (cam == null) {
             send(CameraEvent.ShotFailed("camera is not open"))
@@ -417,7 +463,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // before the hand-over, and after it the hub (memory) or the burst writer (folder) does. Nothing here
         // releases the shot once the job is queued.
         val jobId = try {
-            submit(shot, s, dir)
+            submit(shot, s, ns, dir)
         } catch (e: CancellationException) {
             send(CameraEvent.ShotFailed("cancelled"))
             throw e
@@ -447,8 +493,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
      * Buffer ownership: any failure before the hand-over releases [shot] here; [ProcessingHub.submitMemory] releases
      * the input if enqueueing fails, and the folder path releases it in the writer's finally.
      */
-    private suspend fun submit(shot: Shot, s: HdrSettings, dir: String?): String {
-        val folderPath = s.hotPath == HotPath.FOLDER || s.keepInputBurst
+    private suspend fun submit(shot: Shot, s: HdrSettings, ns: NightSettings, dir: String?): String {
+        val night = shot.plan as? NightPlan
+        val raw = if (night != null) night.style == BurstStyle.NIGHT && ns.keepRaw else s.keepRaw
+        val keep = if (night != null) ns.keepInputBurst else s.keepInputBurst
+        val folderPath = s.hotPath == HotPath.FOLDER || keep
         val h: ProcessingHub
         var record: JobRecord
         val input: ShotInput?
@@ -464,10 +513,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 cameraId = shot.cameraId,
                 input = JobInput("memory"),
                 hotPath = if (folderPath) "folder" else "memory",
-                paramsJson = HdrParams.paramsJson(s, s.keepRaw, gainMapSupported = Build.VERSION.SDK_INT >= 34),
+                mode = night?.style?.jobMode ?: "hdr",
+                nightPlan = night?.let { Json.encodeToJsonElement(it) },
+                paramsJson = if (night != null) night.style.params(ns, Build.VERSION.SDK_INT >= 34)
+                    else HdrParams.paramsJson(s, raw, Build.VERSION.SDK_INT >= 34),
                 rotationDegrees = shot.rotationDegrees,
-                keepRaw = s.keepRaw,
-                keepInputBurst = s.keepInputBurst,
+                keepRaw = raw,
+                keepInputBurst = keep,
                 calibrationDir = dir,
                 fNumber = result.get(CaptureResult.LENS_APERTURE)?.toDouble(),
                 focalLengthMm = result.get(CaptureResult.LENS_FOCAL_LENGTH)?.toDouble(),

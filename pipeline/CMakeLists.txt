@@ -38,6 +38,8 @@ add_library(edgecam_pipeline STATIC
   src/gain_map.cpp
   src/sharpness.cpp
   src/night_wb.cpp
+  src/night_tone.cpp
+  src/burst_modes.cpp
   src/output.cpp
   src/image_out.cpp
   src/report.cpp
@@ -71,6 +73,7 @@ edgecam_halide_library(hl_fusion_level GENERATOR hl_fusion_level)
 edgecam_halide_library(hl_collapse_level GENERATOR hl_collapse_level)
 edgecam_halide_library(hl_finish_output GENERATOR hl_finish_output)
 edgecam_halide_library(hl_gain_map GENERATOR hl_gain_map)
+edgecam_halide_library(hl_night_adjust GENERATOR hl_night_adjust)
 edgecam_halide_library(hl_quad_grey_f32 GENERATOR hl_quad_grey_f32)
 edgecam_halide_library(hl_band_energy GENERATOR hl_band_energy)
 

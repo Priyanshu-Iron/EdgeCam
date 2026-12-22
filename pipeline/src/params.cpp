@@ -70,6 +70,10 @@ void applyParams(const json& j, ModeParams* p) {
     auto flag = [](bool* dst) -> Setter { return [dst](const json& v, const std::string& path) { setBool(v, path, dst); }; };
     applyObject(j, "", "ModeParams",
                 {{"maxFrames", num(&p->maxFrames)},
+                 {"reconstruction", [p](const json& v, const std::string& path) {
+                      if (!v.is_string()) bad(path, "expected a string");
+                      p->reconstruction = v.get<std::string>();
+                  }},
                  {"memoryBudgetBytes", num(&p->memoryBudgetBytes)},
                  {"produceLinear", flag(&p->produceLinear)},
                  {"produceFinished", flag(&p->produceFinished)},
@@ -83,9 +87,27 @@ void applyParams(const json& j, ModeParams* p) {
                                   {{"temporalStrength", num(&p->merge.temporalStrength)},
                                    {"spatialStrength", num(&p->merge.spatialStrength)}});
                   }},
-                 {"finish", [p, num](const json& v, const std::string& path) {
+                 {"finish", [p, num, flag](const json& v, const std::string& path) {
                       applyObject(v, path, "FinishParams",
-                                  {{"whiteBalance", [p, num](const json& obj, const std::string& key) {
+                                  {{"brightnessRule", [p](const json& rule, const std::string& key) {
+                                        if (!rule.is_string()) bad(key, "expected a string");
+                                        p->finish.brightnessRule = rule.get<std::string>();
+                                    }},
+                                   {"night", [p, num, flag](const json& obj, const std::string& key) {
+                                        auto& n = p->finish.night;
+                                        applyObject(obj, key, "NightToneParams", {
+                                            {"enabled", flag(&n.enabled)},
+                                            {"key", [&n](const json& k, const std::string& field) {
+                                                if (k.is_null()) n.key.reset();
+                                                else setNumber(k, field, &n.key.emplace());
+                                            }},
+                                            {"keyBright", num(&n.keyBright)}, {"keyDark", num(&n.keyDark)},
+                                            {"evBright", num(&n.evBright)}, {"evDark", num(&n.evDark)},
+                                            {"blackPercentile", num(&n.blackPercentile)}, {"blackMax", num(&n.blackMax)},
+                                            {"chromaSigma", num(&n.chromaSigma)}, {"shadowSatMin", num(&n.shadowSatMin)},
+                                            {"shadowKnee", num(&n.shadowKnee)}});
+                                    }},
+                                   {"whiteBalance", [p, num](const json& obj, const std::string& key) {
                                         auto& w = p->finish.whiteBalance;
                                         applyObject(obj, key, "WhiteBalanceParams", {
                                             {"mode", [&w](const json& m, const std::string& field) {
@@ -156,10 +178,29 @@ Status invalidField(const char* field, double value, const char* rule) {
 }  // namespace
 
 Status validateModeParams(const ModeParams& p) {
+    if (p.reconstruction != "standard" && p.reconstruction != "superRes2x" && p.reconstruction != "astro")
+        return {StatusCode::kInvalidInput, "unknown reconstruction mode"};
     const auto& w = p.finish.whiteBalance;
     if (w.mode != "hal" && w.mode != "night")
         return {StatusCode::kInvalidInput, "whiteBalance.mode must be hal or night"};
     auto fraction = [](double v) { return v >= 0 && v <= 1; };
+    if (p.finish.brightnessRule != "median" && p.finish.brightnessRule != "logAverage")
+        return {StatusCode::kInvalidInput, "finish.brightnessRule must be median or logAverage"};
+    const auto& n = p.finish.night;
+    auto positive = [](double v) { return std::isfinite(v) && v > 0; };
+    if (n.key && !positive(*n.key)) return invalidField("finish.night.key", *n.key, "positive");
+    if (!positive(n.keyBright)) return invalidField("finish.night.keyBright", n.keyBright, "positive");
+    if (!positive(n.keyDark)) return invalidField("finish.night.keyDark", n.keyDark, "positive");
+    if (!std::isfinite(n.evDark) || !std::isfinite(n.evBright) || n.evBright <= n.evDark)
+        return {StatusCode::kInvalidInput, "finish.night.evBright must exceed evDark and both must be finite"};
+    if (!fraction(n.blackPercentile)) return invalidField("finish.night.blackPercentile", n.blackPercentile, "in [0, 1]");
+    if (!(n.blackMax >= 0 && n.blackMax < 1 && float(n.blackMax) < 1))
+        return invalidField("finish.night.blackMax", n.blackMax, "in [0, 1)");
+    if (!(n.chromaSigma >= 0 && n.chromaSigma <= 16))
+        return invalidField("finish.night.chromaSigma", n.chromaSigma, "in [0, 16]");
+    if (!fraction(n.shadowSatMin)) return invalidField("finish.night.shadowSatMin", n.shadowSatMin, "in [0, 1]");
+    if (!positive(n.shadowKnee) || !(float(n.shadowKnee) > 0))
+        return invalidField("finish.night.shadowKnee", n.shadowKnee, "positive");
     if (!fraction(w.blend)) return invalidField("whiteBalance.blend", w.blend, "in [0, 1]");
     if (!fraction(w.retainCast)) return invalidField("whiteBalance.retainCast", w.retainCast, "in [0, 1]");
     if (!fraction(w.minBlockFraction)) return invalidField("whiteBalance.minBlockFraction", w.minBlockFraction, "in [0, 1]");

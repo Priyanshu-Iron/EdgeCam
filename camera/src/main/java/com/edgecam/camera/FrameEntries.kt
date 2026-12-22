@@ -32,6 +32,7 @@ object FrameEntries {
             iso = r?.get(CaptureResult.SENSOR_SENSITIVITY),
             frameDurationNs = r?.get(CaptureResult.SENSOR_FRAME_DURATION),
             focusDistanceDioptres = r?.get(CaptureResult.LENS_FOCUS_DISTANCE),
+            lensAperture = r?.get(CaptureResult.LENS_APERTURE),
             lensState = r?.get(CaptureResult.LENS_STATE),
             noiseProfile = r?.get(CaptureResult.SENSOR_NOISE_PROFILE)?.flatMap { listOf(it.first, it.second) },
             blackLevel = characteristics.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)?.let { pattern ->

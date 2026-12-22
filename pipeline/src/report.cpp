@@ -28,6 +28,11 @@ json build(const ReportData& r) {
                   {"framesAvailable", r.framesAvailable}, {"framesUsed", r.framesUsed}, {"iso", r.iso},
                   {"exposureNs", r.exposureNs}};
     j["framesUsed"] = r.framesUsed;
+    const auto& recon = r.reconstruction;
+    if (recon.mode == "superRes2x")
+        j["superRes"] = {{"zoom", 2}, {"diverseTileFraction", recon.diverseFraction}};
+    if (recon.mode == "astro")
+        j["astro"] = {{"starCandidates", recon.referenceStars}, {"registeredAlternates", recon.registered}};
     j["framesMerged"] = r.framesMerged;
     j["referenceIndex"] = r.referenceIndex ? json(*r.referenceIndex) : json(nullptr);
     j["referenceRule"] = r.referenceRule ? json(*r.referenceRule) : json(nullptr);
@@ -70,6 +75,13 @@ json build(const ReportData& r) {
             entry["angleDeg"] = wb.angleDeg;
             entry["blendUsed"] = wb.blendUsed;
         }
+    }
+    j["night"] = {{"enabled", false}};
+    if (r.night) {
+        const auto& n = *r.night;
+        j["night"] = {{"enabled", true}, {"ev", n.ev ? json(*n.ev) : json(nullptr)},
+                      {"key", n.key}, {"keySource", n.keySource}, {"logAverage", n.logAverage},
+                      {"brightnessGain", n.brightnessGain}, {"gainCapped", n.gainCapped}, {"blackFloor", n.blackFloor}};
     }
     j["brightnessGain"] = r.brightnessGain ? json(*r.brightnessGain) : json(nullptr);
 

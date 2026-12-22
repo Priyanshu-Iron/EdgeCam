@@ -267,6 +267,12 @@ Status Checks::run(Selection* sel) {
         return invalid("shadingStrength " + std::to_string(strength) + " must be finite and >= 0");
     if (Status s = validateModeParams(params); !s.ok()) return s;
 
+    if (params.reconstruction != "standard") {
+        if (sel->fuse || used < 3 || used > 15) return invalid("reconstruction requires 3 to 15 unbracketed frames");
+        if (params.reconstruction == "superRes2x" &&
+            (!params.produceFinished || params.produceLinear || params.finish.whiteBalance.mode != "hal"))
+            return invalid("Super Res requires finished RGB only and camera white balance");
+    }
     if (sel->longPos >= 0) {
         const FrameMetadata& l = burst.frames[size_t(sel->longPos)];
         // A zero exposure or ISO makes the ratio inf or NaN; inf would pass minRatio.
@@ -526,13 +532,24 @@ Status Run::execute() {
         rep.matrixSource = colour.source;
     }
 
+    const bool sr = params.reconstruction == "superRes2x";
+    const bool astro = params.reconstruction == "astro";
+    rep.reconstruction.mode = params.reconstruction;
+    if ((sr || astro) && used < 3) return invalid("too few usable frames for reconstruction");
     // Alignment (6.4): per alternate, its pyramid (cached or built), align, residual statistics, release.
     t = Clock::now();
     const size_t tiles = size_t(gw / 8 + 1) * size_t(gh / 8 + 1);
     std::vector<AlignmentField> fields(static_cast<size_t>(used));
     Tracked records(budget);
     const double refBlack = meanBlack(refMeta);
-    if (used > 1) {
+    std::vector<std::vector<Shift>> flow;
+    if (sr) {
+        const size_t bytes = tiles * sizeof(Shift) * size_t(used);
+        if (!records.add(bytes)) return overBudget("subpixel motion", bytes, budget);
+        flow.resize(size_t(used));
+        for (auto& f : flow) f.resize(tiles);
+    }
+    if (used > 1 && !astro) {
         const Pyramid& refPyr = cached[size_t(ref)];
         for (int n = 0; n < used; ++n) {
             if (!records.add(tiles * 8)) return overBudget("alignment record", tiles * 8, budget);
@@ -550,6 +567,15 @@ Status Run::execute() {
                 const size_t transientBytes = alignTransientBytes(gw, gh);
                 if (!transient.add(transientBytes)) return overBudget("alignment temporaries", transientBytes, budget);
                 if (Status s = alignFrame(refPyr, *alt, params.align, noise, refBlack, &fields[size_t(n)]); !s.ok()) return s;
+                if (sr) {
+                    const auto& field = fields[size_t(n)];
+                    const float sigma = float(std::sqrt(pixelVariance(noise, 0, 32))) / 2;
+                    for (int j = 0; j < field.tilesY; ++j) for (int i = 0; i < field.tilesX; ++i) {
+                        const size_t k = size_t(j * field.tilesX + i);
+                        flow[size_t(n)][k] = refineShift(refPyr.levels[0], alt->levels[0], 8*i, 8*j,
+                                                        field.offsets[k], field.offsets[tiles+k], sigma);
+                    }
+                }
                 const ResidualStats st = residualStats(fields[size_t(n)], refPyr.levels[0], noise, refBlack);
                 rep.alignment.push_back({manifestIndexOf(burst, n), st.median, st.p90, st.meanOffsetPx, st.maxOffsetPx});
                 if (isCandidate[size_t(n)]) cached[size_t(n)] = Pyramid{};
@@ -570,7 +596,22 @@ Status Run::execute() {
     std::optional<Image<float>> mergedOpt = Image<float>::allocate(budget, w, h, 1);
     if (!mergedOpt) return overBudget("merged image", frameSize * sizeof(float), budget);
     Image<float> merged = std::move(*mergedOpt);
-    if (used == 1) {
+    Image<float> resolved;
+    if (sr) {
+        auto rgb = Image<float>::allocate(budget, w, h, 3);
+        if (!rgb) return overBudget("Super Res RGB", frameSize * 12, budget);
+        resolved = std::move(*rgb);
+        const auto* grid = shading.apply && cal ? &cal->shading : nullptr;
+        if (Status s = superResolve(burst, flow, weights, colour, grid, params.finish.shadingStrength,
+                                    refMeta.whiteLevel - refBlack, resolved, rep.reconstruction); !s.ok()) return s;
+        flow.clear();
+        if (rep.reconstruction.diverseFraction < 0.25)
+            rep.warnings.push_back("Limited subpixel movement: reduced Super Res detail");
+    } else if (astro) {
+        if (Status s = stackSky(burst, ref, noise, budget, merged, rep.reconstruction); !s.ok()) return s;
+        if (rep.reconstruction.registered < used - 1)
+            rep.warnings.push_back("Insufficient star matches on some frames: used fixed tripod alignment");
+    } else if (used == 1) {
         frameAboveBlack(burst.pixels.data(), refMeta, w, h, &merged);
     } else {
         Tracked mergeCopy(budget);
@@ -657,10 +698,13 @@ Status Run::execute() {
         if (rep.whiteBalanceMode == "night") applyWhiteBalanceGains(wb.gains, burst.cfa, &colour);
         rep.whiteBalanceGains = colour.wbPerPosition;
         rep.warnings.insert(rep.warnings.end(), wb.warnings.begin(), wb.warnings.end());
-        std::optional<Image<float>> rgbOpt = Image<float>::allocate(budget, w, h, 3);
-        if (!rgbOpt) return overBudget("linear RGB", frameSize * 3 * sizeof(float), budget);
-        Image<float> rgb = std::move(*rgbOpt);
-        if (Status s = finishLinear(merged, refKept, burst.cfa, colour, cal, shading, params.finish, &rgb); !s.ok()) return s;
+        Image<float> rgb = std::move(resolved);
+        if (!sr) {
+            auto rgbOpt = Image<float>::allocate(budget, w, h, 3);
+            if (!rgbOpt) return overBudget("linear RGB", frameSize * 3 * sizeof(float), budget);
+            rgb = std::move(*rgbOpt);
+            if (Status s = finishLinear(merged, refKept, burst.cfa, colour, cal, shading, params.finish, &rgb); !s.ok()) return s;
+        }
         merged.reset();
         rep.timingsMs.finishLinear = msSince(t);
         if (linear && shading.apply && cal != nullptr) {   // the gains the finish applied: gain^shadingStrength
@@ -673,11 +717,14 @@ Status Run::execute() {
 
         t = Clock::now();
         ToneOutput tone;
-        if (Status s = toneAndOutput(std::move(rgb), burst.color, params.finish, params.gainMap, budget, &tone); !s.ok())
+        if (Status s = toneAndOutput(std::move(rgb), burst.color, params.finish, params.gainMap, budget, &tone, refKept); !s.ok())
             return s;
         rep.brightnessGain = tone.gainUsed;
+        rep.night = std::move(tone.night);
+        if (rep.night) rep.warnings.insert(rep.warnings.end(), rep.night->warnings.begin(), rep.night->warnings.end());
+        rep.timingsMs.nightAdjust = tone.nightAdjustMs;
         out.finished = std::move(tone.finished);
-        rep.timingsMs.toneMap = msSince(t) - tone.gainMapMs;   // the gain map is timed on its own
+        rep.timingsMs.toneMap = msSince(t) - tone.gainMapMs - tone.nightAdjustMs;
         rep.timingsMs.gainMap = tone.gainMapMs;
         if (tone.gainMap) {
             size_t boosted = 0;

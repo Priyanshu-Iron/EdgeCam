@@ -1,10 +1,29 @@
 package com.edgecam.app.camera
 
+import com.edgecam.core.night.NightPlan
+import com.edgecam.core.night.BurstStyle
+import java.util.Locale
+import kotlin.math.roundToLong
 import com.edgecam.core.hdr.HdrPlan
 import com.edgecam.core.hdr.HdrSettings
 import com.edgecam.core.hdr.Orientation
 import com.edgecam.core.jobs.JobRecord
 import com.edgecam.core.jobs.JobState
+
+enum class CaptureMode(val label: String, val style: BurstStyle? = null) {
+    HDR("HDR"), NIGHT("Night", BurstStyle.NIGHT), SUPER_RES("Super Res", BurstStyle.SUPER_RES),
+    ASTRO("Astro", BurstStyle.ASTRO);
+
+    val supportsRaw get() = this == HDR || this == NIGHT
+    fun adjacent(delta: Int) = entries[(ordinal + delta).coerceIn(0, entries.lastIndex)]
+}
+
+object NightLabels {
+    fun exposure(ns: Long) = if (ns < 1_000_000_000L) "1/${(1e9 / ns).roundToLong()} s"
+        else String.format(Locale.ROOT, "%.1f s", ns / 1e9)
+    fun countdown(ns: Long) = String.format(Locale.ROOT, "%.1f s", kotlin.math.ceil(ns / 1e8) / 10)
+    fun plan(p: NightPlan) = "NIGHT ${p.frames} × ${exposure(p.frame.exposureNs)}" + if (p.tripod) " · tripod" else ""
+}
 
 sealed interface ShutterState {
     data object Ready : ShutterState
@@ -28,11 +47,18 @@ data class CameraUiState(
     val iconRotation: Int,
     val keepRaw: Boolean,
     val lensLabels: List<String>,
+    val mode: CaptureMode = CaptureMode.HDR,
+    val countdown: String? = null,
+    val captureFraction: Float? = null,
+    val duration: String? = null,
 )
 
 sealed interface CameraEvent {
     data class Opened(val calibrated: Boolean) : CameraEvent
     data class OpenFailed(val message: String) : CameraEvent
+    data class ModeChanged(val mode: CaptureMode) : CameraEvent
+    data class NightPlanChanged(val plan: NightPlan) : CameraEvent
+    data class CaptureProgress(val received: Int, val total: Int, val remainingNs: Long) : CameraEvent
     data class PlanChanged(val plan: HdrPlan) : CameraEvent
     data class ShutterReady(val ready: Boolean) : CameraEvent
     data object ShutterPressed : CameraEvent
@@ -72,6 +98,7 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
     private var warming = false
     private var openUncalibrated = false
     private var jobUncalibrated = false
+    private var night: NightPlan? = null
     private var plan: HdrPlan? = null
     private var baseFrames = HdrSettings().baseFrames
     private var hot = false
@@ -101,13 +128,28 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
                 val s = state.shutter
                 if (s != ShutterState.Capturing && s !is ShutterState.Unavailable) setShutter(CLOSED)
             }
-            is CameraEvent.PlanChanged -> plan = event.plan
+            is CameraEvent.ModeChanged -> {
+                plan = null
+                night = null
+                shutterReady = false
+                state = state.copy(mode = event.mode, duration = null)
+                setShutter(ShutterState.Blocked("Switching mode"))
+            }
+            is CameraEvent.NightPlanChanged -> if (state.mode.style == event.plan.style) {
+                night = event.plan
+                state = state.copy(duration = NightLabels.countdown(event.plan.captureNs))
+            }
+            is CameraEvent.CaptureProgress -> if (state.mode.style != null && state.shutter == ShutterState.Capturing) {
+                state = state.copy(countdown = NightLabels.countdown(event.remainingNs),
+                    captureFraction = event.received.toFloat() / event.total)
+            }
+            is CameraEvent.PlanChanged -> if (state.mode == CaptureMode.HDR) plan = event.plan
             is CameraEvent.ShutterReady -> {
                 shutterReady = event.ready
                 if (event.ready) warming = false
                 val s = state.shutter
                 if (sessionOpen && !event.ready && s == ShutterState.Ready) setShutter(idleShutter())
-                if (sessionOpen && event.ready && (s == BLOCKED || s == CLOSED)) setShutter(ShutterState.Ready)
+                if (sessionOpen && event.ready && s is ShutterState.Blocked) setShutter(ShutterState.Ready)
             }
             is CameraEvent.CalibrationOutcome -> jobUncalibrated = isUncalibrated(event.calibration)
             CameraEvent.ShutterPressed -> if (state.shutter == ShutterState.Ready) {
@@ -160,22 +202,33 @@ class CameraUiLogic(initial: CameraUiState = INITIAL) {
     private fun resetSession() {
         warming = false
         plan = null
+        night = null
+        state = state.copy(duration = null, countdown = null, captureFraction = null)
         openUncalibrated = false
     }
 
     private fun setShutter(s: ShutterState) {
-        state = state.copy(shutter = s)
+        state = state.copy(shutter = s, countdown = null, captureFraction = null)
     }
 
     private fun chips(): List<String> = buildList {
         if (openUncalibrated || jobUncalibrated) add("Uncalibrated")
-        if (plan?.viewfinderDarker == true) add("Viewfinder darker than photo")
+        if (state.mode == CaptureMode.ASTRO) add(if (night?.tripod == true) "Tripod · infinity focus" else "Use a tripod")
+        if (state.mode == CaptureMode.SUPER_RES) add("2× · hold steady")
+        if (state.mode == CaptureMode.NIGHT && night?.tripod == true) add("Tripod: longer frames")
+        if (night?.motionLimited == true) add("Motion: shorter frames")
+        if (night?.exposureLimited == true) add("Dark scene: exposure limited")
+        if (night?.viewfinderDarker == true || plan?.viewfinderDarker == true) add("Viewfinder darker than photo")
         if (plan?.exposureLimited == true) add("Dark scene: exposure limited")
         if (hot) add("Phone is hot")
         if (lastPhotoFailed) add("Last photo failed")
     }
 
-    private fun planLabel(): String = if (plan?.long != null) "HDR $baseFrames+1" else "HDR $baseFrames"
+    private fun planLabel(): String = when (state.mode) {
+        CaptureMode.HDR -> if (plan?.long != null) "HDR $baseFrames+1" else "HDR $baseFrames"
+        CaptureMode.NIGHT -> night?.let(NightLabels::plan) ?: "NIGHT"
+        else -> state.mode.label.uppercase() + (night?.let { " ${it.frames} × ${NightLabels.exposure(it.frame.exposureNs)}" } ?: "")
+    }
 
     companion object {
         const val PROCESSING_PREVIOUS = "Processing previous photo"

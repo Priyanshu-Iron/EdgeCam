@@ -43,6 +43,7 @@ size_t estimateStageBBytes(int width, int height, const ModeParams& params) {
     const size_t cropW = size_t(width > 16 ? width - 16 : 0), cropH = size_t(height > 16 ? height - 16 : 0);
     const size_t out = 3 * cropW * cropH;
     size_t total = 4 * P + 12 * P + 4 * P + 16 * P * 4 / 3 + out;
+    if (params.finish.night.enabled) total += 12 * P;   // adjusted planar RGB
     if (params.produceLinear) total += 2 * P;
     if (params.gainMap.enabled && params.gainMap.downscale >= 1) {   // M3 spec 6.4
         const size_t d = size_t(params.gainMap.downscale);
@@ -117,6 +118,12 @@ size_t estimateStageRBytes(int width, int height, int frames) {
 PeakStages estimatePeakStages(int width, int height, int baseFrames, int longFrames, const ModeParams& params) {
     PeakStages s;
     s.a = estimateStageABytes(width, height, baseFrames + longFrames);
+    const size_t pixels = size_t(width) * height;
+    if (params.reconstruction == "superRes2x") {
+        const size_t tiles = (width / 16 + 1) * size_t(height / 16 + 1);
+        s.a += 12 * pixels + 12 * tiles * size_t(baseFrames);
+    }
+    if (params.reconstruction == "astro") s.a += pixels;
     s.b = estimateStageBBytes(width, height, params);
     s.c = longFrames > 0 && params.bracket.enabled ? estimateStageCBytes(width, height) : 0;
     if (params.blurRescue.enabled || params.referenceRule == ReferenceRule::kSharpestAll)

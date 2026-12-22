@@ -1,0 +1,1 @@
+- ColorChecker reference: all 24 values agree with X-Rite's CGATS file "ColorChecker24 - November2014 edition and newer" as hosted by BabelColor (https://babelcolor.com/index_htm_files/ColorChecker24_After_Nov2014.txt). X-Rite's own page refused automated access, so the values were not re-verified on the X-Rite site itself.

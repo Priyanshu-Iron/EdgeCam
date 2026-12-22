@@ -33,10 +33,12 @@ logs="$(mktemp -d)"; echo "Test logs: $logs"
 # The three suites are independent. Gradle builds the host library itself, so the C++ suite follows it.
 ( ./gradlew --parallel test >"$logs/gradle.log" 2>&1 && cd pipeline && cmake --preset host >"$logs/native.log" 2>&1 &&
   cmake --build --preset host >>"$logs/native.log" 2>&1 && ctest --preset host -L unit -j4 >>"$logs/native.log" 2>&1 ) & jvm=$!
-EDGECAM_SKIP_GRADLE=1 python -m pytest tools/tests -q >"$logs/python.log" 2>&1 & py=$!
-failed=0; wait $jvm || failed=1; wait $py || failed=1
+# The calibration tests take most of the Python time, so they run beside the rest.
+EDGECAM_SKIP_GRADLE=1 python -m pytest tools/tests -q --ignore=tools/tests/test_calibrate.py >"$logs/python.log" 2>&1 & py=$!
+python -m pytest tools/tests/test_calibrate.py -q >"$logs/calibrate.log" 2>&1 & cal=$!
+failed=0; for pid in $jvm $py $cal; do wait "$pid" || failed=1; done
 [ "$failed" = 0 ] || { tail -n 15 "$logs"/*.log; die "tests failed"; }
-grep -h -E "passed|tests passed" "$logs/python.log" "$logs/native.log"
+grep -h -E "passed|tests passed" "$logs/python.log" "$logs/calibrate.log" "$logs/native.log"
 
 ./gradlew :app:assembleRelease >"$logs/release.log" 2>&1 || { tail -n 30 "$logs/release.log"; die "build failed"; }
 if [ "$signed" = 1 ]; then apk="dist/edgecam-$version-release.apk"; python tools/apk_audit.py "$apk" --expect-signed
